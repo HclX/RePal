@@ -158,6 +158,57 @@ def trim_pack_mgo(gfx_dir: Path, mgo_id: int) -> None:
     print(f"[mgo_{mgo_id:03d}] Trim-packed {im4.width}x{im4.height} ({old_mb:.1f} MB) -> {sheet_w*scale}x{sheet_h*scale} ({new_mb:.1f} MB)")
 
 
+def convert_maps_hd_occluders_to_mask_only(gfx_dir: Path) -> None:
+    """Convert all Track-B HD map occluder pages to alpha-only lossless WebP masks (`maskOnly: true`)."""
+    maps_root = gfx_dir / "maps_hd"
+    if not maps_root.is_dir():
+        return
+    total_before = 0
+    total_after = 0
+    converted_maps = 0
+    converted_pages = 0
+    for meta_p in sorted(maps_root.glob("map_*/meta.json")):
+        meta = json.loads(meta_p.read_text())
+        occ = meta.get("occluders")
+        if not isinstance(occ, dict):
+            continue
+        if occ.get("maskOnly"):
+            continue
+        pages = list(occ.get("pages") or [])
+        if not pages and occ.get("file"):
+            pages = [occ["file"]]
+        if not pages:
+            continue
+        map_dir = meta_p.parent
+        for pf in pages:
+            pp = map_dir / pf
+            if not pp.exists():
+                continue
+            total_before += pp.stat().st_size
+            im = Image.open(pp).convert("RGBA")
+            arr = np.array(im)
+            # Zero RGB channels, keep alpha channel bit-for-bit identical
+            arr[..., 0] = 0
+            arr[..., 1] = 0
+            arr[..., 2] = 0
+            Image.fromarray(arr, "RGBA").save(pp, format="WEBP", lossless=True, exact=True, method=4)
+            total_after += pp.stat().st_size
+            converted_pages += 1
+        occ["maskOnly"] = True
+        meta_p.write_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+        converted_maps += 1
+    if converted_maps:
+        saved_mb = (total_before - total_after) / (1024 * 1024)
+        pct = 100.0 * (total_before - total_after) / max(1, total_before)
+        print(
+            f"[maps_hd] Converted {converted_maps} maps ({converted_pages} occluder pages) to maskOnly: "
+            f"{total_before/1024/1024:.2f} MiB -> {total_after/1024/1024:.2f} MiB "
+            f"(-{saved_mb:.2f} MiB, -{pct:.1f}%)"
+        )
+    else:
+        print("[maps_hd] All maps already maskOnly; skipping.")
+
+
 def main() -> None:
     gfx_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/home/xuan/Projects/pal/RePal_Assets/assets/graphics")
     split_ui_atlas(gfx_dir, "rgm")
@@ -166,6 +217,7 @@ def main() -> None:
     downsample_mgo_to_2x(gfx_dir, 610)
     trim_pack_mgo(gfx_dir, 259)
     trim_pack_mgo(gfx_dir, 516)
+    convert_maps_hd_occluders_to_mask_only(gfx_dir)
 
 
 if __name__ == "__main__":

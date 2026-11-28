@@ -283,6 +283,85 @@ fn regression_track_b_hd_maps_spatial_occluders_and_rng_cutscene() {
     assert!(app.non_black_pixel_ratio() > 0.15, "Retro 1x RNG frame 0 should render");
 }
 
+#[test]
+fn regression_mask_only_occluders_visual_parity() {
+    let root = repo_root();
+    let assets = root.join("site/assets");
+    let out_dir = PathBuf::from("/tmp/mask_occ_ab");
+    let _ = std::fs::create_dir_all(&out_dir);
+
+    for (scene_id, map_id, px, py) in [(2u16, 1u16, 620i32, 620i32), (60u16, 55u16, 1024i32, 1024i32)] {
+        let mut app = HeadlessApp::new(&assets, true);
+        app.set_scene(scene_id);
+        app.state.party[0].x = px;
+        app.state.party[0].y = py;
+        app.render_settled_frame();
+        let before = app.compositor.fb.pixels.clone();
+        app.export_png(out_dir.join(format!("map_{map_id:03}_before_rgba.png"))).unwrap();
+
+        // Flip meta.occluder_mask_only = true in-memory AND wipe RGB of all occluder pages to (0,0,0)
+        // while keeping alpha untouched, proving mask-only mode never reads occluder RGB!
+        let meta_key = format!("graphics/maps_hd/map_{map_id:03}/meta.json");
+        let meta_json_path = assets.join(&meta_key);
+        let raw_json = std::fs::read_to_string(&meta_json_path).unwrap();
+        let patched = raw_json.replacen("\"occluders\":{", "\"occluders\":{\"maskOnly\":true,", 1)
+            .replacen("\"occluders\": {", "\"occluders\": {\"maskOnly\": true, ", 1);
+        assert!(app.compositor.cache.upload_atlas_json(meta_key.clone(), &patched) || {
+            app.compositor.cache.upload_hd_map_json(meta_key.clone(), &patched)
+        });
+        assert!(
+            app.compositor
+                .cache
+                .get_hd_map(&meta_key)
+                .unwrap()
+                .occluder_mask_only
+        );
+        // Re-upload every loaded occluder page with RGB=0, A preserved
+        let pages = app.compositor.cache.get_hd_map(&meta_key).unwrap().occluder_pages.clone();
+        for pf in pages {
+            let pkey = format!("graphics/maps_hd/map_{map_id:03}/{pf}");
+            if let Some(t) = app.compositor.cache.get_texture(&pkey).cloned() {
+                let mut mask_px = t.pixels;
+                for c in mask_px.chunks_exact_mut(4) {
+                    c[0] = 0;
+                    c[1] = 0;
+                    c[2] = 0;
+                }
+                app.compositor.cache.upload_texture(pkey, t.width, t.height, mask_px, false);
+            }
+        }
+
+        app.render_settled_frame();
+        let after = app.compositor.fb.pixels.clone();
+        app.export_png(out_dir.join(format!("map_{map_id:03}_after_mask.png"))).unwrap();
+
+        let mut sum_diff: u64 = 0;
+        let mut max_diff: u8 = 0;
+        let mut gt10: u64 = 0;
+        let n_px = before.len() / 4;
+        for (a, b) in before.chunks_exact(4).zip(after.chunks_exact(4)) {
+            let d = a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2]));
+            sum_diff += d as u64;
+            if d > max_diff {
+                max_diff = d;
+            }
+            if d > 10 {
+                gt10 += 1;
+            }
+        }
+        let mean_diff = sum_diff as f64 / n_px as f64;
+        eprintln!(
+            "[MASK_AB] map_{map_id:03} (scene {scene_id}): mean_diff={mean_diff:.3}, max_diff={max_diff}, px_gt10={gt10}/{n_px} ({:.3}%)",
+            100.0 * gt10 as f64 / n_px as f64
+        );
+        assert!(mean_diff < 2.5, "map_{map_id:03} mean_diff too high: {mean_diff:.3}");
+        assert!(
+            (gt10 as f64 / n_px as f64) < 0.005,
+            "map_{map_id:03} too many >10 diff pixels: {gt10}/{n_px}"
+        );
+    }
+}
+
 fn mean_rgb(pixels: &[u8]) -> [f64; 3] {
     let mut sum = [0u64; 3];
     let n = (pixels.len() / 4).max(1) as f64;

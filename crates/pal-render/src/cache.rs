@@ -74,6 +74,9 @@ pub struct HdMapMeta {
     pub scale: u8,
     pub rooms: Vec<HdRoomChunk>,
     pub occluder_pages: Vec<String>,
+    /// True when occluder pages store alpha-only masks (`"maskOnly": true`) and RGB pixels
+    /// are redrawn from the already-blitted HD ground chunks (#38).
+    pub occluder_mask_only: bool,
     pub strips: Vec<HdOccluderStrip>,
 }
 
@@ -170,9 +173,11 @@ impl HdMapMeta {
         }
 
         let mut occluder_pages = Vec::new();
+        let mut occluder_mask_only = false;
         let mut strips = Vec::new();
         if let Some(occ_pos) = text.find("\"occluders\"") {
             let occ_slice = &text[occ_pos..];
+            occluder_mask_only = extract_json_bool(occ_slice, "\"maskOnly\"").unwrap_or(false);
             if let Some(pages_slice) = extract_json_array_slice(occ_slice, "\"pages\"") {
                 occluder_pages = parse_json_string_array(pages_slice);
             } else if let Some(single_file) = extract_json_str(occ_slice, "\"file\"") {
@@ -213,6 +218,7 @@ impl HdMapMeta {
             scale,
             rooms,
             occluder_pages,
+            occluder_mask_only,
             strips,
         })
     }

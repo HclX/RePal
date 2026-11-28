@@ -405,6 +405,208 @@ impl Framebuffer {
         }
     }
 
+    /// Redraw pixels from a previously captured ground framebuffer snapshot (`bg`) through an
+    /// alpha-only occluder mask (`mask`), used for Issue #38 `"maskOnly": true` HD map occluders.
+    ///
+    /// Supports both 1:1 (4x mask -> 4x fb) and fast 2x -> 4x integer bilinear alpha upscaling,
+    /// guaranteeing bit-identical RGB match with the underlying ground chunk (zero WebP seam).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_region_masked_from_bg(
+        &mut self,
+        bg: &[u8],
+        mask: &[u8],
+        mask_w: u32,
+        mask_h: u32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+    ) {
+        if sw <= 0
+            || sh <= 0
+            || dw <= 0
+            || dh <= 0
+            || mask_w == 0
+            || mask_h == 0
+            || bg.len() < self.pixels.len()
+        {
+            return;
+        }
+        let dst_x0 = dx.max(0).min(self.width as i32);
+        let dst_y0 = dy.max(0).min(self.height as i32);
+        let dst_x1 = (dx + dw).max(0).min(self.width as i32);
+        let dst_y1 = (dy + dh).max(0).min(self.height as i32);
+        if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
+            return;
+        }
+        let fb_w = self.width as usize;
+        let mw_u = mask_w as usize;
+
+        // Fast 1:1 path (4x mask -> 4x fb)
+        if sw == dw && sh == dh {
+            for py in dst_y0..dst_y1 {
+                let v = sy + (py - dy);
+                if v < 0 || v >= mask_h as i32 {
+                    continue;
+                }
+                let mask_row = (v as usize) * mw_u;
+                let dst_row = (py as usize) * fb_w;
+                for px in dst_x0..dst_x1 {
+                    let u = sx + (px - dx);
+                    if u < 0 || u >= mask_w as i32 {
+                        continue;
+                    }
+                    let mi = (mask_row + u as usize) * 4 + 3;
+                    if mi >= mask.len() {
+                        continue;
+                    }
+                    let sa = mask[mi] as u32;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let di = (dst_row + px as usize) * 4;
+                    if sa == 255 {
+                        self.pixels[di..di + 4].copy_from_slice(&bg[di..di + 4]);
+                    } else {
+                        let inv = 255 - sa;
+                        self.pixels[di] =
+                            ((bg[di] as u32 * sa + self.pixels[di] as u32 * inv + 127) / 255) as u8;
+                        self.pixels[di + 1] = ((bg[di + 1] as u32 * sa
+                            + self.pixels[di + 1] as u32 * inv
+                            + 127)
+                            / 255) as u8;
+                        self.pixels[di + 2] = ((bg[di + 2] as u32 * sa
+                            + self.pixels[di + 2] as u32 * inv
+                            + 127)
+                            / 255) as u8;
+                        self.pixels[di + 3] = 255;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Fast 2x -> 4x integer bilinear alpha upscale path
+        if dw == sw * 2 && dh == sh * 2 {
+            let max_u = (mask_w as i32) - 1;
+            let max_v = (mask_h as i32) - 1;
+            let sx_end = (sx + sw - 1).min(max_u);
+            let sy_end = (sy + sh - 1).min(max_v);
+            for py in dst_y0..dst_y1 {
+                let oy = py - dy;
+                let v4 = (oy * 2 - 1).max(0);
+                let v0 = (sy + (v4 >> 2)).clamp(0, sy_end);
+                let v1 = (v0 + 1).min(sy_end);
+                let wy = (v4 & 3) as u32;
+                let wy0 = 4 - wy;
+                let row0 = (v0 as usize) * mw_u;
+                let row1 = (v1 as usize) * mw_u;
+                let dst_row = (py as usize) * fb_w;
+                for px in dst_x0..dst_x1 {
+                    let ox = px - dx;
+                    let u4 = (ox * 2 - 1).max(0);
+                    let u0 = (sx + (u4 >> 2)).clamp(0, sx_end);
+                    let u1 = (u0 + 1).min(sx_end);
+                    let wx = (u4 & 3) as u32;
+                    let wx0 = 4 - wx;
+
+                    let i00 = (row0 + u0 as usize) * 4 + 3;
+                    let i10 = (row0 + u1 as usize) * 4 + 3;
+                    let i01 = (row1 + u0 as usize) * 4 + 3;
+                    let i11 = (row1 + u1 as usize) * 4 + 3;
+                    if i11 >= mask.len() {
+                        continue;
+                    }
+                    let a00 = mask[i00] as u32;
+                    let a10 = mask[i10] as u32;
+                    let a01 = mask[i01] as u32;
+                    let a11 = mask[i11] as u32;
+                    if (a00 | a10 | a01 | a11) == 0 {
+                        continue;
+                    }
+                    let di = (dst_row + px as usize) * 4;
+                    if (a00 & a10 & a01 & a11) == 255 {
+                        self.pixels[di..di + 4].copy_from_slice(&bg[di..di + 4]);
+                    } else {
+                        let sa = (a00 * wx0 * wy0
+                            + a10 * wx * wy0
+                            + a01 * wx0 * wy
+                            + a11 * wx * wy
+                            + 8)
+                            >> 4;
+                        if sa == 0 {
+                            continue;
+                        }
+                        if sa >= 255 {
+                            self.pixels[di..di + 4].copy_from_slice(&bg[di..di + 4]);
+                        } else {
+                            let inv = 255 - sa;
+                            self.pixels[di] = ((bg[di] as u32 * sa
+                                + self.pixels[di] as u32 * inv
+                                + 127)
+                                / 255) as u8;
+                            self.pixels[di + 1] = ((bg[di + 1] as u32 * sa
+                                + self.pixels[di + 1] as u32 * inv
+                                + 127)
+                                / 255) as u8;
+                            self.pixels[di + 2] = ((bg[di + 2] as u32 * sa
+                                + self.pixels[di + 2] as u32 * inv
+                                + 127)
+                                / 255) as u8;
+                            self.pixels[di + 3] = 255;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        // General nearest-alpha fallback
+        for py in dst_y0..dst_y1 {
+            let v = sy + ((py - dy) as i64 * sh as i64 / dh as i64) as i32;
+            if v < 0 || v >= mask_h as i32 {
+                continue;
+            }
+            let mask_row = (v as usize) * mw_u;
+            let dst_row = (py as usize) * fb_w;
+            for px in dst_x0..dst_x1 {
+                let u = sx + ((px - dx) as i64 * sw as i64 / dw as i64) as i32;
+                if u < 0 || u >= mask_w as i32 {
+                    continue;
+                }
+                let mi = (mask_row + u as usize) * 4 + 3;
+                if mi >= mask.len() {
+                    continue;
+                }
+                let sa = mask[mi] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let di = (dst_row + px as usize) * 4;
+                if sa == 255 {
+                    self.pixels[di..di + 4].copy_from_slice(&bg[di..di + 4]);
+                } else {
+                    let inv = 255 - sa;
+                    self.pixels[di] =
+                        ((bg[di] as u32 * sa + self.pixels[di] as u32 * inv + 127) / 255) as u8;
+                    self.pixels[di + 1] = ((bg[di + 1] as u32 * sa
+                        + self.pixels[di + 1] as u32 * inv
+                        + 127)
+                        / 255) as u8;
+                    self.pixels[di + 2] = ((bg[di + 2] as u32 * sa
+                        + self.pixels[di + 2] as u32 * inv
+                        + 127)
+                        / 255) as u8;
+                    self.pixels[di + 3] = 255;
+                }
+            }
+        }
+    }
+
     /// Blit a region with bright white hit-flash boost (for battle damage impact frames).
     #[allow(clippy::too_many_arguments)]
     pub fn blit_region_flash(

@@ -785,6 +785,7 @@ pub fn render_world(
     let mut hd_fully_covered = false;
     let mut hd_used = false;
     let mut hd_meta_pending = false;
+    let mut ground_bg_for_masks: Option<Vec<u8>> = None;
     if hd {
         let meta_key = hd_map_meta_key(map_id);
         let hd_snapshot = cache.get_or_request_hd_map(&meta_key).map(|meta| {
@@ -815,10 +816,10 @@ pub fn render_world(
                         .map(|pf| (hd_map_asset_key(map_id, pf), *st))
                 })
                 .collect();
-            (visible_rooms, visible_strips)
+            (visible_rooms, visible_strips, meta.occluder_mask_only)
         });
 
-        if let Some((visible_rooms, visible_strips)) = hd_snapshot {
+        if let Some((visible_rooms, visible_strips, occluder_mask_only)) = hd_snapshot {
             // Request all visible room chunks & spatial occluder pages (only intersecting tiles!)
             let mut all_rooms_ready = !visible_rooms.is_empty();
             for (rkey, _, _, _, _) in &visible_rooms {
@@ -893,6 +894,9 @@ pub fn render_world(
 
             // Queue Y-sorted Track-B occluder strips (only when HD chunks are drawn)
             if hd_used {
+                if occluder_mask_only && !visible_strips.is_empty() {
+                    ground_bg_for_masks = Some(fb.pixels.clone());
+                }
                 for (pkey, strip) in visible_strips {
                     depth_queue.push(DepthItem::HdOccluder {
                         sort_y: strip.sort_y,
@@ -997,20 +1001,37 @@ pub fn render_world(
                     let dy = (strip.dy - view_y) * scale;
                     let dw = strip.dw * scale;
                     let dh = strip.dh * scale;
-                    fb.blit_region_scaled(
-                        &tex.pixels,
-                        tex.width,
-                        tex.height,
-                        strip.sx,
-                        strip.sy,
-                        strip.sw,
-                        strip.sh,
-                        dx,
-                        dy,
-                        dw,
-                        dh,
-                        255,
-                    );
+                    if let Some(ref bg) = ground_bg_for_masks {
+                        fb.blit_region_masked_from_bg(
+                            bg,
+                            &tex.pixels,
+                            tex.width,
+                            tex.height,
+                            strip.sx,
+                            strip.sy,
+                            strip.sw,
+                            strip.sh,
+                            dx,
+                            dy,
+                            dw,
+                            dh,
+                        );
+                    } else {
+                        fb.blit_region_scaled(
+                            &tex.pixels,
+                            tex.width,
+                            tex.height,
+                            strip.sx,
+                            strip.sy,
+                            strip.sw,
+                            strip.sh,
+                            dx,
+                            dy,
+                            dw,
+                            dh,
+                            255,
+                        );
+                    }
                 }
             }
             DepthItem::Sprite {
@@ -1027,10 +1048,19 @@ pub fn render_world(
                 let (fw, fh, shadow_stripped) = cache
                     .get_atlas(&meta_key)
                     .map(|m| {
-                        let (w, h) = if m.frames.is_empty() {
+                        let idx = frame.min(m.frames.len().saturating_sub(1));
+                        let (w, h) = if let Some(&[_, _, ow, oh]) = m.trim.get(idx) {
+                            if ow > 0 && oh > 0 {
+                                (ow, oh)
+                            } else if m.frames.is_empty() {
+                                (24, 40)
+                            } else {
+                                (m.frames[idx][2], m.frames[idx][3])
+                            }
+                        } else if m.frames.is_empty() {
                             (24, 40)
                         } else {
-                            let f = m.frames[frame.min(m.frames.len() - 1)];
+                            let f = m.frames[idx];
                             (f[2], f[3])
                         };
                         (w, h, m.shadow_stripped)
