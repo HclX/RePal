@@ -2600,3 +2600,53 @@ fn text_mode_issue_17_25_pond_reachability_hops_and_small_shot() {
     assert_eq!(shot.response["artifacts"]["shot"]["width"], 640);
     assert_eq!(shot.response["artifacts"]["shot"]["height"], 400);
 }
+
+#[test]
+fn text_mode_issue_41_42_wall_hole_patches_and_cave_exit() {
+    use pal_headless::text_mode::ObsMode;
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    let mut fair_engine = TextEngine::with_obs(ObsMode::Fair, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+
+    // #41: Scene #14 (map 119) NW shoreline 1-tile hole (784, 184) is sealed so water (672, 128) is unreachable.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 14 800 192", false);
+    let water14 = fair_engine.execute_sync(&mut host, "goto 672 128", false);
+    assert_eq!(
+        water14.response["ok"], false,
+        "Scene #14 exterior water (672,128) must be unreachable after wall-hole patch: {}",
+        water14.response
+    );
+
+    // #42: Scene #42 (map 39) SW rock-wall hole (560, 1448) is sealed so water (416, 528) & cliff (1104, 456) are unreachable,
+    // AND cave entrance ev#692 (400, 696) is visible as kind=exit in --obs fair even though s_34ea has pre-entry dialogue.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 42 576 1440", false);
+    let water42 = fair_engine.execute_sync(&mut host, "goto 416 528", false);
+    assert_eq!(
+        water42.response["ok"], false,
+        "Scene #42 exterior water (416,528) must be unreachable after wall-hole patch: {}",
+        water42.response
+    );
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 42 448 720", false);
+    let look42 = fair_engine.execute_sync(&mut host, "look", false);
+    assert_unified_envelope(&look42.response);
+    let evs42 = look42.response["events"].as_array().unwrap();
+    assert!(
+        evs42.iter().any(|e| e["id"] == 692 && e["kind"] == "exit"),
+        "Hidden Dragon Cave entrance ev#692 must be visible as kind=exit in fair mode: {evs42:?}"
+    );
+}

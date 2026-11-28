@@ -275,10 +275,26 @@ impl Game {
 
     // ---- Collision ------------------------------------------------------------------------
 
+    /// Surgical 1-tile obstacle patches for verified 1995 DOS `MAP.MKF` diagonal wall gaps that
+    /// leak thousands of exterior water/cliff/void tiles with zero events on the leaked side (#41, #42).
+    fn apply_known_map_wall_patches(map_id: u16, grid: &mut CollisionGrid) {
+        match map_id {
+            // Scene #42 (隐龙窟·外山林): SW rock wall gap at (560, 1448) leaking 14,500+ water/cliff tiles (#42).
+            39 => grid.set_blocked(17, 90, 1, true),
+            // Scene #14 (仙灵岛·灵池): NW shoreline gap at (784, 184) leaking 4,697 water tiles (#41).
+            119 => grid.set_blocked(24, 11, 1, true),
+            // Scene #214 (大理城外·郊野山路): cliff wall gap at (672, 624) leaking 2,212 exterior void tiles.
+            212 => grid.set_blocked(21, 39, 0, true),
+            _ => {}
+        }
+    }
+
     /// Install the 64 KiB `MAP.MKF` tile buffer of the current scene's map.
     pub fn set_map_collision(&mut self, raw_map: &[u8]) -> bool {
+        let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
         match CollisionGrid::from_raw_map64k(raw_map) {
-            Some(g) => {
+            Some(mut g) => {
+                Self::apply_known_map_wall_patches(map_id, &mut g);
                 self.base_grid = g.clone();
                 self.grid = g;
                 true
@@ -295,8 +311,10 @@ impl Game {
         frame0_is_void: bool,
         opaque_frames: &[bool],
     ) -> bool {
+        let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
         match CollisionGrid::from_raw_map64k_with_visuals(raw_map, frame0_is_void, opaque_frames) {
-            Some(g) => {
+            Some(mut g) => {
+                Self::apply_known_map_wall_patches(map_id, &mut g);
                 self.base_grid = g.clone();
                 self.grid = g;
                 true

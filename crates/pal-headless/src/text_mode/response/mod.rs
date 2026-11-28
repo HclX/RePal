@@ -249,17 +249,22 @@ pub fn is_exit_or_stair_event(rt: &PalRuntime, ev: &Event, check_occlusion: bool
     let (hx, hy, hh) = world_to_half_tile(ev.x, ev.y);
     let tile_occluded = check_occlusion && g.base_grid().is_occluded(hx, hy, hh);
 
-    // 1. Unconditional `0x0059` (`scene_change`) doorway/exit: abort if any branch/label-jump,
-    // dialogue, battle, or state mutation occurs before `0x0059`. Allow `0x0002` (`call_script`)
-    // when the callee is a pure stair-walk animation (`s_0315` / `s_421a`, e.g. General's Tomb
-    // 1F <-> 2F stairs `#1127..#1137` / `#1288..#1298`). Runtime `ev.state > 0` already keeps
-    // locked/unrevealed doors hidden until unlocked (#277).
+    // 1. Unconditional `0x0059` (`scene_change`) doorway/exit: abort if any branch/label-jump or
+    // battle occurs before `0x0059`. Allow `0x0004` (`call_script`) when the callee is a pure
+    // stair-walk animation (`s_0315` / `s_421a`, e.g. General's Tomb 1F <-> 2F stairs).
+    // For initially-active (`def.state > 0`) touch portals (`trigger_mode >= 4`), also allow pure
+    // linear pre-entry dialogue before an unconditional `scene_change` (e.g. Scene #42 Hidden
+    // Dragon Cave entrance `ev#692` `s_34ea`, #42). Runtime `ev.state > 0` already keeps locked /
+    // unrevealed doors hidden until unlocked (#277).
     let Some(block) = g.prog.block(ev.trigger.label) else {
         return false;
     };
+    let initially_active_touch = ev.trigger_mode >= 4
+        && g.data.events.get(&ev.id).is_some_and(|def| def.state > 0);
+    let scan_limit = if initially_active_touch { 64 } else { 16 };
     let mut is_uncond_scene_change = false;
     let mut via_stair_walk = false;
-    for op in block.iter().take(16) {
+    for op in block.iter().take(scan_limit) {
         if op.op == 0x0059 {
             is_uncond_scene_change = true;
             break;
@@ -270,8 +275,8 @@ pub fn is_exit_or_stair_event(rt: &PalRuntime, ev: &Event, check_occlusion: bool
         }
         if op.op == 0x0007
             || op.op == 0x0049
-            || op.text > 0
             || op.lbl.iter().any(|&l| l != 0)
+            || (!initially_active_touch && op.text > 0)
         {
             break;
         }
@@ -280,7 +285,7 @@ pub fn is_exit_or_stair_event(rt: &PalRuntime, ev: &Event, check_occlusion: bool
         if !tile_occluded {
             return true;
         }
-        if via_stair_walk {
+        if via_stair_walk || initially_active_touch {
             return (0..4u8).any(|dir| {
                 let (nx, ny, nh) = step_half_tile(hx, hy, hh, dir);
                 (0..64).contains(&nx)
