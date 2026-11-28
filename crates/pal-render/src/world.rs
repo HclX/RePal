@@ -309,6 +309,12 @@ pub fn blit_atlas_frame_ex(
     blit_atlas_frame_alpha(fb, cache, category, base, frame_idx, dst_x, dst_y, scale, hd, flash, 255)
 }
 
+/// Resolve per-frame texture key for split atlases (`"split": true`, e.g. `ui/rgm`, `ui/ball`).
+pub fn split_frame_tex_key(category: &str, base: &str, frame_idx: usize, hd: bool) -> String {
+    let suffix = if hd { "4x" } else { "1x" };
+    format!("graphics/{category}/{base}/{base}_{frame_idx:03}_{suffix}.webp")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn blit_atlas_frame_alpha(
     fb: &mut Framebuffer,
@@ -324,50 +330,63 @@ pub fn blit_atlas_frame_alpha(
     alpha: u8,
 ) -> Option<(i32, i32)> {
     let meta_key = atlas_meta_key(category, base);
-    let tex_key = atlas_tex_key(category, base, hd);
 
-    let frame = {
+    let (meta_w, split, actual_idx, [fx, fy, fw, fh], trim) = {
         let meta = cache.get_or_request_atlas(&meta_key)?;
         if meta.frames.is_empty() {
             return None;
         }
-        let idx = frame_idx.min(meta.frames.len() - 1);
+        let mut idx = frame_idx.min(meta.frames.len() - 1);
         let mut rect = meta.frames[idx];
         // Some DOS MGO archives (e.g. mgo_035 farmer Ev#83, #121) have trailing `[0,0,0,0]`
         // sentinel slots that scripts still index into; fall back to a valid non-empty frame
         // instead of making the NPC vanish.
         if rect[2] <= 0 || rect[3] <= 0 {
-            let valid: Vec<[i32; 4]> = meta
+            let valid: Vec<(usize, [i32; 4])> = meta
                 .frames
                 .iter()
                 .copied()
-                .filter(|r| r[2] > 0 && r[3] > 0)
+                .enumerate()
+                .filter(|(_, r)| r[2] > 0 && r[3] > 0)
                 .collect();
             if valid.is_empty() {
                 return None;
             }
-            rect = valid[frame_idx % valid.len()];
+            let pick = valid[frame_idx % valid.len()];
+            idx = pick.0;
+            rect = pick.1;
         }
-        (meta.w, rect)
+        let trim = meta.trim.get(idx).copied();
+        (meta.w, meta.split, idx, rect, trim)
     };
-    let (meta_w, [fx, fy, fw, fh]) = frame;
     if fw <= 0 || fh <= 0 {
         return None;
     }
 
-    let tex = cache.get_or_request_texture(&tex_key)?;
-    let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
-        (tex.width / meta_w).max(1) as i32
+    let tex_key = if split {
+        split_frame_tex_key(category, base, actual_idx, hd)
     } else {
-        1
+        atlas_tex_key(category, base, hd)
     };
-
-    let sx = fx * tex_scale;
-    let sy = fy * tex_scale;
-    let sw = fw * tex_scale;
-    let sh = fh * tex_scale;
+    let tex = cache.get_or_request_texture(&tex_key)?;
+    let (sx, sy, sw, sh) = if split {
+        (0, 0, tex.width as i32, tex.height as i32)
+    } else {
+        let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
+            (tex.width / meta_w).max(1) as i32
+        } else {
+            1
+        };
+        (fx * tex_scale, fy * tex_scale, fw * tex_scale, fh * tex_scale)
+    };
+    let (ox, oy, orig_w, orig_h) = match trim {
+        Some([ox, oy, ow, oh]) if ow > 0 && oh > 0 => (ox, oy, ow, oh),
+        _ => (0, 0, fw, fh),
+    };
     let dw = fw * scale;
     let dh = fh * scale;
+    let bx = dst_x + ox * scale;
+    let by = dst_y + oy * scale;
 
     if flash {
         fb.blit_region_flash(
@@ -378,8 +397,8 @@ pub fn blit_atlas_frame_alpha(
             sy,
             sw,
             sh,
-            dst_x,
-            dst_y,
+            bx,
+            by,
             dw,
             dh,
         );
@@ -392,14 +411,14 @@ pub fn blit_atlas_frame_alpha(
             sy,
             sw,
             sh,
-            dst_x,
-            dst_y,
+            bx,
+            by,
             dw,
             dh,
             alpha,
         );
     }
-    Some((dw, dh))
+    Some((orig_w * scale, orig_h * scale))
 }
 
 /// Query a frame's 1x logical `(w, h)` from an atlas JSON (triggers pull-request if not loaded).
@@ -411,6 +430,11 @@ pub fn atlas_frame_size(
 ) -> Option<(i32, i32)> {
     let meta_key = atlas_meta_key(category, base);
     let meta = cache.get_or_request_atlas(&meta_key)?;
+    if let Some(&[_, _, ow, oh]) = meta.trim.get(frame_idx) {
+        if ow > 0 && oh > 0 {
+            return Some((ow, oh));
+        }
+    }
     let rect = *meta.frames.get(frame_idx)?;
     if rect[2] > 0 && rect[3] > 0 {
         Some((rect[2], rect[3]))
@@ -528,48 +552,54 @@ pub fn blit_atlas_frame_fit(
     hd: bool,
 ) -> Option<(i32, i32)> {
     let meta_key = atlas_meta_key(category, base);
-    let tex_key = atlas_tex_key(category, base, hd);
 
-    let frame = {
+    let (meta_w, split, actual_idx, [fx, fy, fw, fh]) = {
         let meta = cache.get_or_request_atlas(&meta_key)?;
         if meta.frames.is_empty() {
             return None;
         }
-        let idx = frame_idx.min(meta.frames.len() - 1);
+        let mut idx = frame_idx.min(meta.frames.len() - 1);
         let mut rect = meta.frames[idx];
         // Some DOS MGO archives (e.g. mgo_035 farmer Ev#83, #121) have trailing `[0,0,0,0]`
         // sentinel slots that scripts still index into; fall back to a valid non-empty frame
         // instead of making the NPC vanish.
         if rect[2] <= 0 || rect[3] <= 0 {
-            let valid: Vec<[i32; 4]> = meta
+            let valid: Vec<(usize, [i32; 4])> = meta
                 .frames
                 .iter()
                 .copied()
-                .filter(|r| r[2] > 0 && r[3] > 0)
+                .enumerate()
+                .filter(|(_, r)| r[2] > 0 && r[3] > 0)
                 .collect();
             if valid.is_empty() {
                 return None;
             }
-            rect = valid[frame_idx % valid.len()];
+            let pick = valid[frame_idx % valid.len()];
+            idx = pick.0;
+            rect = pick.1;
         }
-        (meta.w, rect)
+        (meta.w, meta.split, idx, rect)
     };
-    let (meta_w, [fx, fy, fw, fh]) = frame;
     if fw <= 0 || fh <= 0 || max_w <= 0 || max_h <= 0 {
         return None;
     }
 
-    let tex = cache.get_or_request_texture(&tex_key)?;
-    let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
-        (tex.width / meta_w).max(1) as i32
+    let tex_key = if split {
+        split_frame_tex_key(category, base, actual_idx, hd)
     } else {
-        1
+        atlas_tex_key(category, base, hd)
     };
-
-    let sx = fx * tex_scale;
-    let sy = fy * tex_scale;
-    let sw = fw * tex_scale;
-    let sh = fh * tex_scale;
+    let tex = cache.get_or_request_texture(&tex_key)?;
+    let (sx, sy, sw, sh) = if split {
+        (0, 0, tex.width as i32, tex.height as i32)
+    } else {
+        let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
+            (tex.width / meta_w).max(1) as i32
+        } else {
+            1
+        };
+        (fx * tex_scale, fy * tex_scale, fw * tex_scale, fh * tex_scale)
+    };
 
     let ratio_w = max_w as f32 / fw as f32;
     let ratio_h = max_h as f32 / fh as f32;
@@ -1544,6 +1574,63 @@ mod tests {
         let res = blit_atlas_frame(&mut fb, &mut cache, "mgo", "mgo_035", 2, 4, 4, 1, false);
         assert_eq!(res, Some((4, 4)));
         let non_black = fb.pixels.chunks_exact(4).filter(|p| p[0] > 0).count();
+        assert_eq!(non_black, 16);
+    }
+
+    #[test]
+    fn test_blit_atlas_frame_split_loads_per_frame_texture() {
+        let mut fb = Framebuffer::new(32, 32);
+        fb.clear(Color::BLACK);
+        let mut cache = AssetCache::new(4 * 1024 * 1024);
+        assert!(cache.upload_atlas_json(
+            atlas_meta_key("ui", "rgm"),
+            r#"{"w":100,"h":100,"split":true,"frames":[[0,0,8,8],[8,0,8,8]]}"#,
+        ));
+        // First call requests per-frame texture `graphics/ui/rgm/rgm_001_4x.webp`, NOT monolithic `rgm_4x.webp`.
+        assert_eq!(
+            blit_atlas_frame_fit(&mut fb, &mut cache, "ui", "rgm", 1, 4, 4, 16, 16, true),
+            None
+        );
+        let reqs = cache.drain_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].key, "graphics/ui/rgm/rgm_001_4x.webp");
+
+        let mut pixels = vec![0u8; 8 * 8 * 4];
+        for px in pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&[80, 180, 240, 255]);
+        }
+        cache.upload_texture(reqs[0].key.clone(), 8, 8, pixels, false);
+        let res = blit_atlas_frame_fit(&mut fb, &mut cache, "ui", "rgm", 1, 4, 4, 16, 16, true);
+        assert_eq!(res, Some((16, 16)));
+        let non_black = fb.pixels.chunks_exact(4).filter(|p| p[2] == 240).count();
+        assert_eq!(non_black, 16 * 16);
+    }
+
+    #[test]
+    fn test_blit_atlas_frame_trim_preserves_logical_size_and_offset() {
+        let mut fb = Framebuffer::new(32, 32);
+        fb.clear(Color::BLACK);
+        let mut cache = AssetCache::new(4 * 1024 * 1024);
+        // Logical frame is 10x10; non-empty content is 4x4 at offset (3, 2) inside it.
+        assert!(cache.upload_atlas_json(
+            atlas_meta_key("mgo", "mgo_516"),
+            r#"{"w":8,"h":8,"frames":[[0,0,4,4]],"trim":[[3,2,10,10]]}"#,
+        ));
+        assert_eq!(atlas_frame_size(&mut cache, "mgo", "mgo_516", 0), Some((10, 10)));
+        let mut pixels = vec![0u8; 8 * 8 * 4];
+        for px in pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&[250, 90, 40, 255]);
+        }
+        cache.upload_texture(atlas_tex_key("mgo", "mgo_516", false), 8, 8, pixels, false);
+
+        let res = blit_atlas_frame(&mut fb, &mut cache, "mgo", "mgo_516", 0, 2, 3, 1, false);
+        assert_eq!(res, Some((10, 10)));
+        // Drawn at (2+3, 3+2) = (5, 5) with size 4x4 => pixel (5,5) colored, (2,3) black.
+        let p_off = ((5 * 32 + 5) * 4) as usize;
+        let p_org = ((3 * 32 + 2) * 4) as usize;
+        assert_eq!(fb.pixels[p_off], 250);
+        assert_eq!(fb.pixels[p_org], 0);
+        let non_black = fb.pixels.chunks_exact(4).filter(|p| p[0] == 250).count();
         assert_eq!(non_black, 16);
     }
 }

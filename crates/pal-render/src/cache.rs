@@ -35,6 +35,12 @@ pub struct AtlasMeta {
     pub h: u32,
     /// `[x, y, w, h]` in 1x logical atlas coordinates
     pub frames: Vec<[i32; 4]>,
+    /// Optional per-frame trim metadata `[ox, oy, orig_w, orig_h]` in 1x logical pixels when
+    /// transparent margins were stripped before packing. Empty for untrimmed atlases.
+    pub trim: Vec<[i32; 4]>,
+    /// True when each frame is stored as its own texture (`graphics/{cat}/{base}/{base}_{idx:03}_{1x|4x}.webp`)
+    /// instead of a single monolithic atlas (e.g. split `ui/rgm` portraits & `ui/ball` item icons).
+    pub split: bool,
     /// True when baked ground shadows were stripped from HD character frames (renderer draws soft ellipse shadow).
     pub shadow_stripped: bool,
 }
@@ -71,56 +77,65 @@ pub struct HdMapMeta {
     pub strips: Vec<HdOccluderStrip>,
 }
 
+fn parse_json_rect_array(text: &str, key: &str) -> Option<Vec<[i32; 4]>> {
+    let pos = text.find(key)?;
+    let after = &text[pos..];
+    let arr_start = after.find('[')?;
+    let bytes = after[arr_start..].as_bytes();
+    let mut out = Vec::new();
+    let mut i = 1usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'[' => {
+                i += 1;
+                let mut nums = [0i32; 4];
+                let mut n_idx = 0usize;
+                while i < bytes.len() && bytes[i] != b']' {
+                    if bytes[i] == b'-' || bytes[i].is_ascii_digit() {
+                        let start = i;
+                        if bytes[i] == b'-' {
+                            i += 1;
+                        }
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                        if n_idx < 4 {
+                            if let Ok(s) = std::str::from_utf8(&bytes[start..i]) {
+                                nums[n_idx] = s.parse().unwrap_or(0);
+                            }
+                            n_idx += 1;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if n_idx == 4 {
+                    out.push(nums);
+                }
+                i += 1;
+            }
+            b']' => break,
+            _ => i += 1,
+        }
+    }
+    Some(out)
+}
+
 impl AtlasMeta {
     /// Zero-dependency parser for PalRemake atlas JSON (`{"w":..,"h":..,"frames":[[x,y,w,h],...]}`).
     pub fn parse_json(text: &str) -> Option<Self> {
         let w = extract_json_u32(text, "\"w\"")?;
         let h = extract_json_u32(text, "\"h\"")?;
         let shadow_stripped = extract_json_bool(text, "\"shadowStripped\"").unwrap_or(false);
-        let frames_pos = text.find("\"frames\"")?;
-        let after = &text[frames_pos..];
-        let arr_start = after.find('[')?;
-        let bytes = after[arr_start..].as_bytes();
-        let mut frames = Vec::new();
-        let mut i = 1usize;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'[' => {
-                    i += 1;
-                    let mut nums = [0i32; 4];
-                    let mut n_idx = 0usize;
-                    while i < bytes.len() && bytes[i] != b']' {
-                        if bytes[i] == b'-' || bytes[i].is_ascii_digit() {
-                            let start = i;
-                            if bytes[i] == b'-' {
-                                i += 1;
-                            }
-                            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                                i += 1;
-                            }
-                            if n_idx < 4 {
-                                if let Ok(s) = std::str::from_utf8(&bytes[start..i]) {
-                                    nums[n_idx] = s.parse().unwrap_or(0);
-                                }
-                                n_idx += 1;
-                            }
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    if n_idx == 4 {
-                        frames.push(nums);
-                    }
-                    i += 1;
-                }
-                b']' => break,
-                _ => i += 1,
-            }
-        }
+        let split = extract_json_bool(text, "\"split\"").unwrap_or(false);
+        let frames = parse_json_rect_array(text, "\"frames\"")?;
+        let trim = parse_json_rect_array(text, "\"trim\"").unwrap_or_default();
         Some(Self {
             w,
             h,
             frames,
+            trim,
+            split,
             shadow_stripped,
         })
     }
