@@ -307,7 +307,12 @@ export class WasmAssetProvider {
         const imgData = ctx.getImageData(0, 0, w, h);
         const keyLen = this._writeKey(key);
         const rgbaLen = this._writeScratch(imgData.data);
-        const pinned = key.includes("/ui/") ? 1 : 0;
+        const pinned =
+          key.includes("/ui/") &&
+          !key.includes("/ui/rgm/") &&
+          !key.includes("/ui/ball/")
+            ? 1
+            : 0;
         this.w.wasm_upload_texture(keyLen, w, h, rgbaLen, pinned);
         return true;
       } else if (kind === 2) {

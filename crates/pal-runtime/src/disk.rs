@@ -280,22 +280,43 @@ pub fn load_scene_assets_from_dir(assets_root: &Path, game: &mut Game, map_id: u
         let p = assets_root.join(format!("graphics/mgo/mgo_{sid:03}.json"));
         if let Ok(text) = fs::read_to_string(p) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(arr) = v["frames"].as_array() {
-                    let dims: Vec<(i32, i32)> = arr
-                        .iter()
-                        .map(|f| {
-                            let w = f.get(2).and_then(|x| x.as_i64()).unwrap_or(24) as i32;
-                            let h = f.get(3).and_then(|x| x.as_i64()).unwrap_or(40) as i32;
-                            (w, h)
-                        })
-                        .collect();
-                    if !dims.is_empty() {
-                        game.set_sprite_frame_dims(sid, dims);
-                    }
+                let dims = parse_logical_frame_dims(&v);
+                if !dims.is_empty() {
+                    game.set_sprite_frame_dims(sid, dims);
                 }
             }
         }
     }
+}
+
+/// Extract 1x logical `(w, h)` per frame from an atlas JSON, honoring `"trim": [[ox, oy, ow, oh], ...]`
+/// when transparent margins were stripped during packing.
+fn parse_logical_frame_dims(v: &serde_json::Value) -> Vec<(i32, i32)> {
+    let Some(arr) = v["frames"].as_array() else {
+        return Vec::new();
+    };
+    let trim = v.get("trim").and_then(|t| t.as_array());
+    arr.iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if let Some(tr) = trim.and_then(|t| t.get(i)) {
+                let ow = tr.get(2).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                let oh = tr.get(3).and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+                if ow > 0 && oh > 0 {
+                    return (ow, oh);
+                }
+            }
+            let w = f.get(2).and_then(|x| x.as_i64()).unwrap_or(24) as i32;
+            let h = f.get(3).and_then(|x| x.as_i64()).unwrap_or(40) as i32;
+            (w, h)
+        })
+        .collect()
+}
+
+/// Only pin small core UI chrome (`spriteui`, etc.); split portraits (`ui/rgm/*`) and item icons
+/// (`ui/ball/*`) are loaded on demand and managed by the LRU cache (#38).
+fn is_pinned_ui_texture(key: &str) -> bool {
+    key.contains("/ui/") && !key.contains("/ui/rgm/") && !key.contains("/ui/ball/")
 }
 
 /// Resolve a relative asset key safely inside `assets_root`, rejecting path traversal (`..`),
@@ -337,7 +358,7 @@ pub fn pump_render_assets_from_dir(assets_root: &Path, cache: &mut AssetCache) -
                     Ok(img) => {
                         let rgba = img.to_rgba8();
                         let (w, h) = rgba.dimensions();
-                        let pinned = req.key.contains("/ui/");
+                        let pinned = is_pinned_ui_texture(&req.key);
                         cache.upload_texture(req.key, w, h, rgba.into_raw(), pinned);
                         loaded += 1;
                     }
@@ -621,18 +642,9 @@ pub fn load_scene_assets_from_vfs(
         let key = format!("graphics/mgo/mgo_{sid:03}.json");
         if let Ok(text) = vfs.read_to_string(&key) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(arr) = v["frames"].as_array() {
-                    let dims: Vec<(i32, i32)> = arr
-                        .iter()
-                        .map(|f| {
-                            let w = f.get(2).and_then(|x| x.as_i64()).unwrap_or(24) as i32;
-                            let h = f.get(3).and_then(|x| x.as_i64()).unwrap_or(40) as i32;
-                            (w, h)
-                        })
-                        .collect();
-                    if !dims.is_empty() {
-                        game.set_sprite_frame_dims(sid, dims);
-                    }
+                let dims = parse_logical_frame_dims(&v);
+                if !dims.is_empty() {
+                    game.set_sprite_frame_dims(sid, dims);
                 }
             }
         }
@@ -653,7 +665,7 @@ pub fn pump_render_assets_from_vfs(
                     Ok(img) => {
                         let rgba = img.to_rgba8();
                         let (w, h) = rgba.dimensions();
-                        let pinned = req.key.contains("/ui/");
+                        let pinned = is_pinned_ui_texture(&req.key);
                         cache.upload_texture(req.key, w, h, rgba.into_raw(), pinned);
                         loaded += 1;
                     }
