@@ -2631,6 +2631,15 @@ fn text_mode_issue_41_42_wall_hole_patches_and_cave_exit() {
         water14.response
     );
 
+    // #44: Scene #14 (map 119) SE inner-pond 1-tile hole (1056, 688) is sealed so pond center (896, 656) is unreachable.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 14 896 336", false);
+    let pond14 = fair_engine.execute_sync(&mut host, "goto 896 656", false);
+    assert_eq!(
+        pond14.response["ok"], false,
+        "Scene #14 inner pond (896,656) must be unreachable after wall-hole patch: {}",
+        pond14.response
+    );
+
     // #42: Scene #42 (map 39) SW rock-wall hole (560, 1448) is sealed so water (416, 528) & cliff (1104, 456) are unreachable,
     // AND cave entrance ev#692 (400, 696) is visible as kind=exit in --obs fair even though s_34ea has pre-entry dialogue.
     let _ = dbg_engine.execute_sync(&mut host, "/tp 42 576 1440", false);

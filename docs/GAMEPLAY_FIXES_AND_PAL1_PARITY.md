@@ -12,7 +12,9 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
    - Verified against SDLPAL `scene.c` (`PAL_UpdateParty` → `PAL_CheckObstacleWithRange`), original PAL1 only checks the single destination half-tile. Where the 1995 map artist missed a single diagonal `#` tile, an AI agent hugging walls walks right through onto open water/cliffs.
    - A full scan of all 200+ maps confirmed **3 genuine exterior leak holes** (each leaking 2,200–14,500 exterior tiles with **zero** events on the leaked side), while intentionally preserving legitimate 1-tile narrow bridges/doorways (e.g., Lock Demon Tower chain bridges, Yuhang Village, Ghost Yin Mountain):
      - **Map 39** (Scene #42 隐龙窟·外山林, `#42`): `(17, 90, 1)` = `(560, 1448)` — sealed 14,494 leaked water/cliff tiles.
-     - **Map 119** (Scene #14 仙灵岛·灵池, `#41`): `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked water tiles.
+     - **Map 119** (Scene #14 仙灵岛·灵池, `#41`, `#44`):
+       - `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked exterior water tiles (`#41`).
+       - `(33, 43, 0)` = `(1056, 688)` — sealed 68 leaked interior pond tiles (`#44`, SE stone-ring gap allowing walking onto `(896, 656)`).
      - **Map 212** (Scene #214 大理城外·郊野山路): `(21, 39, 0)` = `(672, 624)` — sealed 2,212 leaked void tiles.
    - Patched centrally in `Game::apply_known_map_wall_patches()` (`crates/pal-core/src/game/mod.rs`) inside both `set_map_collision` and `set_map_collision_with_visuals`, applying identically across Desktop, Web, Headless, and Replays.
 2. **Hidden cave entrance `ev#692` in `--obs fair` (`#42`)**:
