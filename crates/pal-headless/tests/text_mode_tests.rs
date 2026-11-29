@@ -1126,6 +1126,9 @@ fn text_mode_security_fair_and_followups_193_230_233() {
     // 6. #193: Anti-HTTP cross-protocol guard drops browser `POST / HTTP/1.1` on loopback TCP!
     let server = ChannelServer::start_tcp("127.0.0.1:0", true, None).expect("bind tcp");
     let addr = server.local_addr().unwrap();
+    // Keep `server` alive until after the client reads `protocol_mismatch` and EOF;
+    // dropping `ChannelServer` sets `stop = true` and can abort the connection before the probe arrives.
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let srv_thread = std::thread::spawn(move || {
         let mut h = HeadlessTextHost::from_config(&cfg).unwrap();
         let mut eng = TextEngine::with_obs(ObsMode::Debug, 0);
@@ -1133,6 +1136,7 @@ fn text_mode_security_fair_and_followups_193_230_233() {
             let reply = eng.execute_sync_from(&mut h, &req.raw, req.interactive_blank, req.origin);
             let _ = req.reply_tx.send(reply);
         }
+        let _ = done_rx.recv();
     });
     let mut stream = TcpStream::connect(addr).expect("connect tcp");
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1150,6 +1154,7 @@ fn text_mode_security_fair_and_followups_193_230_233() {
     let mut after_eof = String::new();
     let n = reader.read_line(&mut after_eof).unwrap_or(0);
     assert_eq!(n, 0, "socket must be closed immediately after HTTP probe");
+    drop(done_tx);
     let _ = srv_thread.join();
 
     let _ = std::fs::remove_dir_all(&out_dir);
