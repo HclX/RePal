@@ -834,14 +834,23 @@ impl Game {
                                 };
                                 // Verbatim SDLPAL `fight.c:5140-5141`:
                                 // `wAttackEquivItemRate >= RandomLong(1, 10) && poison_resist < RandomLong(1, 100)`
+                                // -> `PAL_AddPoisonForObj`: run `items[equiv_item].script_use` on `role`.
                                 if equiv_item > 0
                                     && equiv_rate > 0
                                     && equiv_rate >= self.world.rng.random_long(1, 10)
                                     && p_res < self.world.rng.random_long(1, 100)
                                 {
-                                    let r = &mut self.world.roles[role];
-                                    if !r.poisons.contains(&equiv_item) {
-                                        r.poisons.push(equiv_item);
+                                    let lbl = self
+                                        .data
+                                        .items
+                                        .get(&equiv_item)
+                                        .filter(|it| !it.script_use.is_empty())
+                                        .map(|it| self.prog.intern(&it.script_use))
+                                        .unwrap_or(NO_LABEL);
+                                    if lbl != NO_LABEL {
+                                        self.vmc.current_target_role = role;
+                                        self.vmc.target_item_all = false;
+                                        self.request_script(lbl);
                                     }
                                 }
                                 let b = self.battle.as_mut().unwrap();

@@ -648,7 +648,21 @@ fn apply_role_json(dst: &mut Role, r: &Value) -> bool {
         dst.magics = m.iter().take(64).map(|v| i(v) as u16).collect();
     }
     if let Some(p) = r.get("poisons").and_then(Value::as_array) {
-        dst.poisons = p.iter().take(32).map(|v| i(v) as u16).collect();
+        let mut norm = Vec::new();
+        for v in p.iter().take(32) {
+            let pid = match i(v) as u16 {
+                0 | 85 | 127 => continue,
+                116 => 552,
+                117 | 119 | 120 => 551,
+                130 => 553,
+                159 => 554,
+                other => other,
+            };
+            if !norm.contains(&pid) {
+                norm.push(pid);
+            }
+        }
+        dst.poisons = norm;
     }
     if let Some(s) = r.get("statuses").and_then(Value::as_object) {
         dst.statuses = s.iter().take(32).filter_map(|(k, v)| Some((k.parse().ok()?, i(v)))).collect::<BTreeMap<_, _>>();

@@ -2684,3 +2684,71 @@ fn text_mode_issue_41_42_wall_hole_patches_and_cave_exit() {
         "Scene #44 doorway around ev#706 must not show `~`: {map44:?}"
     );
 }
+
+#[test]
+fn text_mode_issue_46_poison_equiv_item_normalization_and_cure() {
+    use pal_headless::text_mode::ObsMode;
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("repal_issue46_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Legacy save with stuck attack_equiv_item IDs [117, 130] (毒蛇卵 / 腹蛇涎) in party.poisons
+    //    must normalize to real poison IDs [551, 553] on load so Realgar (87) & Cleansing Talisman (64) cure them.
+    let cfg = TextModeConfig {
+        assets_root: assets.clone(),
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        out_dir: tmp.clone(),
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 1 1312 288", false);
+    // Seed inventory with Realgar (87) & Cleansing Talisman (64), save, inject legacy [117, 130], reload.
+    {
+        let g = host.runtime_mut().game.as_mut().unwrap();
+        g.world.add_item(87, 1);
+        g.world.add_item(64, 1);
+    }
+    let save_path = tmp.join("legacy_poison.json");
+    let save_res = dbg_engine.execute_sync(&mut host, "save legacy_poison.json", false);
+    assert_eq!(save_res.response["ok"], true, "save failed: {}", save_res.response);
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&save_path).unwrap()).unwrap();
+    doc["roles"][0]["poisons"] = serde_json::json!([117, 130]);
+    std::fs::write(&save_path, serde_json::to_string(&doc).unwrap()).unwrap();
+
+    let load_res = dbg_engine.execute_sync(&mut host, "load legacy_poison.json", false);
+    assert_eq!(load_res.response["ok"], true, "load failed: {}", load_res.response);
+    assert_eq!(
+        host.runtime().game.as_ref().unwrap().world.roles[0].poisons,
+        vec![551, 553],
+        "legacy equiv_item IDs [117, 130] must normalize to [551, 553]"
+    );
+
+    let use_realgar = dbg_engine.execute_sync(&mut host, "use 87 0", false);
+    assert_eq!(use_realgar.response["ok"], true);
+    assert_eq!(
+        host.runtime().game.as_ref().unwrap().world.roles[0].poisons,
+        vec![553],
+        "Realgar (87) must cure Crimson Poison (551)"
+    );
+
+    let use_talisman = dbg_engine.execute_sync(&mut host, "use 64 0", false);
+    assert_eq!(use_talisman.response["ok"], true);
+    assert!(
+        host.runtime().game.as_ref().unwrap().world.roles[0].poisons.is_empty(),
+        "Cleansing Talisman (64) must cure remaining Miasma Poison (553)"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
