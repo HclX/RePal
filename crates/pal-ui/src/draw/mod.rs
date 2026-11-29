@@ -19,8 +19,8 @@ use battle::{draw_battle_hud, draw_battle_party_strip, draw_battle_victory};
 use dialog::draw_dialog;
 use grids::{draw_item_grid, draw_magic_grid, draw_replay_chapters, draw_save_load_slots, draw_shop};
 use menus::{
-    draw_equip_fbp001, draw_item_submenu, draw_remake_submenu, draw_role_select, draw_root_menu,
-    draw_status_fbp000, draw_system_submenu,
+    draw_equip_fbp001, draw_field_target_boxes, draw_item_submenu, draw_remake_submenu,
+    draw_role_select, draw_root_menu, draw_status_fbp000, draw_system_submenu,
 };
 use overlays::{draw_replay_finished, draw_title, draw_title_options};
 
@@ -49,6 +49,8 @@ const SPR_SINGLE_MID: usize = 45;
 const SPR_SINGLE_RIGHT: usize = 46;
 const SPR_PLAYERFACE_FIRST: usize = 48;
 const SPR_NUM_CYAN_0: usize = 56;
+const SPR_CURSOR_YELLOW_UP: usize = 66;
+const SPR_CURSOR_UP: usize = 67;
 const SPR_CURSOR_DOWN: usize = 69;
 const SPR_ITEMBOX: usize = 70;
 
@@ -240,6 +242,8 @@ fn draw_player_info_box(
     max_mp: u16,
     atb_pct: i32,
     active: bool,
+    poisoned: bool,
+    statuses: &[u16],
     s: i32,
     hd: bool,
 ) {
@@ -261,6 +265,20 @@ fn draw_player_info_box(
                 hd,
                 [140, 140, 145],
             );
+        } else if poisoned {
+            // Authentic SDLPAL uibattle.c:159-162: tint poisoned portrait monochrome.
+            blit_atlas_frame_mono(
+                fb,
+                cache,
+                "ui",
+                "spriteui",
+                face_idx,
+                (x - 2) * s,
+                (y - 4) * s,
+                s,
+                hd,
+                [96, 224, 112],
+            );
         } else {
             blit_atlas_frame(fb, cache, "ui", "spriteui", face_idx, (x - 2) * s, (y - 4) * s, s, hd);
         }
@@ -280,21 +298,31 @@ fn draw_player_info_box(
         );
         if hp == 0 {
             fb.fill_rect((x + 1) * s, (y + 2) * s, 28 * s, 30 * s, Color::rgba(20, 20, 24, 150));
+        } else if poisoned {
+            fb.fill_rect((x + 1) * s, (y + 2) * s, 28 * s, 30 * s, Color::rgba(40, 180, 64, 96));
         }
     }
 
-    // ATB bar border + fill (exact SDLPAL uibattle.c:168-204)
+    // ATB bar border + fill (exact SDLPAL uibattle.c:168-204, 908-923)
     let border_c = Color::rgba(196, 172, 126, 255);
     fb.fill_rect((x + 31) * s, (y + 4) * s, s, 6 * s, border_c);
     fb.fill_rect((x + 70) * s, (y + 4) * s, s, 6 * s, border_c);
     fb.fill_rect((x + 32) * s, (y + 3) * s, 38 * s, s, border_c);
     fb.fill_rect((x + 32) * s, (y + 10) * s, 38 * s, s, border_c);
-    if hp > 0 {
+    let atb_frozen = statuses.iter().any(|&st| matches!(st, 0 | 2 | 4));
+    if hp > 0 && !atb_frozen {
         if active || atb_pct >= 100 {
             fb.fill_rect((x + 33) * s, (y + 6) * s, 36 * s, 2 * s, Color::GOLD_HI);
         } else if atb_pct > 0 {
+            let fill_c = if statuses.contains(&7) {
+                Color::rgba(248, 212, 76, 255) // TIMEMETER_COLOR_HASTE
+            } else if statuses.contains(&1) {
+                Color::rgba(148, 128, 236, 255) // TIMEMETER_COLOR_SLOW
+            } else {
+                Color::rgba(220, 108, 92, 255) // TIMEMETER_COLOR_DEFAULT
+            };
             let fill_w = ((atb_pct.clamp(0, 100) * 36) / 100).max(1);
-            fb.fill_rect((x + 33) * s, (y + 5) * s, fill_w * s, 4 * s, Color::rgba(220, 108, 92, 255));
+            fb.fill_rect((x + 33) * s, (y + 5) * s, fill_w * s, 4 * s, fill_c);
         }
     }
 
@@ -329,6 +357,24 @@ fn draw_player_info_box(
         blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, (x + 49) * s, (y + 24) * s, s, hd);
         draw_pal_number(fb, cache, max_mp as u32, 4, x + 47, y + 26, NumColor::Cyan, true, s, hd);
         draw_pal_number(fb, cache, mp as u32, 4, x + 26, y + 23, NumColor::Cyan, true, s, hd);
+    }
+
+    // Authentic SDLPAL in-box status glyphs (uibattle.c:66-103, 243-255):
+    // 0=Confused (+35,+19), 1=Slow/Paralyzed (+44,+12), 2=Sleep (+54,+1), 3=Silence (+55,+20).
+    if hp > 0 {
+        let en = fonts.prefers_latin();
+        for &st in statuses {
+            let (dx, dy, zh, code, col) = match st {
+                0 => (35, 19, "乱", "CNF", Color::rgba(232, 130, 255, 255)),
+                1 => (44, 12, "定", "SLW", Color::rgba(255, 196, 86, 255)),
+                2 => (54, 1, "眠", "SLP", Color::GOLD_HI),
+                3 => (55, 20, "封", "SIL", Color::rgba(255, 118, 118, 255)),
+                _ => continue,
+            };
+            let label = if en { code } else { zh };
+            let sz = if en { (7 * s) as u16 } else { (9 * s) as u16 };
+            fonts.draw_text_outlined(fb, (x + dx) * s, (y + dy) * s, label, sz, col, Color::BLACK);
+        }
     }
 }
 
@@ -430,7 +476,15 @@ pub fn draw_ui(
         UiView::StatusFbp000 => draw_status_fbp000(fb, cache, fonts, ui, state, s, hd),
         UiView::EquipFbp001 => draw_equip_fbp001(fb, cache, fonts, ui, state, s, hd),
         UiView::MagicGrid => draw_magic_grid(fb, cache, fonts, ui, state, s, hd),
+        UiView::FieldMagicTarget { target_idx, .. } => {
+            draw_magic_grid(fb, cache, fonts, ui, state, s, hd);
+            draw_field_target_boxes(fb, cache, fonts, ui, state, target_idx, s, hd);
+        }
         UiView::ItemGrid => draw_item_grid(fb, cache, fonts, ui, state, s, hd),
+        UiView::FieldItemTarget { target_idx, .. } => {
+            draw_item_grid(fb, cache, fonts, ui, state, s, hd);
+            draw_field_target_boxes(fb, cache, fonts, ui, state, target_idx, s, hd);
+        }
         UiView::SaveLoadSlots(mode) => {
             if matches!(
                 mode,

@@ -57,7 +57,9 @@ pub fn should_draw_ai_thought_overlay(
             | UiView::StatusFbp000
             | UiView::EquipFbp001
             | UiView::MagicGrid
+            | UiView::FieldMagicTarget { .. }
             | UiView::ItemGrid
+            | UiView::FieldItemTarget { .. }
             | UiView::SaveLoadSlots(_)
             | UiView::Shop
             | UiView::PawnshopSell

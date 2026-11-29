@@ -156,6 +156,7 @@ impl PalRuntime {
             }
             cat.item_icons.insert(it.id, it.icon_id);
             cat.item_usable.insert(it.id, it.usable);
+            cat.item_consumable.insert(it.id, it.consumable);
             cat.item_throwable.insert(it.id, it.throwable);
             cat.item_target_all.insert(it.id, it.target_all);
             if let Some(slot) = g.item_slot(it.id) {
@@ -772,9 +773,14 @@ impl PalRuntime {
                 g.equip_from_menu(r, item_id);
                 true
             }
-            UiAction::CastMagic { magic_id, role_idx } => {
+            UiAction::CastMagic {
+                magic_id,
+                role_idx,
+                target_idx,
+            } => {
                 let r = party_role(g, role_idx);
-                g.cast_field_magic(r, magic_id, None);
+                let t = target_idx.map(|ti| party_role(g, ti));
+                g.cast_field_magic(r, magic_id, t);
                 true
             }
             UiAction::BuyItem { item_id, price } => {
@@ -948,6 +954,7 @@ impl PalRuntime {
             bv.shake_offset = (0, 0);
         }
         let u16c = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
+        bv.target_blink = (g.tick_count / 2) & 1 == 1;
         bv.enemies = b
             .enemies
             .iter()

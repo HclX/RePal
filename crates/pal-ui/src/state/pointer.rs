@@ -65,8 +65,23 @@ impl UiState {
                 }
             }
             HitTag::RoleSelectItem(i) => {
-                if self.role_cursor != i {
-                    self.role_cursor = i;
+                let mut changed = false;
+                match &mut self.view {
+                    UiView::FieldMagicTarget { target_idx, .. }
+                    | UiView::FieldItemTarget { target_idx, .. } => {
+                        if *target_idx != i {
+                            *target_idx = i;
+                            changed = true;
+                        }
+                    }
+                    _ => {
+                        if self.role_cursor != i {
+                            self.role_cursor = i;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
                     self.dirty = true;
                 }
                 if is_click {

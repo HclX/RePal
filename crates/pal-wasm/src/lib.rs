@@ -181,7 +181,15 @@ fn encode_ui_action(action: &UiAction) -> (u32, u32, u32) {
         UiAction::DialogPickChoice(i) => (9, i as u32, 0),
         UiAction::UseItem { item_id, role_idx } => (10, item_id as u32, role_idx as u32),
         UiAction::EquipItem { item_id, slot, .. } => (11, item_id as u32, slot as u32),
-        UiAction::CastMagic { magic_id, role_idx } => (12, magic_id as u32, role_idx as u32),
+        UiAction::CastMagic {
+            magic_id,
+            role_idx,
+            target_idx,
+        } => (
+            12,
+            magic_id as u32,
+            (role_idx as u32) | ((target_idx.map(|t| t + 1).unwrap_or(0) as u32) << 8),
+        ),
         UiAction::BuyItem { item_id, price } => (13, item_id as u32, price),
         UiAction::SellItem { item_id, price } => (14, item_id as u32, price),
         UiAction::BattleAttack { enemy_idx } => (15, enemy_idx as u32, 0),

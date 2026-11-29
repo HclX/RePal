@@ -415,14 +415,52 @@ impl UiState {
                     UiKey::Confirm => {
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
-                            UiAction::UseItem {
-                                item_id,
-                                role_idx: self.active_role_idx,
+                            let usable = self.catalog.item_usable.get(&item_id).copied().unwrap_or(false);
+                            let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
+                            let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
+                            if usable && consumable && !target_all && state.party.len() > 1 {
+                                let target_idx = self.active_role_idx.min(state.party.len() - 1);
+                                self.view = UiView::FieldItemTarget { item_id, target_idx };
+                                UiAction::None
+                            } else {
+                                UiAction::UseItem {
+                                    item_id,
+                                    role_idx: self.active_role_idx,
+                                }
                             }
                         } else {
                             UiAction::None
                         }
                     }
+                    _ => UiAction::None,
+                }
+            }
+            UiView::FieldItemTarget { item_id, mut target_idx } => {
+                let n = state.party.len().max(1);
+                target_idx = target_idx.min(n - 1);
+                match key {
+                    UiKey::Cancel | UiKey::MenuToggle => {
+                        self.view = UiView::ItemGrid;
+                        UiAction::None
+                    }
+                    UiKey::Left | UiKey::Up => {
+                        self.view = UiView::FieldItemTarget {
+                            item_id,
+                            target_idx: target_idx.saturating_sub(1),
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Right | UiKey::Down => {
+                        self.view = UiView::FieldItemTarget {
+                            item_id,
+                            target_idx: (target_idx + 1).min(n - 1),
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Confirm => UiAction::UseItem {
+                        item_id,
+                        role_idx: target_idx,
+                    },
                     _ => UiAction::None,
                 }
             }
@@ -496,12 +534,94 @@ impl UiState {
                     UiKey::Confirm => {
                         if let Some(&magic_id) = state.roles[role_id].magics.get(self.grid_cursor) {
                             self.field_magic_memory[role_id] = magic_id;
-                            UiAction::CastMagic {
-                                magic_id,
-                                role_idx: self.active_role_idx,
+                            let target_all = self.catalog.magic_target_all.get(&magic_id).copied().unwrap_or(false);
+                            let mp_cost = self.catalog.magic_mp_cost.get(&magic_id).copied().unwrap_or(0);
+                            if !target_all
+                                && state.party.len() > 1
+                                && state.roles[role_id].mp >= mp_cost
+                            {
+                                // Default to lowest-HP% living party member (or active caster if all full HP).
+                                let default_target = state
+                                    .party
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(idx, pm)| {
+                                        let r = &state.roles[(pm.role_id as usize).min(5)];
+                                        if r.hp > 0 && r.hp < r.max_hp {
+                                            Some((idx, (r.hp as f64) / (r.max_hp.max(1) as f64)))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                                    .map(|(idx, _)| idx)
+                                    .unwrap_or_else(|| self.active_role_idx.min(state.party.len() - 1));
+                                self.view = UiView::FieldMagicTarget {
+                                    caster_idx: self.active_role_idx,
+                                    magic_id,
+                                    target_idx: default_target,
+                                };
+                                UiAction::None
+                            } else {
+                                UiAction::CastMagic {
+                                    magic_id,
+                                    role_idx: self.active_role_idx,
+                                    target_idx: None,
+                                }
                             }
                         } else {
                             UiAction::None
+                        }
+                    }
+                    _ => UiAction::None,
+                }
+            }
+            UiView::FieldMagicTarget {
+                caster_idx,
+                magic_id,
+                mut target_idx,
+            } => {
+                let n = state.party.len().max(1);
+                target_idx = target_idx.min(n - 1);
+                match key {
+                    UiKey::Cancel | UiKey::MenuToggle => {
+                        self.view = UiView::MagicGrid;
+                        UiAction::None
+                    }
+                    UiKey::Left | UiKey::Up => {
+                        // Authentic SDLPAL uigame.c:841-848: clamp at 0
+                        self.view = UiView::FieldMagicTarget {
+                            caster_idx,
+                            magic_id,
+                            target_idx: target_idx.saturating_sub(1),
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Right | UiKey::Down => {
+                        // Authentic SDLPAL uigame.c:849-856: clamp at party.len() - 1
+                        self.view = UiView::FieldMagicTarget {
+                            caster_idx,
+                            magic_id,
+                            target_idx: (target_idx + 1).min(n - 1),
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Confirm => {
+                        // Authentic SDLPAL uigame.c:828-835: stay in target select if caster still has MP after cast
+                        let caster_role = state
+                            .party
+                            .get(caster_idx)
+                            .map(|p| p.role_id as usize)
+                            .unwrap_or(0)
+                            .min(5);
+                        let cost = self.catalog.magic_mp_cost.get(&magic_id).copied().unwrap_or(0);
+                        if state.roles[caster_role].mp < cost.saturating_mul(2) {
+                            self.view = UiView::MagicGrid;
+                        }
+                        UiAction::CastMagic {
+                            magic_id,
+                            role_idx: caster_idx,
+                            target_idx: Some(target_idx),
                         }
                     }
                     _ => UiAction::None,

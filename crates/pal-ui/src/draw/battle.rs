@@ -15,6 +15,7 @@ pub(super) fn draw_battle_party_strip(
         let hx = 91 + (idx as i32) * 77;
         let is_active = b.prompting && idx == b.active_hero;
         let atb = if is_active { 100 } else { hero.atb_pct as i32 };
+        let poisoned = hero.statuses.contains(&99);
         draw_player_info_box(
             fb,
             cache,
@@ -29,28 +30,11 @@ pub(super) fn draw_battle_party_strip(
             hero.max_mp,
             atb,
             is_active,
+            poisoned,
+            &hero.statuses,
             s,
             hd,
         );
-        // Compact status pills along the top edge of the card (poison/sleep/silence/defend/bravery/dual)
-        let mut sx = hx + 2;
-        let sy = 155;
-        let en = fonts.prefers_latin();
-        let mut ids: Vec<u16> = Vec::new();
-        if hero.defending {
-            ids.push(255);
-        }
-        ids.extend(hero.statuses.iter().take(4).copied());
-        for st in ids {
-            let Some((tag, col)) = pal_render::world::status_badge(st, en) else {
-                continue;
-            };
-            let w = (fonts.measure_text(tag, (8 * s) as u16) / s).max(9) + 2;
-            let bg = if st == 255 { Color::rgba(18, 38, 56, 215) } else { Color::rgba(14, 14, 20, 210) };
-            fb.fill_rect(sx * s, sy * s, w * s, 9 * s, bg);
-            fonts.draw_text_outlined(fb, (sx + 1) * s, sy * s, tag, (8 * s) as u16, col, Color::BLACK);
-            sx += w + 1;
-        }
     }
 }
 
@@ -323,6 +307,18 @@ pub(super) fn draw_battle_hud(
         BattleSubPhase::SelectAllyForMagic(id) | BattleSubPhase::SelectAllyForItem(id) => {
             if let Some(sel_idx) = b.selected_ally {
                 if let Some(hero) = b.heroes.get(sel_idx) {
+                    let arrow = if b.target_blink { SPR_CURSOR_YELLOW_UP } else { SPR_CURSOR_UP };
+                    blit_atlas_frame(
+                        fb,
+                        cache,
+                        "ui",
+                        "spriteui",
+                        arrow,
+                        (hero.x - 8) * s,
+                        (hero.y - 67).max(4) * s,
+                        s,
+                        hd,
+                    );
                     let skill_name = match phase {
                         BattleSubPhase::SelectAllyForMagic(_) => ui.catalog.magic_name(id),
                         _ => ui.catalog.item_name(id),

@@ -128,6 +128,62 @@ pub(super) fn draw_root_menu(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn draw_field_target_boxes(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    ui: &mut UiState,
+    state: &GameState,
+    target_idx: usize,
+    s: i32,
+    hd: bool,
+) {
+    let n = state.party.len().clamp(1, 3);
+    let sel = target_idx.min(n - 1);
+    for (idx, pm) in state.party.iter().take(3).enumerate() {
+        let role = &state.roles[(pm.role_id as usize).min(5)];
+        let bx = 45 + (idx as i32) * 78;
+        draw_player_info_box(
+            fb,
+            cache,
+            fonts,
+            bx,
+            165,
+            role.role_id,
+            role.avatar_rgm,
+            role.hp,
+            role.max_hp,
+            role.mp,
+            role.max_mp,
+            100,
+            sel == idx,
+            !role.poisons.is_empty(),
+            &[],
+            s,
+            hd,
+        );
+        ui.hit_rects.push(HitRect {
+            x: bx,
+            y: 165,
+            w: 75,
+            h: 35,
+            tag: HitTag::RoleSelectItem(idx),
+        });
+    }
+    blit_atlas_frame(
+        fb,
+        cache,
+        "ui",
+        "spriteui",
+        SPR_CURSOR_UP,
+        (75 + 78 * (sel as i32)) * s,
+        158 * s,
+        s,
+        hd,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_role_select(
     fb: &mut Framebuffer,
     cache: &mut AssetCache,
@@ -154,6 +210,8 @@ pub(super) fn draw_role_select(
             role.max_mp,
             100,
             ui.role_cursor == idx,
+            !role.poisons.is_empty(),
+            &[],
             s,
             hd,
         );

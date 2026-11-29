@@ -217,6 +217,21 @@ pub fn build_ui_menu(rt: &PalRuntime) -> Option<serde_json::Value> {
                 "candidates": candidates,
             }))
         }
+        UiView::FieldMagicTarget {
+            caster_idx,
+            magic_id,
+            target_idx,
+        } => Some(serde_json::json!({
+            "kind": "field_magic_target",
+            "caster_idx": caster_idx,
+            "magic_id": magic_id,
+            "target_idx": target_idx,
+        })),
+        UiView::FieldItemTarget { item_id, target_idx } => Some(serde_json::json!({
+            "kind": "field_item_target",
+            "item_id": item_id,
+            "target_idx": target_idx,
+        })),
         UiView::MagicGrid => {
             let cols = if ui.lang.is_en() { 2usize } else { 3usize };
             let rows = 6usize;

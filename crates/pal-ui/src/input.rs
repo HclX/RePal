@@ -158,7 +158,7 @@ pub enum UiAction {
     DialogPickChoice(usize),
     UseItem { item_id: u16, role_idx: usize },
     EquipItem { item_id: u16, slot: usize, role_idx: usize },
-    CastMagic { magic_id: u16, role_idx: usize },
+    CastMagic { magic_id: u16, role_idx: usize, target_idx: Option<usize> },
     BuyItem { item_id: u16, price: u32 },
     SellItem { item_id: u16, price: u32 },
     BattleAttack { enemy_idx: usize },

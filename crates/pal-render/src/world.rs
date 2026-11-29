@@ -78,6 +78,8 @@ pub struct BattleVisuals {
     pub selected_ally: Option<usize>,
     pub active_hero: usize,
     pub prompting: bool,
+    /// Alternates on game ticks while prompting so selected battle targets blink like SDLPAL (`s_iFrame & 1`).
+    pub target_blink: bool,
     pub auto_battle: bool,
     pub dim_bg: bool,
     pub spell_banner: Option<String>,
@@ -1229,7 +1231,21 @@ pub fn render_battle(
                 88,
             );
         }
-        blit_atlas_frame_alpha(fb, cache, "abc", &base, enemy.frame, dx, dy, scale, hd, enemy.flash, alpha);
+        let target_flash =
+            enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
+        blit_atlas_frame_alpha(
+            fb,
+            cache,
+            "abc",
+            &base,
+            enemy.frame,
+            dx,
+            dy,
+            scale,
+            hd,
+            enemy.flash || target_flash,
+            alpha,
+        );
 
         // Compact status badges above alive enemies (poison / sleep / silence / etc.)
         if enemy.alive && !enemy.statuses.is_empty() {
@@ -1255,18 +1271,7 @@ pub fn render_battle(
             }
         }
 
-        // Draw target cursor arrow above selected enemy ONLY while actively prompting for a target
-        // (#172), clamped cleanly below the top target banner (y=6..36).
-        if enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) {
-            let cx = enemy.x * scale + sh_x;
-            let cy = (dy - 8 * scale).max(38 * scale);
-            let sz = 5 * scale;
-            for row in 0..sz {
-                let half = sz - row;
-                fb.fill_rect(cx - half, cy + row, half * 2 + 1, 1, Color::GOLD_HI);
-            }
-            fb.stroke_rect(cx - sz - 1, cy - 1, sz * 2 + 3, sz + 2, 1, Color::BLACK);
-        }
+        // Selected enemy target indicator is the sprite highlight blink above (`uibattle.c:1498-1510`).
     }
 
     // Draw party heroes (bottom-right diagonal formation)
@@ -1309,23 +1314,7 @@ pub fn render_battle(
             );
         }
 
-        // Green/gold target arrow above selected ally (healing/revive spell targeting)
-        if battle.selected_ally == Some(idx) {
-            let cx = hero.x * scale + sh_x;
-            let cy = (dy - 12 * scale).max(4 * scale);
-            let sz = 5 * scale;
-            for row in 0..sz {
-                let half = sz - row;
-                fb.fill_rect(
-                    cx - half,
-                    cy + row,
-                    half * 2 + 1,
-                    1,
-                    Color::rgba(110, 248, 152, 255),
-                );
-            }
-            fb.stroke_rect(cx - sz - 1, cy - 1, sz * 2 + 3, sz + 2, 1, Color::BLACK);
-        }
+        // Selected ally target indicator is drawn in pal-ui (`SPR_CURSOR_UP` / `SPR_CURSOR_YELLOW_UP`).
     }
 
     // Draw active spell/attack fire VFX overlay (`graphics/fire/fire_XXX`)

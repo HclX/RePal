@@ -386,11 +386,21 @@ mod tests {
         ui.active_role_idx = 0;
         ui.set_view(UiView::MagicGrid);
         ui.grid_cursor = 1;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldMagicTarget {
+                caster_idx: 0,
+                magic_id: 297,
+                target_idx: 0,
+            }
+        );
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, None),
             UiAction::CastMagic {
                 magic_id: 297,
-                role_idx: 0
+                role_idx: 0,
+                target_idx: Some(0),
             }
         );
         // Tab no longer cycles roles in gameplay menus
@@ -408,6 +418,31 @@ mod tests {
         ui.on_key(UiKey::Confirm, &state, None);
         assert_eq!(ui.active_role_idx, 0);
         assert_eq!(ui.grid_cursor, 1);
+
+        // Multi-party single-target healing magic enters FieldMagicTarget (SDLPAL PAL_InGameMagicMenu)
+        state.roles[1].hp = 40;
+        state.roles[1].max_hp = 100;
+        ui.set_view(UiView::MagicGrid);
+        ui.grid_cursor = 1; // 297
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldMagicTarget {
+                caster_idx: 0,
+                magic_id: 297,
+                target_idx: 1,
+            }
+        );
+        // Right/Left switches target; Confirm casts on target_idx
+        ui.on_key(UiKey::Left, &state, None);
+        assert_eq!(
+            ui.on_key(UiKey::Confirm, &state, None),
+            UiAction::CastMagic {
+                magic_id: 297,
+                role_idx: 0,
+                target_idx: Some(0),
+            }
+        );
     }
 
     #[test]
