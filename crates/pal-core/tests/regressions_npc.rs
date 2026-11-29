@@ -520,14 +520,17 @@ fn npcs_pass_each_other_and_repath_around_blockers() {
 fn thin_walls_are_never_crossed() {
     use serde_json::json;
     // Scene 48: the goal is behind a 1px wall seam; the walker must take the A* detour.
-    let (ticks, done, x, y) = auto_walk_case(48, 790, "npc_walk_to_fast_2", json!([15, 38, 1]), 496, 600, 400);
-    assert!(done == 1 && ticks > 10 && (x, y) == (496, 616), "thin detour: {ticks} ticks -> ({x},{y})");
+    let (ticks, done, x, y) = auto_walk_case(48, 790, "npc_walk_to_fast_2", json!([43, 91, 1]), 1360, 1464, 400);
+    assert!(done == 1 && ticks > 10 && (x, y) == (1392, 1464), "thin detour: {ticks} ticks -> ({x},{y})");
+    // Scene 48 (496,600) -> (496,616) used to detour via the sealed (2016,1392) void leak (#49); now gives up in place.
+    let (_, done, x, y) = auto_walk_case(48, 790, "npc_walk_to_fast_2", json!([15, 38, 1]), 496, 600, 50);
+    assert_eq!((done, x, y), (1, 496, 600));
     // Scene 1: goal across a wall with no route -> give up in place.
     let (_, done, x, y) = auto_walk_case(1, 27, "npc_walk_to_fast_2", json!([21, 36, 0]), 672, 560, 50);
     assert_eq!((done, x, y), (1, 672, 560));
 
-    // Scene 48 maze seam at y=304 near x=1296, both as auto script and in the foreground.
-    for (sx, sy, args, goal) in [(1312, 272, [40, 21, 0], (1280, 336)), (1280, 272, [41, 21, 0], (1312, 336))] {
+    // Scene 48 playable-area 1px wall seam at x=1376 near y=1464, both as auto script and in the foreground.
+    for (sx, sy, args, goal) in [(1360, 1464, [43, 91, 1], (1392, 1464)), (1392, 1464, [42, 91, 1], (1360, 1464))] {
         for fg in [false, true] {
             let mut h = fresh(48);
             for id in h.game.world.current_event_ids() {
@@ -546,7 +549,7 @@ fn thin_walls_are_never_crossed() {
                 place_auto(&mut h, 790, sx, sy, Some(("_t_seam", steps)));
             }
             let mut ticks = 0;
-            let mut prev_y = sy;
+            let mut prev_x = sx;
             loop {
                 let done = if fg { !h.game.is_busy() } else { h.game.world.event(790).unwrap().auto.idx == 1 };
                 if done || ticks >= 3000 {
@@ -560,9 +563,9 @@ fn thin_walls_are_never_crossed() {
                 ticks += 1;
                 assert!(!h.event_on_blocked_tile(790), "seam fg={fg} tick {ticks} blocked");
                 let e = h.game.world.event(790).unwrap();
-                let crossed = (prev_y < 304) != (e.y < 304);
-                assert!(!(crossed && (e.x - 1296).abs() < 40), "seam fg={fg} crossed the wall at ({}, {})", e.x, e.y);
-                prev_y = e.y;
+                let crossed = (prev_x < 1376) != (e.x < 1376);
+                assert!(!(crossed && (e.y - 1464).abs() < 40), "seam fg={fg} crossed the wall at ({}, {})", e.x, e.y);
+                prev_x = e.x;
             }
             let e = h.game.world.event(790).unwrap();
             assert!(ticks > 100, "seam fg={fg} must take the full maze detour, took {ticks}");
