@@ -12,6 +12,7 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
    - Verified against SDLPAL `scene.c` (`PAL_UpdateParty` → `PAL_CheckObstacleWithRange`), original PAL1 only checks the single destination half-tile. Where the 1995 map artist missed a single diagonal `#` tile, an AI agent hugging walls walks right through onto open water/cliffs.
    - A full scan of all 200+ maps confirmed **3 genuine exterior leak holes** (each leaking 2,200–14,500 exterior tiles with **zero** events on the leaked side), while intentionally preserving legitimate 1-tile narrow bridges/doorways (e.g., Lock Demon Tower chain bridges, Yuhang Village, Ghost Yin Mountain):
      - **Map 39** (Scene #42 隐龙窟·外山林, `#42`): `(17, 90, 1)` = `(560, 1448)` — sealed 14,494 leaked water/cliff tiles.
+     - **Map 45** (Scene #48 白河村外·林间小道, `#47`, `#48`): sealed Gap 1 (`(17,104,1)..(20,106,1)` = `(560..656, 1672..1704)`, cave-mouth clearing north bamboo/cliff leak), Gap 2 (`(29,100,1)`, `(29,99,1)`, `(26,95,1)`, `(26,96,1)`, `(27,96,0)` = SE corner & `spr=218` branch), and Gap 3 (`(18,88,1)`, `(18,89,0)` = `(576..592, 1416..1424)`, west-edge branch).
      - **Map 119** (Scene #14 仙灵岛·灵池, `#41`, `#44`):
        - `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked exterior water tiles (`#41`).
        - `(33, 43, 0)` = `(1056, 688)` — sealed 68 leaked interior pond tiles (`#44`, SE stone-ring gap allowing walking onto `(896, 656)`).

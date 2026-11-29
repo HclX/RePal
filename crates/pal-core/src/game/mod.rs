@@ -281,6 +281,31 @@ impl Game {
         match map_id {
             // Scene #42 (隐龙窟·外山林): SW rock wall gap at (560, 1448) leaking 14,500+ water/cliff tiles (#42).
             39 => grid.set_blocked(17, 90, 1, true),
+            // Scene #48 (白河村外·林间小道): seal Gap 1 (clearing north 560..656, 1672..1704),
+            // Gap 2 (SE corner & branch 944,1592..1608 & 848..864,1528..1544), and
+            // Gap 3 (west branch bottleneck 576..592, 1416..1424) (#47, #48).
+            45 => {
+                for (tx, ty, h) in [
+                    // Gap 1
+                    (17, 104, 1), // (560, 1672)
+                    (18, 104, 1), // (592, 1672)
+                    (19, 105, 0), // (608, 1680)
+                    (19, 105, 1), // (624, 1688)
+                    (20, 106, 0), // (640, 1696)
+                    (20, 106, 1), // (656, 1704)
+                    // Gap 2
+                    (29, 100, 1), // (944, 1608)
+                    (29, 99, 1),  // (944, 1592)
+                    (26, 95, 1),  // (848, 1528)
+                    (26, 96, 1),  // (848, 1544)
+                    (27, 96, 0),  // (864, 1536)
+                    // Gap 3
+                    (18, 88, 1),  // (592, 1416)
+                    (18, 89, 0),  // (576, 1424)
+                ] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
             // Scene #46 (隐龙窟·中层大厅): ev#764 corridor wall gap at (1504, 1520) leaking 14,051 void tiles (#45).
             70 => grid.set_blocked(47, 95, 1, true),
             // Scene #14 (仙灵岛·灵池): NW shoreline gap at (784, 184) leaking 4,697 water tiles (#41),

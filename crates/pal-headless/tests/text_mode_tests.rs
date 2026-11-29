@@ -2683,6 +2683,25 @@ fn text_mode_issue_41_42_wall_hole_patches_and_cave_exit() {
             .any(|r| r.contains('~')),
         "Scene #44 doorway around ev#706 must not show `~`: {map44:?}"
     );
+
+    // #47, #48: Scene #48 (map 45) Gap 1 (560..656, 1672..1704), Gap 2 (944,1592..1608 & 848..864,1528..1544),
+    // and Gap 3 (576..592, 1416..1424) are sealed so bamboo/cliff/west-edge leaks are unreachable,
+    // while exit ev#790 (1824, 1504) remains reachable.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 48 640 1728", false);
+    let gap1 = fair_engine.execute_sync(&mut host, "goto 576 1664", false);
+    assert_eq!(gap1.response["ok"], false, "Scene #48 Gap 1 must be sealed: {}", gap1.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 48 960 1616", false);
+    let gap2 = fair_engine.execute_sync(&mut host, "goto 880 1608", false);
+    assert_eq!(gap2.response["ok"], false, "Scene #48 Gap 2 must be sealed: {}", gap2.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 48 496 1304", false);
+    let gap3 = fair_engine.execute_sync(&mut host, "goto 256 1264", false);
+    assert_eq!(gap3.response["ok"], false, "Scene #48 Gap 3 must be sealed: {}", gap3.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 48 1680 1560", false);
+    let exit48 = fair_engine.execute_sync(&mut host, "goto 1824 1504", false);
+    assert_eq!(exit48.response["ok"], true, "Scene #48 exit ev#790 must remain reachable: {}", exit48.response);
 }
 
 #[test]
