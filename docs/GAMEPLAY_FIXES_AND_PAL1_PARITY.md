@@ -12,12 +12,19 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
    - Verified against SDLPAL `scene.c` (`PAL_UpdateParty` → `PAL_CheckObstacleWithRange`), original PAL1 only checks the single destination half-tile. Where the 1995 map artist missed a single diagonal `#` tile, an AI agent hugging walls walks right through onto open water/cliffs.
    - A full scan of all 200+ maps confirmed **3 genuine exterior leak holes** (each leaking 2,200–14,500 exterior tiles with **zero** events on the leaked side), while intentionally preserving legitimate 1-tile narrow bridges/doorways (e.g., Lock Demon Tower chain bridges, Yuhang Village, Ghost Yin Mountain):
      - **Map 39** (Scene #42 隐龙窟·外山林, `#42`): `(17, 90, 1)` = `(560, 1448)` — sealed 14,494 leaked water/cliff tiles.
-     - **Map 45** (Scene #48 白河村外·林间小道, `#47`, `#48`): sealed Gap 1 (`(17,104,1)..(20,106,1)` = `(560..656, 1672..1704)`, cave-mouth clearing north bamboo/cliff leak), Gap 2 (`(29,100,1)`, `(29,99,1)`, `(26,95,1)`, `(26,96,1)`, `(27,96,0)` = SE corner & `spr=218` branch), and Gap 3 (`(18,88,1)`, `(18,89,0)` = `(576..592, 1416..1424)`, west-edge branch).
+     - **Map 45** (Scene #48 白河村外·林间小道, `#47`, `#48`, `#49`): sealed Gap 1 (`(17,104,1)..(20,106,1)` = `(560..656, 1672..1704)`, cave-mouth clearing north bamboo/cliff leak), Gap 2 (`(29,100,1)`, `(29,99,1)`, `(26,95,1)`, `(26,96,1)`, `(27,96,0)` = SE corner & `spr=218` branch), Gap 3 (`(18,88,1)`, `(18,89,0)` = `(576..592, 1416..1424)`, west-edge branch), and the east plank-bridge end void gap (`(63,87,0)` = `(2016, 1392)`).
+     - **Map 60** (Scene #55 鬼阴山·入口山道, `#49`): `(47,96,0)`, `(47,97,0)` = `(1504, 1536..1552)` and east border `(63,87,0)` = `(2016, 1392)` — sealed cliff/bush corner void leak.
+     - **Map 116** (Scene #129 京城·澡堂, `#49`): `(35,40,0)`, `(35,41,0)`, `(35,42,0)`, `(34,40,0)` = `(1088..1120, 640..672)` — sealed SE counter-back floor edge void leak.
      - **Map 119** (Scene #14 仙灵岛·灵池, `#41`, `#44`):
        - `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked exterior water tiles (`#41`).
        - `(33, 43, 0)` = `(1056, 688)` — sealed 68 leaked interior pond tiles (`#44`, SE stone-ring gap allowing walking onto `(896, 656)`).
+     - **Map 125** (Scene #57 玉佛寺·遗址林间空地, `#49`): `(59,126,0)`, `(59,127,0)` = `(1888, 2016..2032)` — sealed SE border 2-tile void leak.
+     - **Map 137** (Scene #150 锁妖塔外·剑圣与酒剑仙, `#49`): `(37,34,0)`, `(37,35,0)`, `(37,36,0)` = `(1184, 544..576)` — sealed NE snow-cliff cloud void leak while preserving the legitimate iron chain bridge `(21,53,1)` = `(688, 856)`.
+     - **Map 193** (Scene #235 十年前·南诏水患城街, `#49`): `(0,49,1)` = `(16, 792)`, `(5,78,0)` = `(160, 1248)` — sealed NW raised wall & roof-edge 1-tile void leaks.
+     - **Map 199** (Scene #253 十年前·盛渔村王小虎家, `#49`): `(17,23,0)`, `(18,23,0)` = `(544..576, 368)` — sealed NW interior room wall 2-tile void leak.
      - **Map 70** (Scene #46 隐龙窟·中层大厅, `#45`): `(47, 95, 1)` = `(1504, 1520)` — sealed 14,051 leaked exterior void tiles near `ev#764`.
      - **Map 212** (Scene #214 大理城外·郊野山路): `(21, 39, 0)` = `(672, 624)` — sealed 2,212 leaked void tiles.
+   - Offline static min-cut audit tool: `tools/audit_map_leaks.py` (`--assets ../RePal_Assets/assets --out ...`) scans all unique maps for narrow `1..max_cut` leaks into `btm_spr == 0` void and renders annotated PNGs.
    - Patched centrally in `Game::apply_known_map_wall_patches()` (`crates/pal-core/src/game/mod.rs`) inside both `set_map_collision` and `set_map_collision_with_visuals`, applying identically across Desktop, Web, Headless, and Replays.
 2. **Hidden cave entrance `ev#692` in `--obs fair` (`#42`)**:
    - `ev#692` (隐龙窟入口, `(400, 696)`, `sprite_id=0`, `trigger_mode=5`, `state=1`) runs `s_34ea`, which plays 11 lines of unconditional pre-entry banter (31 ops) before `0x0059` (`scene_change(44)`).

@@ -2702,6 +2702,38 @@ fn text_mode_issue_41_42_wall_hole_patches_and_cave_exit() {
     let _ = dbg_engine.execute_sync(&mut host, "/tp 48 1680 1560", false);
     let exit48 = fair_engine.execute_sync(&mut host, "goto 1824 1504", false);
     assert_eq!(exit48.response["ok"], true, "Scene #48 exit ev#790 must remain reachable: {}", exit48.response);
+
+    // #49: Category 1 wall/void leak seals across 7 maps (including S#150 NE cliff while preserving chain bridge).
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 48 1952 1392", false);
+    let void48_east = fair_engine.execute_sync(&mut host, "goto 1984 1408", false);
+    assert_eq!(void48_east.response["ok"], false, "Scene #48 east bridge-end void must be sealed: {}", void48_east.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 57 1840 2016", false);
+    let void57 = fair_engine.execute_sync(&mut host, "goto 1872 1976", false);
+    assert_eq!(void57.response["ok"], false, "Scene #57 SE border void must be sealed: {}", void57.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 235 192 928", false);
+    let void235 = fair_engine.execute_sync(&mut host, "goto 128 736", false);
+    assert_eq!(void235.response["ok"], false, "Scene #235 NW wall void must be sealed: {}", void235.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 253 672 496", false);
+    let void253 = fair_engine.execute_sync(&mut host, "goto 432 376", false);
+    assert_eq!(void253.response["ok"], false, "Scene #253 NW room wall void must be sealed: {}", void253.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 55 1440 1632", false);
+    let void55 = fair_engine.execute_sync(&mut host, "goto 1760 1552", false);
+    assert_eq!(void55.response["ok"], false, "Scene #55 cliff corner void must be sealed: {}", void55.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 129 1088 656", false);
+    let void129 = fair_engine.execute_sync(&mut host, "goto 1200 664", false);
+    assert_eq!(void129.response["ok"], false, "Scene #129 bathhouse SE void must be sealed: {}", void129.response);
+
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 150 1120 560", false);
+    let void150 = fair_engine.execute_sync(&mut host, "goto 1216 544", false);
+    assert_eq!(void150.response["ok"], false, "Scene #150 NE cliff cloud void must be sealed: {}", void150.response);
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 150 752 808", false);
+    let bridge150 = fair_engine.execute_sync(&mut host, "goto 688 856", false);
+    assert_eq!(bridge150.response["ok"], true, "Scene #150 iron chain bridge (688,856) must remain reachable: {}", bridge150.response);
 }
 
 #[test]

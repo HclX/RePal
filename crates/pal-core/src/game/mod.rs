@@ -282,8 +282,9 @@ impl Game {
             // Scene #42 (隐龙窟·外山林): SW rock wall gap at (560, 1448) leaking 14,500+ water/cliff tiles (#42).
             39 => grid.set_blocked(17, 90, 1, true),
             // Scene #48 (白河村外·林间小道): seal Gap 1 (clearing north 560..656, 1672..1704),
-            // Gap 2 (SE corner & branch 944,1592..1608 & 848..864,1528..1544), and
-            // Gap 3 (west branch bottleneck 576..592, 1416..1424) (#47, #48).
+            // Gap 2 (SE corner & branch 944,1592..1608 & 848..864,1528..1544),
+            // Gap 3 (west branch bottleneck 576..592, 1416..1424) (#47, #48), and
+            // east plank-bridge end void gap at (2016, 1392) (#49).
             45 => {
                 for (tx, ty, h) in [
                     // Gap 1
@@ -302,17 +303,53 @@ impl Game {
                     // Gap 3
                     (18, 88, 1),  // (592, 1416)
                     (18, 89, 0),  // (576, 1424)
+                    // East bridge-end void leak (#49)
+                    (63, 87, 0),  // (2016, 1392)
                 ] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
+            // Scene #55 (鬼阴山·入口山道): cliff/bush corner gaps at (1504, 1536..1552) and east border (2016, 1392) (#49).
+            60 => {
+                for (tx, ty, h) in [(47, 96, 0), (47, 97, 0), (63, 87, 0)] {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }
             // Scene #46 (隐龙窟·中层大厅): ev#764 corridor wall gap at (1504, 1520) leaking 14,051 void tiles (#45).
             70 => grid.set_blocked(47, 95, 1, true),
+            // Scene #129 (京城·澡堂): SE counter-back floor edge missing wall boundary (#49).
+            116 => {
+                for (tx, ty, h) in [(35, 40, 0), (35, 41, 0), (35, 42, 0), (34, 40, 0)] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
             // Scene #14 (仙灵岛·灵池): NW shoreline gap at (784, 184) leaking 4,697 water tiles (#41),
             // and SE inner-pond stone-ring gap at (1056, 688) leaking 68 pond tiles (#44).
             119 => {
                 grid.set_blocked(24, 11, 1, true);
                 grid.set_blocked(33, 43, 0, true);
+            }
+            // Scene #57 (玉佛寺·遗址林间空地): SE border 2-tile void gap at (1888, 2016..2032) (#49).
+            125 => {
+                grid.set_blocked(59, 126, 0, true);
+                grid.set_blocked(59, 127, 0, true);
+            }
+            // Scene #150 (锁妖塔外·剑圣与酒剑仙): NE snow-cliff edge leaking onto cloud void at (1184, 544..576) (#49).
+            // Note: (21, 53, 1) = (688, 856) is the legitimate 1-tile iron chain bridge and must stay open.
+            137 => {
+                for (tx, ty, h) in [(37, 34, 0), (37, 35, 0), (37, 36, 0)] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
+            // Scene #235 (十年前·南诏水患城街): NW raised wall & roof-edge 1-tile void leaks (#49).
+            193 => {
+                grid.set_blocked(0, 49, 1, true);
+                grid.set_blocked(5, 78, 0, true);
+            }
+            // Scene #253 (十年前·盛渔村王小虎家): NW interior wall 2-tile gap at (544..576, 368) (#49).
+            199 => {
+                grid.set_blocked(17, 23, 0, true);
+                grid.set_blocked(18, 23, 0, true);
             }
             // Scene #214 (大理城外·郊野山路): cliff wall gap at (672, 624) leaking 2,212 exterior void tiles.
             212 => grid.set_blocked(21, 39, 0, true),
