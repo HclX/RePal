@@ -281,6 +281,8 @@ impl Game {
         match map_id {
             // Scene #42 (隐龙窟·外山林): SW rock wall gap at (560, 1448) leaking 14,500+ water/cliff tiles (#42).
             39 => grid.set_blocked(17, 90, 1, true),
+            // Scene #46 (隐龙窟·中层大厅): ev#764 corridor wall gap at (1504, 1520) leaking 14,051 void tiles (#45).
+            70 => grid.set_blocked(47, 95, 1, true),
             // Scene #14 (仙灵岛·灵池): NW shoreline gap at (784, 184) leaking 4,697 water tiles (#41),
             // and SE inner-pond stone-ring gap at (1056, 688) leaking 68 pond tiles (#44).
             119 => {

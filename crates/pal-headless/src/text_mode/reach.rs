@@ -37,7 +37,7 @@ pub(crate) fn hop_zones(g: &Game) -> Vec<HopZone> {
         if ev.state <= 0 || ev.vanish_time > 0 || ev.trigger.is_none() || ev.trigger_mode < 4 {
             continue;
         }
-        if !g.is_displacement_portal(id) {
+        if !g.is_same_scene_displacement_portal(id) {
             continue;
         }
         let z = HopZone { id, x: ev.x, y: ev.y, radius: (ev.trigger_mode - 4) * 32 + 16 };

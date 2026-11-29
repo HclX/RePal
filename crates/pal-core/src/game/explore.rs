@@ -393,24 +393,40 @@ impl Game {
 
     /// Does the event's trigger script forcibly relocate the party (scene change, same-scene
     /// teleport, or lotus-leaf/boat ride)?
-    pub fn is_displacement_portal(&self, id: u16) -> bool {
-        let Some(ev) = self.world.event(id) else { return false };
-        let Some(block) = self.prog.block(ev.trigger.label) else { return true };
+    fn classify_portal(&self, id: u16) -> (bool, bool) {
+        let Some(ev) = self.world.event(id) else { return (false, false) };
+        let Some(block) = self.prog.block(ev.trigger.label) else { return (true, false) };
+        let mut has_scene_change = false;
+        let mut has_same_scene_move = false;
         for ins in block.iter().skip(ev.trigger.idx as usize) {
             match ins.op {
-                op::SCENE_CHANGE | op::PARTY_SET_POS => return true,
+                op::SCENE_CHANGE => has_scene_change = true,
+                op::PARTY_SET_POS => has_same_scene_move = true,
                 op::END | op::PAUSE_YIELD | op::REPLACE_AND_YIELD => break,
                 _ => {
                     if matches!(
                         crate::script::opcode_name(ins.op),
                         "ride_npc_to" | "ride_npc_to_normal" | "ride_npc_to_fast"
                     ) {
-                        return true;
+                        has_same_scene_move = true;
                     }
                 }
             }
         }
-        false
+        (has_scene_change, has_same_scene_move)
+    }
+
+    pub fn is_displacement_portal(&self, id: u16) -> bool {
+        let (has_scene_change, has_same_scene_move) = self.classify_portal(id);
+        has_scene_change || has_same_scene_move
+    }
+
+    /// True only for same-scene displacement triggers (e.g. lotus-pad hops), excluding
+    /// `scene_change` exits whose large `trigger_mode=6` radius would otherwise mark doorway
+    /// tiles as `~` on the Text Mode minimap (#45).
+    pub fn is_same_scene_displacement_portal(&self, id: u16) -> bool {
+        let (has_scene_change, has_same_scene_move) = self.classify_portal(id);
+        has_same_scene_move && !has_scene_change
     }
 
     fn suppress_standing_proximity_events(

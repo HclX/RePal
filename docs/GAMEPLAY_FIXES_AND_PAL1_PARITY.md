@@ -15,6 +15,7 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
      - **Map 119** (Scene #14 仙灵岛·灵池, `#41`, `#44`):
        - `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked exterior water tiles (`#41`).
        - `(33, 43, 0)` = `(1056, 688)` — sealed 68 leaked interior pond tiles (`#44`, SE stone-ring gap allowing walking onto `(896, 656)`).
+     - **Map 70** (Scene #46 隐龙窟·中层大厅, `#45`): `(47, 95, 1)` = `(1504, 1520)` — sealed 14,051 leaked exterior void tiles near `ev#764`.
      - **Map 212** (Scene #214 大理城外·郊野山路): `(21, 39, 0)` = `(672, 624)` — sealed 2,212 leaked void tiles.
    - Patched centrally in `Game::apply_known_map_wall_patches()` (`crates/pal-core/src/game/mod.rs`) inside both `set_map_collision` and `set_map_collision_with_visuals`, applying identically across Desktop, Web, Headless, and Replays.
 2. **Hidden cave entrance `ev#692` in `--obs fair` (`#42`)**:

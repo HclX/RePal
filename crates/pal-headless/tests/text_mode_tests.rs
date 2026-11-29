@@ -2658,4 +2658,29 @@ fn text_mode_issue_41_42_wall_hole_patches_and_cave_exit() {
         evs42.iter().any(|e| e["id"] == 692 && e["kind"] == "exit"),
         "Hidden Dragon Cave entrance ev#692 must be visible as kind=exit in fair mode: {evs42:?}"
     );
+
+    // #45 (part 1): Scene #46 (map 70) ev#764 corridor 1-tile wall hole (1504, 1520) is sealed so
+    // exterior black void (1872, 1416) is unreachable.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 46 1536 1536", false);
+    let void46 = fair_engine.execute_sync(&mut host, "goto 1872 1416", false);
+    assert_eq!(
+        void46.response["ok"], false,
+        "Scene #46 exterior void (1872,1416) must be unreachable after wall-hole patch: {}",
+        void46.response
+    );
+
+    // #45 (part 2): Scene #44 exit ev#706 (1344, 592, trigger_mode=6) must not mark adjacent
+    // walkable doorway tiles as `~` on the minimap.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 44 1296 632", false);
+    let look44 = fair_engine.execute_sync(&mut host, "map", false);
+    let map44 = look44.response["minimap"]["grid"]
+        .as_array()
+        .expect("minimap grid");
+    assert!(
+        !map44
+            .iter()
+            .filter_map(|r| r.as_str())
+            .any(|r| r.contains('~')),
+        "Scene #44 doorway around ev#706 must not show `~`: {map44:?}"
+    );
 }
