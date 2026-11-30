@@ -336,6 +336,7 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
     # --- Parse Objects (565 entries, 6 u16 = 12 bytes each in DOS PAL) ---
     num_objs = len(obj_raw) // 12
     items_yaml = []
+    poisons_yaml = []
     magic_obj_map: dict[int, dict] = {}
     enemy_obj_map: dict[int, dict] = {}
 
@@ -386,7 +387,7 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
                 "desc": LiteralStr(dhans) if "\n" in dhans else dhans,
                 "desc_hant": LiteralStr(dhant) if "\n" in dhant else dhant,
             }
-        elif 398 <= oid <= 551:
+        elif 398 <= oid <= 550:
             enemy_obj_map[w0] = {
                 "obj_id": oid,
                 "enemy_data_idx": w0,
@@ -397,6 +398,18 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
                 "script_post_battle": s_label(w3),
                 "script_in_turn": s_label(w4),
             }
+        elif 551 <= oid <= 564:
+            poisons_yaml.append(
+                {
+                    "id": oid,
+                    "name": nhans,
+                    "name_hant": nhant,
+                    "poison_level": w0,
+                    "color": w1,
+                    "script_player": s_label(w2),
+                    "script_enemy": s_label(w4),
+                }
+            )
 
     dump_yaml_with_header(
         data_out_dir / "items.yaml",
@@ -405,6 +418,15 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
             "可直接修改 price / desc / script_use 等字段以定制道具效果",
         ],
         {"ui_words": {"hans": words_hans[:61], "hant": words_hant[:61]}, "items": items_yaml},
+    )
+
+    dump_yaml_with_header(
+        data_out_dir / "poisons.yaml",
+        [
+            "PalRemake 毒物与持续状态表 (逆向自 SSS.MKF#2 + WORD.DAT, oid 551..=564)",
+            "对应 SDLPAL OBJECT_POISON: poison_level / color / script_player / script_enemy",
+        ],
+        {"poisons": poisons_yaml},
     )
 
     # --- Parse Magic (DATA.MKF chunk 4: 104 entries * 32 bytes = 16 u16) ---
@@ -1071,6 +1093,7 @@ scripts_override:
         "instructions": num_ins,
         "blocks": len(sorted_leaders),
         "items": len(items_yaml),
+        "poisons": len(poisons_yaml),
         "magics": len(magics_yaml),
         "enemies": len(enemies_yaml),
     }
