@@ -12,7 +12,7 @@ pub use input::{HitRect, HitTag, PointerEvent, PointerKind, UiAction, UiKey};
 pub use state::{
     download_all_text, BattleSubPhase, BattleVictoryInfo, DialogModel, DownloadAllState,
     ReplayChapterSummary, RoleSelectTarget,
-    SaveSlotMode, SaveSlotSummary, ShopEntry, UiCatalog, UiState, UiView,
+    SaveSlotMode, SaveSlotSummary, SaveTab, ShopEntry, UiCatalog, UiState, UiView,
 };
 
 #[cfg(test)]

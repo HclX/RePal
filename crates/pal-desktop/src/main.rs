@@ -485,7 +485,7 @@ impl DesktopApp {
             audio.toggle_sfx();
             rt.ui.sfx_on = false;
         }
-        self.saves.refresh_slots_vfs(&self.vfs, &mut rt);
+        self.saves.refresh_slots_vfs(&mut self.vfs, &mut rt);
 
         if let Some(save_path) = &self.cfg.initial_save {
             let resolved =

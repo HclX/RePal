@@ -277,7 +277,16 @@ impl ApplicationHandler for DesktopApp {
                 }
                 if self.ui_active() {
                     self.keys_down.clear();
-                    if let Some(uk) = map_keycode_to_ui(code) {
+                    let uk = if code == KeyCode::Tab
+                        && matches!(
+                            self.rt.as_ref().map(|rt| &rt.ui.view),
+                            Some(UiView::SaveLoadSlots(_))
+                        ) {
+                        Some(UiKey::Tab)
+                    } else {
+                        map_keycode_to_ui(code)
+                    };
+                    if let Some(uk) = uk {
                         let act = self.rt.as_mut().and_then(|rt| rt.on_key(uk));
                         if let Some(act) = act {
                             self.handle_ui_action(act);

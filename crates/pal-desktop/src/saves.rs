@@ -101,7 +101,7 @@ impl SaveStore {
 
     pub fn refresh_slots_vfs(
         &self,
-        vfs: &pal_runtime::pack_vfs::OverlayVfs,
+        vfs: &mut pal_runtime::pack_vfs::OverlayVfs,
         rt: &mut PalRuntime,
     ) {
         pal_runtime::disk::refresh_save_slots_from_vfs(&self.dir, vfs, rt);
@@ -128,13 +128,6 @@ impl SaveStore {
                 return rt.load_dos_rpg(&bytes);
             }
         }
-        if let Some(preset_path) = pal_runtime::disk::find_preset_save_file(slot, Some(assets_root)) {
-            if let Ok(raw) = fs::read_to_string(&preset_path) {
-                if rt.load_save_json_str(&raw) {
-                    return true;
-                }
-            }
-        }
         false
     }
 
@@ -154,11 +147,28 @@ impl SaveStore {
                 return rt.load_dos_rpg(&bytes);
             }
         }
-        if let Some(preset_path) = pal_runtime::disk::find_preset_save_file(slot, None) {
-            if let Ok(raw) = fs::read_to_string(&preset_path) {
-                if rt.load_save_json_str(&raw) {
-                    return true;
-                }
+        false
+    }
+
+    pub fn load_demo_save(&self, index: usize, rt: &mut PalRuntime) -> bool {
+        if let Some(path) = pal_runtime::disk::find_preset_save_file(index, None) {
+            if let Ok(raw) = fs::read_to_string(&path) {
+                return rt.load_save_json_str(&raw);
+            }
+        }
+        false
+    }
+
+    pub fn load_orig_save_vfs(
+        &self,
+        index: usize,
+        vfs: &mut pal_runtime::pack_vfs::OverlayVfs,
+        rt: &mut PalRuntime,
+    ) -> bool {
+        let manifest = vfs.read_to_string("orig_saves/manifest.yaml").ok();
+        if let Some(key) = pal_runtime::disk::find_orig_save_key(index, manifest.as_deref()) {
+            if let Ok(bytes) = vfs.read_bytes(&key) {
+                return rt.load_dos_rpg(&bytes);
             }
         }
         false

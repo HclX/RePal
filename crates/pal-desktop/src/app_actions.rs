@@ -3,6 +3,58 @@
 use crate::*;
 
 impl DesktopApp {
+    fn finish_load_save_action<F>(&mut self, display_num: usize, loader: F, is_preset: bool)
+    where
+        F: FnOnce(&mut Self, &mut PalRuntime) -> bool,
+    {
+        let was_in_title = self.in_title();
+        let mut rt = self.rt.take().unwrap();
+        if let Some(g) = rt.game.as_mut() {
+            g.recorder.enabled = true;
+        }
+        let loaded = loader(self, &mut rt);
+        self.rt = Some(rt);
+        if loaded {
+            self.core_replay = None;
+            self.rng_play = None;
+            if let Some(rt) = self.rt.as_mut() {
+                rt.ui.replay_mode = false;
+                rt.ui.replay_chapters.clear();
+            }
+            self.service_host_cmds();
+            let msg = if let Some(rt) = self.rt.as_ref() {
+                match rt.ui.lang {
+                    pal_core::Language::En => format!("Loaded Save #{display_num}"),
+                    pal_core::Language::ZhHans => format!("读取存档 · #{display_num}"),
+                    pal_core::Language::ZhHant => format!("讀取存檔 · #{display_num}"),
+                }
+            } else {
+                format!("读取存档 · #{display_num}")
+            };
+            self.show_transition_banner(msg, 1500);
+        } else if let Some(rt) = self.rt.as_mut() {
+            if was_in_title {
+                rt.set_in_title(true);
+            }
+            let msg = if is_preset {
+                tl(
+                    rt.ui.lang,
+                    "读取预设存档失败（请检查存档/资源包）",
+                    "讀取預設存檔失敗（請檢查存檔/資源包）",
+                    "Failed to load preset save",
+                )
+            } else {
+                tl(
+                    rt.ui.lang,
+                    &format!("进度 {display_num} 尚无存档"),
+                    &format!("進度 {display_num} 尚無存檔"),
+                    &format!("Slot {display_num} is empty"),
+                )
+            };
+            rt.show_toast(msg, 110);
+        }
+    }
+
     pub(crate) fn handle_ui_action(&mut self, action: UiAction) {
         if self.rt.is_none() {
             return;
@@ -32,45 +84,30 @@ impl DesktopApp {
                 self.service_host_cmds();
             }
             UiAction::LoadSlot(slot) => {
-                let was_in_title = self.in_title();
-                let loaded = {
-                    let rt = self.rt.as_mut().unwrap();
-                    if let Some(g) = rt.game.as_mut() {
-                        g.recorder.enabled = true;
-                    }
-                    self.saves.load_slot_vfs(slot, &mut self.vfs, rt)
-                };
-                if loaded {
-                    self.core_replay = None;
-                    self.rng_play = None;
-                    if let Some(rt) = self.rt.as_mut() {
-                        rt.ui.replay_mode = false;
-                        rt.ui.replay_chapters.clear();
-                    }
-                    self.service_host_cmds();
-                    let msg = if let Some(rt) = self.rt.as_ref() {
-                        match rt.ui.lang {
-                            pal_core::Language::En => format!("Loaded Slot {}", slot + 1),
-                            pal_core::Language::ZhHans => format!("读取存档 · 进度 {}", slot + 1),
-                            pal_core::Language::ZhHant => format!("讀取存檔 · 進度 {}", slot + 1),
-                        }
-                    } else {
-                        format!("读取存档 · 进度 {}", slot + 1)
-                    };
-                    self.show_transition_banner(msg, 1500);
-                } else if let Some(rt) = self.rt.as_mut() {
-                    if was_in_title {
-                        rt.set_in_title(true);
-                    }
-                    let n = slot + 1;
-                    let msg = tl(
-                        rt.ui.lang,
-                        &format!("进度 {n} 尚无存档"),
-                        &format!("進度 {n} 尚無存檔"),
-                        &format!("Slot {n} is empty"),
-                    );
-                    rt.show_toast(msg, 110);
-                }
+                self.finish_load_save_action(
+                    slot + 1,
+                    |app, rt| app.saves.load_slot_vfs(slot, &mut app.vfs, rt),
+                    false,
+                );
+            }
+            UiAction::LoadDemoSave(idx) => {
+                self.finish_load_save_action(
+                    idx + 1,
+                    |app, rt| app.saves.load_demo_save(idx, rt),
+                    true,
+                );
+            }
+            UiAction::LoadOrigSave(idx) => {
+                let slot_num = self
+                    .rt
+                    .as_ref()
+                    .and_then(|rt| rt.ui.orig_saves.get(idx).map(|s| s.slot))
+                    .unwrap_or(idx);
+                self.finish_load_save_action(
+                    slot_num,
+                    |app, rt| app.saves.load_orig_save_vfs(idx, &mut app.vfs, rt),
+                    true,
+                );
             }
             UiAction::SaveSlot(slot) => {
                 let res = self.saves.save_slot(slot, self.rt.as_ref().unwrap());
@@ -80,7 +117,7 @@ impl DesktopApp {
                         if let Some(g) = rt.game.as_mut() {
                             g.split_segment_on_manual_save();
                         }
-                        self.saves.refresh_slots_vfs(&self.vfs, rt);
+                        self.saves.refresh_slots_vfs(&mut self.vfs, rt);
                         let n = slot + 1;
                         let msg = tl(
                             rt.ui.lang,
@@ -267,7 +304,7 @@ impl DesktopApp {
                     g.recorder.enabled = true;
                 }
                 rt.set_in_title(true);
-                self.saves.refresh_slots_vfs(&self.vfs, rt);
+                self.saves.refresh_slots_vfs(&mut self.vfs, rt);
             }
             _ => {}
         }

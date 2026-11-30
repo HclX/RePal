@@ -95,7 +95,7 @@ impl TextHost for DesktopApp {
 
     fn on_lang_changed(&mut self, lang: pal_core::Language) {
         if let Some(rt) = self.rt.as_mut() {
-            self.saves.refresh_slots_vfs(&self.vfs, rt);
+            self.saves.refresh_slots_vfs(&mut self.vfs, rt);
             let msg = match lang {
                 pal_core::Language::ZhHant => "文字已切換：繁體中文",
                 pal_core::Language::ZhHans => "文字已切换：简体中文",

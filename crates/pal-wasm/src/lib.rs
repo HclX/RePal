@@ -156,6 +156,8 @@ fn encode_ui_action(action: &UiAction) -> (u32, u32, u32) {
         UiAction::None => (0, 0, 0),
         UiAction::NewGame => (1, 0, 0),
         UiAction::LoadSlot(s) => (2, s as u32, 0),
+        UiAction::LoadDemoSave(i) => (39, i as u32, 0),
+        UiAction::LoadOrigSave(i) => (40, i as u32, 0),
         UiAction::SaveSlot(s) => (3, s as u32, 0),
         UiAction::ToggleHdMode => (4, 0, 0),
         UiAction::ToggleMusic => (5, 0, 0),
@@ -622,6 +624,48 @@ pub extern "C" fn wasm_ui_set_save_slot(slot: u32, exists: u32, detail_len: usiz
             .to_string();
         if let Some(s) = st.rt.ui.save_slots.get_mut(slot as usize) {
             s.exists = exists != 0;
+            s.detail = detail;
+            st.rt.compositor.mark_ui_dirty();
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_ui_set_demo_save(idx: u32, count: u32, detail_len: usize) {
+    STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let detail = std::str::from_utf8(&st.key_scratch[..detail_len.min(st.key_scratch.len())])
+            .unwrap_or("")
+            .to_string();
+        let i = idx as usize;
+        if i == 0 || st.rt.ui.demo_saves.len() != count as usize {
+            st.rt.ui.demo_saves.resize_with(count as usize, Default::default);
+        }
+        if let Some(s) = st.rt.ui.demo_saves.get_mut(i) {
+            s.slot = i;
+            s.label = format!("演示 {:02}", i + 1);
+            s.exists = true;
+            s.detail = detail;
+            st.rt.compositor.mark_ui_dirty();
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_ui_set_orig_save(idx: u32, count: u32, orig_slot: u32, detail_len: usize) {
+    STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let detail = std::str::from_utf8(&st.key_scratch[..detail_len.min(st.key_scratch.len())])
+            .unwrap_or("")
+            .to_string();
+        let i = idx as usize;
+        if i == 0 || st.rt.ui.orig_saves.len() != count as usize {
+            st.rt.ui.orig_saves.resize_with(count as usize, Default::default);
+        }
+        if let Some(s) = st.rt.ui.orig_saves.get_mut(i) {
+            s.slot = orig_slot as usize;
+            s.label = format!("原版 {:02}", orig_slot);
+            s.exists = true;
             s.detail = detail;
             st.rt.compositor.mark_ui_dirty();
         }

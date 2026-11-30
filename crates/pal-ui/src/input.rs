@@ -1,4 +1,4 @@
-//! Input events, hit-test rectangles, and output UI actions for `pal-ui`.
+use crate::state::SaveTab;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -95,6 +95,7 @@ pub enum HitTag {
     GridCell(usize),
     EquipSlot(usize),
     SaveSlot(usize),
+    SaveTab(SaveTab),
     DialogConfirm,
     DialogChoice(usize),
     BattleCommand(usize),
@@ -131,6 +132,8 @@ pub enum UiAction {
     None,
     NewGame,
     LoadSlot(usize),
+    LoadDemoSave(usize),
+    LoadOrigSave(usize),
     SaveSlot(usize),
     ToggleHdMode,
     ToggleMusic,

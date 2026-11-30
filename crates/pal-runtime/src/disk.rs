@@ -413,10 +413,10 @@ pub fn pump_render_assets_from_dir(assets_root: &Path, cache: &mut AssetCache) -
     loaded
 }
 
-/// Preset chapter save entry parsed from `saves/manifest.json`.
+/// Demo chapter save entry parsed from `saves/manifest.json`.
 #[derive(Debug, Clone)]
 pub struct PresetSaveEntry {
-    pub slot: usize,
+    pub index: usize,
     pub file: PathBuf,
     pub label_hans: String,
     pub label_hant: String,
@@ -433,7 +433,7 @@ impl PresetSaveEntry {
     }
 }
 
-/// Locate a directory containing `manifest.json` for bundled chapter preset saves.
+/// Locate a directory containing `manifest.json` for bundled chapter demo saves.
 pub fn resolve_preset_saves_dir(assets_root: Option<&Path>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -454,7 +454,7 @@ pub fn resolve_preset_saves_dir(assets_root: Option<&Path>) -> Option<PathBuf> {
         .find(|dir| dir.join("manifest.json").is_file())
 }
 
-/// Load preset save metadata from `<saves_root>/manifest.json`.
+/// Load demo save metadata from `<saves_root>/manifest.json`.
 pub fn load_preset_saves_manifest(saves_root: &Path) -> Vec<PresetSaveEntry> {
     let Ok(raw) = fs::read_to_string(saves_root.join("manifest.json")) else {
         return Vec::new();
@@ -466,10 +466,8 @@ pub fn load_preset_saves_manifest(saves_root: &Path) -> Vec<PresetSaveEntry> {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let Some(slot) = item["slot"].as_u64().map(|n| n as usize) else {
-            continue;
-        };
+    for (idx, item) in arr.iter().enumerate() {
+        let entry_idx = item["index"].as_u64().map(|n| n as usize).unwrap_or(idx);
         let Some(rel) = item["file"].as_str() else {
             continue;
         };
@@ -500,7 +498,7 @@ pub fn load_preset_saves_manifest(saves_root: &Path) -> Vec<PresetSaveEntry> {
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("場景#{sid} Lv.{lv}"));
         out.push(PresetSaveEntry {
-            slot,
+            index: entry_idx,
             file: full,
             label_hans,
             label_hant,
@@ -510,27 +508,96 @@ pub fn load_preset_saves_manifest(saves_root: &Path) -> Vec<PresetSaveEntry> {
     out
 }
 
-/// Find the preset save `.json` file path for `slot` (0-indexed), if present.
-pub fn find_preset_save_file(slot: usize, assets_root: Option<&Path>) -> Option<PathBuf> {
+/// Find the demo save `.json` file path for `index` (0-indexed), if present.
+pub fn find_preset_save_file(index: usize, assets_root: Option<&Path>) -> Option<PathBuf> {
     let dir = resolve_preset_saves_dir(assets_root)?;
     load_preset_saves_manifest(&dir)
         .into_iter()
-        .find(|e| e.slot == slot)
+        .find(|e| e.index == index)
         .map(|e| e.file)
+}
+
+#[derive(Debug, Clone)]
+pub struct OrigSaveEntry {
+    pub slot: usize,
+    pub file_key: String,
+    pub detail_zh: String,
+    pub detail_en: String,
+}
+
+/// Parse `orig_saves/manifest.yaml` into ordered original DOS save entries (`0.rpg`..`50.rpg`).
+pub fn parse_orig_saves_manifest(yaml_str: &str) -> Vec<OrigSaveEntry> {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(yaml_str) else {
+        return Vec::new();
+    };
+    let Some(arr) = doc["saves"].as_sequence() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(slot) = item["slot"].as_u64().map(|n| n as usize) else {
+            continue;
+        };
+        let Some(file_key) = item["file"].as_str() else {
+            continue;
+        };
+        if file_key.contains("..") || file_key.starts_with('/') {
+            continue;
+        }
+        let sid = item["scene_id"].as_u64().unwrap_or(1);
+        let sname = item["scene_name"].as_str().unwrap_or("");
+        let party = item["party_summary"].as_str().unwrap_or("");
+        let lv_part = party
+            .split('/')
+            .next()
+            .and_then(|first| first.split("Lv.").nth(1))
+            .map(|lv| format!("Lv.{}", lv.trim()))
+            .unwrap_or_default();
+        let short_scene = sname
+            .split('·')
+            .last()
+            .unwrap_or(sname)
+            .split(" (Map")
+            .next()
+            .unwrap_or(sname)
+            .trim();
+        let detail_zh = if lv_part.is_empty() {
+            short_scene.to_string()
+        } else {
+            format!("{short_scene} {lv_part}")
+        };
+        let detail_en = if lv_part.is_empty() {
+            format!("Scene #{sid}")
+        } else {
+            format!("Scene #{sid} {lv_part}")
+        };
+        out.push(OrigSaveEntry {
+            slot,
+            file_key: file_key.to_string(),
+            detail_zh,
+            detail_en,
+        });
+    }
+    out
+}
+
+/// Resolve the VFS / asset key (e.g. `"orig_saves/12.rpg"`) for `index` in `orig_saves`.
+pub fn find_orig_save_key(index: usize, orig_manifest_yaml: Option<&str>) -> Option<String> {
+    if let Some(yaml) = orig_manifest_yaml {
+        if let Some(entry) = parse_orig_saves_manifest(yaml).into_iter().nth(index) {
+            return Some(entry.file_key);
+        }
+    }
+    Some(format!("orig_saves/{index}.rpg"))
 }
 
 fn populate_save_slots(
     saves_dir: &Path,
-    has_orig_save: bool,
+    has_orig_slot0: bool,
+    orig_manifest_yaml: Option<&str>,
     preset_dir: Option<&Path>,
     rt: &mut crate::PalRuntime,
 ) {
-    let presets: std::collections::HashMap<usize, PresetSaveEntry> = preset_dir
-        .map(load_preset_saves_manifest)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| (e.slot, e))
-        .collect();
     let count = rt.ui.save_slots.len();
     for i in 0..count {
         let p = saves_dir.join(format!("slot_{i}.json"));
@@ -550,45 +617,81 @@ fn populate_save_slots(
                     pal_core::Language::ZhHant => format!("場景#{sid} Lv.{lv}"),
                 };
             }
-        } else if i == 0 && has_orig_save {
+        } else if i == 0 && has_orig_slot0 {
             exists = true;
             detail = match rt.ui.lang {
                 pal_core::Language::En => "Classic Save #10".to_string(),
                 pal_core::Language::ZhHans => "经典存档 #10 (余杭客栈)".to_string(),
                 pal_core::Language::ZhHant => "經典存檔 #10 (餘杭客棧)".to_string(),
             };
-        } else if let Some(preset) = presets.get(&i) {
-            exists = true;
-            detail = preset.label(rt.ui.lang).to_string();
         }
         if let Some(s) = rt.ui.save_slots.get_mut(i) {
             s.exists = exists;
             s.detail = detail;
         }
     }
+
+    rt.ui.demo_saves = preset_dir
+        .map(load_preset_saves_manifest)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| pal_ui::SaveSlotSummary {
+            slot: e.index,
+            label: format!("演示 {:02}", e.index + 1),
+            exists: true,
+            detail: e.label(rt.ui.lang).to_string(),
+        })
+        .collect();
+
+    rt.ui.orig_saves = orig_manifest_yaml
+        .map(parse_orig_saves_manifest)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| pal_ui::SaveSlotSummary {
+            slot: e.slot,
+            label: format!("原版 {:02}", e.slot),
+            exists: true,
+            detail: if rt.ui.lang.is_en() {
+                e.detail_en
+            } else {
+                e.detail_zh
+            },
+        })
+        .collect();
+
     rt.compositor.mark_ui_dirty();
 }
 
-/// Populate `rt.ui.save_slots` from local `slot_{i}.json` files in `saves_dir`
-/// (with slot 0 falling back to `assets_root/orig_saves/10.rpg` and tail slots
-/// falling back to bundled chapter presets, #233).
+/// Populate `rt.ui.save_slots`, `rt.ui.demo_saves`, and `rt.ui.orig_saves` from local files.
 pub fn refresh_save_slots_from_dir(saves_dir: &Path, assets_root: &Path, rt: &mut crate::PalRuntime) {
-    let has_orig_save = assets_root.join("orig_saves/10.rpg").is_file();
+    let has_orig_slot0 = assets_root.join("orig_saves/10.rpg").is_file();
+    let orig_manifest = fs::read_to_string(assets_root.join("orig_saves/manifest.yaml")).ok();
     let preset_dir = resolve_preset_saves_dir(Some(assets_root));
-    populate_save_slots(saves_dir, has_orig_save, preset_dir.as_deref(), rt);
+    populate_save_slots(
+        saves_dir,
+        has_orig_slot0,
+        orig_manifest.as_deref(),
+        preset_dir.as_deref(),
+        rt,
+    );
 }
 
-/// Populate `rt.ui.save_slots` from local `slot_{i}.json` files in `saves_dir`
-/// (with slot 0 falling back to `orig_saves/10.rpg` in `vfs` and tail slots
-/// falling back to bundled chapter presets, #237).
+/// Populate `rt.ui.save_slots`, `rt.ui.demo_saves`, and `rt.ui.orig_saves` from `OverlayVfs` + local dir.
 pub fn refresh_save_slots_from_vfs(
     saves_dir: &Path,
-    vfs: &crate::pack_vfs::OverlayVfs,
+    vfs: &mut crate::pack_vfs::OverlayVfs,
     rt: &mut crate::PalRuntime,
 ) {
-    let has_orig_save = vfs.exists("orig_saves/10.rpg");
+    let has_orig_slot0 = vfs.exists("orig_saves/10.rpg");
+    let orig_manifest = vfs.read_to_string("orig_saves/manifest.yaml").ok();
     let preset_dir = resolve_preset_saves_dir(None);
-    populate_save_slots(saves_dir, has_orig_save, preset_dir.as_deref(), rt);
+    populate_save_slots(
+        saves_dir,
+        has_orig_slot0,
+        orig_manifest.as_deref(),
+        preset_dir.as_deref(),
+        rt,
+    );
 }
 
 // ============================================================================
@@ -808,8 +911,8 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/saves");
         let entries = load_preset_saves_manifest(&dir);
         assert_eq!(entries.len(), 23);
-        assert_eq!(entries[0].slot, 77);
-        assert_eq!(entries[22].slot, 99);
+        assert_eq!(entries[0].index, 0);
+        assert_eq!(entries[22].index, 22);
         for e in &entries {
             assert!(e.file.is_file(), "missing preset file {}", e.file.display());
             let v: serde_json::Value =
@@ -820,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn populate_save_slots_falls_back_to_presets_and_prefers_local() {
+    fn populate_save_slots_separates_user_demo_and_orig_tabs() {
         let preset_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/saves");
         let tmp = std::env::temp_dir().join(format!("repal_preset_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -831,21 +934,37 @@ mod tests {
         )
         .unwrap();
 
-        let mut rt = crate::PalRuntime::new(true);
-        populate_save_slots(&tmp, false, Some(&preset_dir), &mut rt);
+        let sample_orig_yaml = r#"
+saves:
+- slot: 0
+  file: orig_saves/0.rpg
+  scene_id: 1
+  scene_name: 盛渔村·客栈客房与厨房
+  party_summary: 李逍遥 Lv.1
+- slot: 10
+  file: orig_saves/10.rpg
+  scene_id: 1
+  scene_name: 盛渔村·客栈客房与厨房
+  party_summary: 李逍遥 Lv.1
+"#;
 
-        // Local save overrides preset on slot 77
+        let mut rt = crate::PalRuntime::new(true);
+        populate_save_slots(&tmp, false, Some(sample_orig_yaml), Some(&preset_dir), &mut rt);
+
+        // User slots stay clean; slot 77 has user save, slot 78 stays empty
         assert!(rt.ui.save_slots[77].exists);
         assert!(rt.ui.save_slots[77].detail.contains("42"));
-        assert!(rt.ui.save_slots[77].detail.contains("99"));
-
-        // Preset fallback populates slot 78..99
-        assert!(rt.ui.save_slots[78].exists);
-        assert!(!rt.ui.save_slots[78].detail.is_empty());
-        assert!(rt.ui.save_slots[99].exists);
-
-        // Unpopulated player slot stays empty
+        assert!(!rt.ui.save_slots[78].exists);
         assert!(!rt.ui.save_slots[1].exists);
+
+        // Demo tab has all 23 chapter saves
+        assert_eq!(rt.ui.demo_saves.len(), 23);
+        assert!(rt.ui.demo_saves[0].exists);
+
+        // Original tab has parsed orig_saves
+        assert_eq!(rt.ui.orig_saves.len(), 2);
+        assert_eq!(rt.ui.orig_saves[0].slot, 0);
+        assert_eq!(rt.ui.orig_saves[1].slot, 10);
 
         let _ = fs::remove_dir_all(&tmp);
     }

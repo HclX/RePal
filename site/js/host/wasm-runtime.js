@@ -10,6 +10,7 @@
 
 import { WasmCanvasPresenter } from "./wasm-presenter.js";
 import { resolveAssetBaseUrl, withAssetVersion, withCodeVersion } from "./asset-provider.js";
+import { parseYaml } from "../vendor/yaml.js";
 import { L } from "./l10n.js";
 
 const enc = new TextEncoder();
@@ -86,6 +87,8 @@ export const UI_ACTION = {
   ReplayJumpChapter: 30,
   ReplayTakeOver: 31,
   ReplayRestart: 32,
+  LoadDemoSave: 39,
+  LoadOrigSave: 40,
 };
 
 export class WasmRendererAdapter {
@@ -290,36 +293,89 @@ export class WasmRendererAdapter {
 }
 
 let _presetSavesPromise = null;
-const _presetBySlot = new Map();
+let _demoSaves = [];
+let _origSavesPromise = null;
+let _origSaves = [];
 
-/** Load `./saves/manifest.json` once (if hosted) and cache preset slot metadata. */
+/** Load `./saves/manifest.json` once (if hosted) and cache demo save metadata. */
 export function loadPresetSavesManifest() {
   if (_presetSavesPromise) return _presetSavesPromise;
   _presetSavesPromise = (async () => {
     try {
       const resp = await fetch(withCodeVersion("./saves/manifest.json"));
-      if (!resp.ok) return _presetBySlot;
+      if (!resp.ok) return _demoSaves;
       const doc = await resp.json();
       const arr = Array.isArray(doc?.presets) ? doc.presets : [];
-      for (const item of arr) {
-        const slot = Number(item?.slot);
+      const out = [];
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
         const file = typeof item?.file === "string" ? item.file : "";
-        if (!Number.isInteger(slot) || slot < 0 || !file || file.includes("..") || file.startsWith("/")) {
-          continue;
-        }
-        _presetBySlot.set(slot, item);
+        if (!file || file.includes("..") || file.startsWith("/")) continue;
+        out.push({ ...item, index: Number.isInteger(Number(item?.index)) ? Number(item.index) : i });
       }
+      _demoSaves = out;
     } catch {
-      // Optional static preset saves; ignore if absent in local/offline dev.
+      // Optional static demo saves; ignore if absent.
     }
-    return _presetBySlot;
+    return _demoSaves;
   })();
   return _presetSavesPromise;
 }
 
-export async function getPresetSaveForSlot(slot) {
-  const map = await loadPresetSavesManifest();
-  return map.get(slot) || null;
+export async function getDemoSaveAt(index) {
+  const arr = await loadPresetSavesManifest();
+  return arr[index] || null;
+}
+
+function formatOrigSaveLabels(item) {
+  const slot = Number(item?.slot ?? 0);
+  const sid = Number(item?.scene_id ?? 1);
+  const sname = String(item?.scene_name || "");
+  const party = String(item?.party_summary || "");
+  const lvMatch = party.match(/Lv\.(\d+)/);
+  const lvPart = lvMatch ? `Lv.${lvMatch[1]}` : "";
+  const shortScene = sname.split("·").pop().split(" (Map")[0].trim();
+  const detailZh = lvPart ? `${shortScene} ${lvPart}` : shortScene;
+  const detailEn = lvPart ? `Scene #${sid} ${lvPart}` : `Scene #${sid}`;
+  return {
+    slot,
+    file: String(item?.file || `orig_saves/${slot}.rpg`),
+    detailZh,
+    detailEn,
+  };
+}
+
+/** Load `orig_saves/manifest.yaml` once (from PackManager or static assets) and cache entries. */
+export function loadOrigSavesManifest(packManager = null, baseUrl = resolveAssetBaseUrl()) {
+  if (_origSavesPromise) return _origSavesPromise;
+  _origSavesPromise = (async () => {
+    try {
+      let text = null;
+      if (packManager) {
+        text = await packManager.readText("orig_saves/manifest.yaml");
+      }
+      if (text == null) {
+        const resp = await fetch(withAssetVersion(`${baseUrl}/orig_saves/manifest.yaml`));
+        if (resp.ok) text = await resp.text();
+      }
+      if (text) {
+        const doc = parseYaml(text);
+        const arr = Array.isArray(doc?.saves) ? doc.saves : [];
+        _origSaves = arr
+          .filter((it) => typeof it?.file === "string" && !it.file.includes("..") && !it.file.startsWith("/"))
+          .map(formatOrigSaveLabels);
+      }
+    } catch {
+      // Optional orig_saves manifest; ignore if absent.
+    }
+    return _origSaves;
+  })();
+  return _origSavesPromise;
+}
+
+export async function getOrigSaveAt(index, packManager = null, baseUrl = resolveAssetBaseUrl()) {
+  const arr = await loadOrigSavesManifest(packManager, baseUrl);
+  return arr[index] || null;
 }
 
 /**
@@ -338,6 +394,8 @@ export class WasmHudAdapter {
     this.onStartNewGame = null;
     this.onReturnToTitle = null;
     this.onLoadSlot = null;
+    this.onLoadDemoSave = null;
+    this.onLoadOrigSave = null;
     this.onSaveSlot = null;
     this.onExportSave = null;
     this.onImportSave = null;
@@ -385,7 +443,12 @@ export class WasmHudAdapter {
   refreshSaveSlotSummaries() {
     if (!_presetSavesPromise) {
       loadPresetSavesManifest().then(() => {
-        if (_presetBySlot.size > 0) this.refreshSaveSlotSummaries();
+        if (_demoSaves.length > 0) this.refreshSaveSlotSummaries();
+      });
+    }
+    if (!_origSavesPromise) {
+      loadOrigSavesManifest(this.renderer?.packManager, this.renderer?.baseUrl).then(() => {
+        if (_origSaves.length > 0) this.refreshSaveSlotSummaries();
       });
     }
     const w = this.wasm.exports;
@@ -403,15 +466,6 @@ export class WasmHudAdapter {
             ? "Empty"
             : "空";
       let exists = slot === 0 ? 1 : 0;
-      const preset = _presetBySlot.get(slot);
-      if (slot !== 0 && preset) {
-        exists = 1;
-        detail = isEn
-          ? preset.label_en || `Scene #${preset.scene_id || 1} Lv.${preset.level || 1}`
-          : isHans
-            ? preset.label_hans || `场景#${preset.scene_id || 1} Lv.${preset.level || 1}`
-            : preset.label_hant || `場景#${preset.scene_id || 1} Lv.${preset.level || 1}`;
-      }
       try {
         const raw = localStorage.getItem(`${SAVE_PREFIX}${slot}`);
         if (raw) {
@@ -427,6 +481,29 @@ export class WasmHudAdapter {
         // ignore storage errors
       }
       w.wasm_ui_set_save_slot(slot >>> 0, exists >>> 0, writeKeyStr(this.wasm, detail));
+    }
+    if (w.wasm_ui_set_demo_save) {
+      for (let i = 0; i < _demoSaves.length; i++) {
+        const item = _demoSaves[i];
+        const detail = isEn
+          ? item.label_en || `Scene #${item.scene_id || 1} Lv.${item.level || 1}`
+          : isHans
+            ? item.label_hans || `场景#${item.scene_id || 1} Lv.${item.level || 1}`
+            : item.label_hant || `場景#${item.scene_id || 1} Lv.${item.level || 1}`;
+        w.wasm_ui_set_demo_save(i >>> 0, _demoSaves.length >>> 0, writeKeyStr(this.wasm, detail));
+      }
+    }
+    if (w.wasm_ui_set_orig_save) {
+      for (let i = 0; i < _origSaves.length; i++) {
+        const item = _origSaves[i];
+        const detail = isEn ? item.detailEn : item.detailZh;
+        w.wasm_ui_set_orig_save(
+          i >>> 0,
+          _origSaves.length >>> 0,
+          item.slot >>> 0,
+          writeKeyStr(this.wasm, detail)
+        );
+      }
     }
   }
 
@@ -474,6 +551,12 @@ export class WasmHudAdapter {
         break;
       case UI_ACTION.LoadSlot:
         await this.onLoadSlot?.(arg0);
+        break;
+      case UI_ACTION.LoadDemoSave:
+        await this.onLoadDemoSave?.(arg0);
+        break;
+      case UI_ACTION.LoadOrigSave:
+        await this.onLoadOrigSave?.(arg0);
         break;
       case UI_ACTION.SaveSlot:
         this.onSaveSlot?.(arg0);

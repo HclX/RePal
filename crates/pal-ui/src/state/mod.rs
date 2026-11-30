@@ -24,6 +24,34 @@ pub enum SaveSlotMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveTab {
+    #[default]
+    User,
+    Demo,
+    Original,
+}
+
+impl SaveTab {
+    pub const ALL: [SaveTab; 3] = [SaveTab::User, SaveTab::Demo, SaveTab::Original];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::User => Self::Demo,
+            Self::Demo => Self::Original,
+            Self::Original => Self::User,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::User => Self::Original,
+            Self::Demo => Self::User,
+            Self::Original => Self::Demo,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BattleItemFilter {
     #[default]
     All,
@@ -282,6 +310,9 @@ pub struct UiState {
     pub prev_dialog: Option<PrevDialogSnapshot>,
     pub shop_items: Vec<ShopEntry>,
     pub save_slots: Vec<SaveSlotSummary>,
+    pub save_tab: SaveTab,
+    pub demo_saves: Vec<SaveSlotSummary>,
+    pub orig_saves: Vec<SaveSlotSummary>,
     /// Exclusive replay mode: replaces gameplay RootMenu with ReplayMenu (Chapters/TakeOver/System/Remake).
     pub replay_mode: bool,
     pub replay_chapters: Vec<ReplayChapterSummary>,
@@ -369,6 +400,9 @@ impl UiState {
             prev_dialog: None,
             shop_items: Vec::new(),
             save_slots,
+            save_tab: SaveTab::User,
+            demo_saves: Vec::new(),
+            orig_saves: Vec::new(),
             replay_mode: false,
             replay_chapters: Vec::new(),
             replay_chapter_cursor: 0,
@@ -384,12 +418,32 @@ impl UiState {
         }
     }
 
+    pub fn active_save_list(&self, mode: SaveSlotMode) -> &[SaveSlotSummary] {
+        if mode == SaveSlotMode::SaveInGame {
+            return &self.save_slots;
+        }
+        match self.save_tab {
+            SaveTab::User => &self.save_slots,
+            SaveTab::Demo => &self.demo_saves,
+            SaveTab::Original => &self.orig_saves,
+        }
+    }
+
     pub fn set_view(&mut self, view: UiView) {
         if self.view != view {
             self.pawnshop_confirm_idx = None;
         }
         if view != UiView::Dialog {
             self.prev_dialog = None;
+        }
+        if let UiView::SaveLoadSlots(mode) = view {
+            if mode == SaveSlotMode::SaveInGame {
+                self.save_tab = SaveTab::User;
+            }
+            let n = self.active_save_list(mode).len();
+            if n > 0 && self.save_slot_cursor >= n {
+                self.save_slot_cursor = 0;
+            }
         }
         self.view = view;
         self.dirty = true;

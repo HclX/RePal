@@ -815,9 +815,26 @@ impl UiState {
                 }
             }
             UiView::SaveLoadSlots(mode) => {
-                let n = self.save_slots.len().max(1);
+                if mode == SaveSlotMode::SaveInGame {
+                    self.save_tab = crate::state::SaveTab::User;
+                }
+                let list_len = self.active_save_list(mode).len();
+                if list_len > 0 && self.save_slot_cursor >= list_len {
+                    self.save_slot_cursor = 0;
+                }
+                let n = list_len.max(1);
                 let page_size = 5usize;
                 match key {
+                    UiKey::Tab | UiKey::BattleUseItem if mode != SaveSlotMode::SaveInGame => {
+                        self.save_tab = self.save_tab.next();
+                        self.save_slot_cursor = 0;
+                        UiAction::None
+                    }
+                    UiKey::BattleFlee if mode != SaveSlotMode::SaveInGame => {
+                        self.save_tab = self.save_tab.prev();
+                        self.save_slot_cursor = 0;
+                        UiAction::None
+                    }
                     UiKey::Up => {
                         self.save_slot_cursor = (self.save_slot_cursor + n - 1) % n;
                         UiAction::None
@@ -860,7 +877,7 @@ impl UiState {
                             }
                             SaveSlotMode::LoadFromTitle | SaveSlotMode::LoadInGame => {
                                 let exists = self
-                                    .save_slots
+                                    .active_save_list(mode)
                                     .get(slot)
                                     .map(|s| s.exists)
                                     .unwrap_or(false);
@@ -868,7 +885,11 @@ impl UiState {
                                     UiAction::None
                                 } else {
                                     self.view = UiView::None;
-                                    UiAction::LoadSlot(slot)
+                                    match self.save_tab {
+                                        crate::state::SaveTab::User => UiAction::LoadSlot(slot),
+                                        crate::state::SaveTab::Demo => UiAction::LoadDemoSave(slot),
+                                        crate::state::SaveTab::Original => UiAction::LoadOrigSave(slot),
+                                    }
                                 }
                             }
                         }

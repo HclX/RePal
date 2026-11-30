@@ -455,7 +455,7 @@ def analyze_dependencies(
             pack_keys["shared"].add(k)
             assigned_non_region.add(k)
 
-    # 1. Boot pack: core data, scripts, i18n, fonts, UI, BGM, title/status FBP, orig_saves/10.rpg
+    # 1. Boot pack: core data, scripts, i18n, fonts, UI, BGM, title/status FBP, orig_saves/10.rpg & manifest.yaml
     for k in all_files:
         if (
             k == "manifest.json"
@@ -464,7 +464,7 @@ def analyze_dependencies(
             or k.startswith("graphics/ui/")
             or k.startswith("audio/midi/")
             or k.startswith("audio/rix/")
-            or k == "orig_saves/10.rpg"
+            or k in ("orig_saves/10.rpg", "orig_saves/manifest.yaml")
         ):
             put_boot(k)
     # FBPs drawn directly by the engine/UI (never via a script `fbp_show`, so the script scan below
@@ -525,14 +525,11 @@ def analyze_dependencies(
             pack_keys[pid].add(k)
             assigned_non_region.add(k)
 
-    # 4. Dev-only saves & loose mods (excluded from public packs unless --include-dev-saves)
+    # 4. Original DOS saves (`orig-saves` pack, fetched on demand) & loose mods
     skipped_dev: Set[str] = set()
     for k in all_files:
-        if k.startswith("orig_saves/") and k != "orig_saves/10.rpg":
-            if include_dev_saves:
-                pack_keys["dev-orig-saves"].add(k)
-            else:
-                skipped_dev.add(k)
+        if k.startswith("orig_saves/") and k not in ("orig_saves/10.rpg", "orig_saves/manifest.yaml"):
+            pack_keys["orig-saves"].add(k)
             assigned_non_region.add(k)
         elif k.startswith("mods/"):
             skipped_dev.add(k)
@@ -750,7 +747,7 @@ def chapter_layout(
         place(pid, rng_regions.get(int(rid), []))
 
     for pid, ks in pack_keys.items():
-        if pid.startswith("dev-"):
+        if pid == "orig-saves" or pid.startswith("dev-"):
             out[pid] = set(ks)
     for r in regions:
         out[r] -= out[BASE_PACK]
@@ -861,7 +858,7 @@ def check_layout(assets_root: Path, all_files: Dict[str, Path], layout: Dict[str
     packed: Set[str] = set()
     for ks in layout.values():
         packed |= ks
-    public = {k for k in all_files if not (k.startswith("orig_saves/") and k != "orig_saves/10.rpg") and not k.startswith("mods/")}
+    public = {k for k in all_files if not k.startswith("mods/")}
     for k in sorted(public - packed):
         errors.append(f"asset not in any package: {k}")
     for sid, need in sorted(scene_requirements(assets_root, all_files).items()):

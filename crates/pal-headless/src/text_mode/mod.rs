@@ -304,7 +304,7 @@ pub struct HeadlessTextHost {
             app.rt.project();
         }
 
-        pal_runtime::disk::refresh_save_slots_from_vfs(&cfg.out_dir, &app.vfs, &mut app.rt);
+        pal_runtime::disk::refresh_save_slots_from_vfs(&cfg.out_dir, &mut app.vfs, &mut app.rt);
 
         Ok(Self {
             app,
@@ -360,7 +360,7 @@ impl TextHost for HeadlessTextHost {
                 self.app.rt.set_lang(lang);
                 pal_runtime::disk::refresh_save_slots_from_vfs(
                     &self.out_dir,
-                    &self.app.vfs,
+                    &mut self.app.vfs,
                     &mut self.app.rt,
                 );
             }
@@ -376,7 +376,7 @@ impl TextHost for HeadlessTextHost {
                     let _ = fs::write(&path, json);
                     pal_runtime::disk::refresh_save_slots_from_vfs(
                         &self.out_dir,
-                        &self.app.vfs,
+                        &mut self.app.vfs,
                         &mut self.app.rt,
                     );
                 }
@@ -389,6 +389,23 @@ impl TextHost for HeadlessTextHost {
                     }
                 } else if slot == 0 {
                     if let Ok(bytes) = self.app.vfs.read_bytes("orig_saves/10.rpg") {
+                        if self.app.rt.load_dos_rpg(&bytes) {
+                            self.app.pump_host_cmds();
+                        }
+                    }
+                }
+            }
+            UiAction::LoadDemoSave(idx) => {
+                if let Some(path) = pal_runtime::disk::find_preset_save_file(idx, None) {
+                    if load_save_into_rt(&mut self.app.rt, &path).is_ok() {
+                        self.app.pump_host_cmds();
+                    }
+                }
+            }
+            UiAction::LoadOrigSave(idx) => {
+                let manifest = self.app.vfs.read_to_string("orig_saves/manifest.yaml").ok();
+                if let Some(key) = pal_runtime::disk::find_orig_save_key(idx, manifest.as_deref()) {
+                    if let Ok(bytes) = self.app.vfs.read_bytes(&key) {
                         if self.app.rt.load_dos_rpg(&bytes) {
                             self.app.pump_host_cmds();
                         }
@@ -411,7 +428,7 @@ impl TextHost for HeadlessTextHost {
     fn on_lang_changed(&mut self, _lang: Language) {
         pal_runtime::disk::refresh_save_slots_from_vfs(
             &self.out_dir,
-            &self.app.vfs,
+            &mut self.app.vfs,
             &mut self.app.rt,
         );
     }

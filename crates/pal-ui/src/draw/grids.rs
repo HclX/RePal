@@ -1,7 +1,7 @@
 //! Magic grid, item grid, save/load slots, replay chapter gallery, and shop/pawnshop UI.
 
 use super::*;
-use crate::state::SaveSlotMode;
+use crate::state::{SaveSlotMode, SaveTab};
 
 /// Authentic 1995 DOS 3-column Magic Grid using Style 1 crimson-gold ornate 9-slice box + bottom MP bar.
 pub(super) fn draw_magic_grid(
@@ -237,8 +237,19 @@ pub(super) fn draw_item_grid(
     }
 }
 
+fn save_tab_label(ui: &UiState, tab: SaveTab, compact: bool) -> &'static str {
+    match (tab, compact) {
+        (SaveTab::User, false) => tr(ui, "玩家存檔", "玩家存档", "User Saves"),
+        (SaveTab::Demo, false) => tr(ui, "章節演示", "章节演示", "Demo Saves"),
+        (SaveTab::Original, false) => tr(ui, "1995原版", "1995原版", "1995 Orig"),
+        (SaveTab::User, true) => tr(ui, "玩家", "玩家", "User"),
+        (SaveTab::Demo, true) => tr(ui, "演示", "演示", "Demo"),
+        (SaveTab::Original, true) => tr(ui, "原版", "原版", "Orig"),
+    }
+}
+
 /// Authentic 1995 DOS Save/Load Slots (`PAL_SaveSlotMenu`):
-/// 5 independent single-line scroll boxes stacked on the right side `(148, 7 + 38 * i)`.
+/// 5 independent single-line scroll boxes stacked on the right side `(136, 7 + 38 * i)`.
 pub(super) fn draw_save_load_slots(
     fb: &mut Framebuffer,
     cache: &mut AssetCache,
@@ -248,8 +259,14 @@ pub(super) fn draw_save_load_slots(
     s: i32,
     hd: bool,
 ) {
+    let active_tab = if mode == SaveSlotMode::SaveInGame {
+        SaveTab::User
+    } else {
+        ui.save_tab
+    };
+    let slot_count = ui.active_save_list(mode).len();
     let page_size = 5usize;
-    let total_slots = ui.save_slots.len().max(1);
+    let total_slots = slot_count.max(1);
     let total_pages = (total_slots + page_size - 1) / page_size;
     let page = (ui.save_slot_cursor / page_size).min(total_pages - 1);
     let page_start = page * page_size;
@@ -261,7 +278,7 @@ pub(super) fn draw_save_load_slots(
     };
 
     if mode == SaveSlotMode::LoadFromTitle {
-        // Standalone Title-screen load: show top-left mode badge + page indicator.
+        // Standalone Title-screen load: header + 3 clickable category tabs + page indicator.
         let header = tr(ui, "讀取進度", "读取进度", "Load Game");
         draw_pal_single_line_box(fb, cache, 8, 7, 5, s, hd);
         fonts.draw_text_centered(
@@ -273,32 +290,84 @@ pub(super) fn draw_save_load_slots(
             Color::GOLD_HI,
             Some(Color::BLACK),
         );
-        if total_pages > 1 {
-            draw_pal_single_line_box(fb, cache, 8, 45, 5, s, hd);
+        for (idx, tab) in SaveTab::ALL.iter().copied().enumerate() {
+            let ty = 42 + (idx as i32) * 32;
+            let (tw, th) = draw_pal_single_line_box(fb, cache, 8, ty, 5, s, hd);
+            let sel_tab = active_tab == tab;
             fonts.draw_text_centered(
                 fb,
                 56 * s,
-                56 * s,
-                &page_txt,
+                (ty + 11) * s,
+                save_tab_label(ui, tab, false),
                 (9 * s) as u16,
-                Color::PAPER_TEXT,
+                if sel_tab { Color::GOLD_HI } else { Color::PAPER_TEXT },
                 Some(Color::BLACK),
             );
-            let hint_txt = tr(ui, "←/→ 翻頁", "←/→ 翻页", "←/→ Page");
+            ui.hit_rects.push(HitRect {
+                x: 8,
+                y: ty,
+                w: tw,
+                h: th,
+                tag: HitTag::SaveTab(tab),
+            });
+        }
+        let compact_page = format!("{}  ←/→", page_txt);
+        fonts.draw_text_centered(
+            fb,
+            56 * s,
+            144 * s,
+            &compact_page,
+            (8 * s) as u16,
+            Color::PAPER_TEXT,
+            Some(Color::BLACK),
+        );
+        let tab_hint = tr(ui, "Tab/Q/E 切換", "Tab/Q/E 切换", "Tab/Q/E Tab");
+        fonts.draw_text_centered(
+            fb,
+            56 * s,
+            160 * s,
+            tab_hint,
+            (8 * s) as u16,
+            Color::GOLD_HI,
+            Some(Color::BLACK),
+        );
+    } else if mode == SaveSlotMode::LoadInGame {
+        // In-game Load: Cash + RootMenu + SystemSubmenu stay visible on the left;
+        // place compact page readout and 3 clickable category pills cleanly at bottom-left.
+        let compact = format!("{}  ←/→  Tab", page_txt);
+        fonts.draw_text_outlined(
+            fb,
+            6 * s,
+            168 * s,
+            &compact,
+            (8 * s) as u16,
+            Color::GOLD_HI,
+            Color::BLACK,
+        );
+        for (idx, tab) in SaveTab::ALL.iter().copied().enumerate() {
+            let tx = 4 + (idx as i32) * 42;
+            let ty = 180;
+            let (tw, th) = draw_pal_single_line_box(fb, cache, tx, ty, 2, s, hd);
+            let sel_tab = active_tab == tab;
             fonts.draw_text_centered(
                 fb,
-                56 * s,
-                84 * s,
-                hint_txt,
+                (tx + tw / 2) * s,
+                (ty + 11) * s,
+                save_tab_label(ui, tab, true),
                 (8 * s) as u16,
-                Color::GOLD_HI,
+                if sel_tab { Color::GOLD_HI } else { Color::PAPER_TEXT },
                 Some(Color::BLACK),
             );
+            ui.hit_rects.push(HitRect {
+                x: tx,
+                y: ty,
+                w: tw,
+                h: th,
+                tag: HitTag::SaveTab(tab),
+            });
         }
     } else if total_pages > 1 {
-        // In-game Save/Load: Cash + RootMenu + SystemSubmenu stay visible on the left;
-        // anchor the compact page readout cleanly at bottom-left clear of all menus.
-        let compact = format!("{}  {}", page_txt, tr(ui, "←/→", "←/→", "←/→"));
+        let compact = format!("{}  ←/→", page_txt);
         fonts.draw_text_outlined(
             fb,
             8 * s,
@@ -312,25 +381,45 @@ pub(super) fn draw_save_load_slots(
 
     let bx = 136;
     let n_len = 10; // 176px wide -> fits both localized slot label + scene/level cleanly
+    if slot_count == 0 {
+        draw_pal_single_line_box(fb, cache, bx, 7, n_len, s, hd);
+        let empty_msg = tr(ui, "暫無存檔", "暂无存档", "No Saves Available");
+        fonts.draw_text_outlined(
+            fb,
+            (bx + 12) * s,
+            18 * s,
+            empty_msg,
+            (10 * s) as u16,
+            Color::PAPER_TEXT,
+            Color::BLACK,
+        );
+        return;
+    }
     for row in 0..page_size {
         let i = page_start + row;
-        let Some(slot) = ui.save_slots.get(i) else {
+        let Some((slot_num, slot_exists, slot_detail)) =
+            ui.active_save_list(mode).get(i).map(|s| (s.slot, s.exists, s.detail.clone()))
+        else {
             break;
         };
         let ry = 7 + (row as i32) * 38;
         let (bw, bh) = draw_pal_single_line_box(fb, cache, bx, ry, n_len, s, hd);
         let sel = ui.save_slot_cursor == i;
-        let slot_label = match ui.lang {
-            pal_core::Language::En => format!("Slot {:02}", i + 1),
-            pal_core::Language::ZhHans => format!("进度{:02}", i + 1),
-            pal_core::Language::ZhHant => format!("進度{:02}", i + 1),
+        let slot_label = match (active_tab, ui.lang) {
+            (SaveTab::User, pal_core::Language::En) => format!("Slot {:02}", i + 1),
+            (SaveTab::User, pal_core::Language::ZhHans) => format!("进度{:02}", i + 1),
+            (SaveTab::User, pal_core::Language::ZhHant) => format!("進度{:02}", i + 1),
+            (SaveTab::Demo, pal_core::Language::En) => format!("Demo {:02}", i + 1),
+            (SaveTab::Demo, _) => format!("演示{:02}", i + 1),
+            (SaveTab::Original, pal_core::Language::En) => format!("Orig {:02}", slot_num),
+            (SaveTab::Original, _) => format!("原版{:02}", slot_num),
         };
-        let detail = if !slot.exists || slot.detail.is_empty() || slot.detail == "空" {
+        let detail = if !slot_exists || slot_detail.is_empty() || slot_detail == "空" {
             tr(ui, "空", "空", "Empty")
-        } else if ui.lang.is_en() && slot.detail == "餘杭客棧 Lv.1" {
+        } else if ui.lang.is_en() && slot_detail == "餘杭客棧 Lv.1" {
             "Yuhang Inn Lv.1"
         } else {
-            slot.detail.as_str()
+            slot_detail.as_str()
         };
         let line = format!("{}  {}", slot_label, detail);
         fonts.draw_text_outlined(

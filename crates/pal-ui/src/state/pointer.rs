@@ -142,6 +142,13 @@ impl UiState {
                     return self.on_key(UiKey::Confirm, state, battle);
                 }
             }
+            HitTag::SaveTab(tab) => {
+                if is_click && self.save_tab != tab {
+                    self.save_tab = tab;
+                    self.save_slot_cursor = 0;
+                    self.dirty = true;
+                }
+            }
             HitTag::DialogConfirm => {
                 if is_click {
                     return self.on_key(UiKey::Confirm, state, battle);

@@ -13,7 +13,8 @@ import {
   WasmRendererAdapter,
   WasmHudAdapter,
   SAVE_PREFIX,
-  getPresetSaveForSlot,
+  getDemoSaveAt,
+  getOrigSaveAt,
 } from "./host/wasm-runtime.js";
 import {
   withCodeVersion,
@@ -403,19 +404,6 @@ class PalRemakeApp {
           buf = await fetchArrayBuffer(this.renderer.baseUrl, "orig_saves/10.rpg");
         }
         ok = Boolean(buf) && core.loadRpg(buf);
-      } else if (!ok) {
-        const preset = await getPresetSaveForSlot(slot);
-        if (preset?.file) {
-          try {
-            const resp = await fetch(withCodeVersion(`./saves/${preset.file}`));
-            if (resp.ok) {
-              const txt = await resp.text();
-              ok = core.loadSaveText(txt);
-            }
-          } catch {
-            // ignore network errors
-          }
-        }
       }
       if (ok) {
         this.inTitle = false;
@@ -437,6 +425,56 @@ class PalRemakeApp {
               : `進度 ${slot + 1} 尚無存檔`
         );
       }
+    };
+    const finishPresetLoad = (ok, label) => {
+      if (ok) {
+        this.inTitle = false;
+        hud.hideTitleScreen();
+        hud.showToast(
+          hud.lang === "en"
+            ? `Loaded ${label}`
+            : hud.lang === "hans"
+              ? `已读取 ${label}`
+              : `已讀取 ${label}`
+        );
+      } else {
+        if (this.inTitle) hud.showTitleScreen();
+        hud.showToast(L("读取预设存档失败", "讀取預設存檔失敗", "Failed to load preset save"));
+      }
+    };
+    hud.onLoadDemoSave = async (idx) => {
+      const entry = await getDemoSaveAt(idx);
+      let ok = false;
+      if (entry?.file) {
+        try {
+          const resp = await fetch(withCodeVersion(`./saves/${entry.file}`));
+          if (resp.ok) ok = core.loadSaveText(await resp.text());
+        } catch {}
+      }
+      const label =
+        hud.lang === "en"
+          ? `Demo #${idx + 1}`
+          : hud.lang === "hans"
+            ? `演示 #${idx + 1}`
+            : `演示 #${idx + 1}`;
+      finishPresetLoad(ok, label);
+    };
+    hud.onLoadOrigSave = async (idx) => {
+      const entry = await getOrigSaveAt(idx, this.packManager, this.renderer.baseUrl);
+      const rel = entry?.file || `orig_saves/${idx}.rpg`;
+      const slotNum = entry?.slot ?? idx;
+      let buf = null;
+      if (this.packManager) {
+        const u8 = await this.packManager.readBytes(rel);
+        if (u8) buf = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+      }
+      if (!buf) {
+        buf = await fetchArrayBuffer(this.renderer.baseUrl, rel);
+      }
+      const ok = Boolean(buf) && core.loadRpg(buf);
+      const label =
+        hud.lang === "en" ? `Original #${slotNum}` : `1995原版 #${slotNum}`;
+      finishPresetLoad(ok, label);
     };
     hud.onExportSave = () => core.exportSaveFile();
     hud.onDownloadAllAssets = () => this.startDownloadAll();
