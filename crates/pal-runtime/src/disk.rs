@@ -83,6 +83,14 @@ pub fn load_game_data_from_dir(assets_root: &Path) -> Result<GameData, String> {
             .map_err(|e| format!("parse {}: {e}", path.display()))?;
         data.load_table(table, &val);
     }
+    let poisons_path = assets_root.join("data/poisons.yaml");
+    if poisons_path.is_file() {
+        let text = fs::read_to_string(&poisons_path)
+            .map_err(|e| format!("read {}: {e}", poisons_path.display()))?;
+        let val: serde_json::Value = serde_yaml::from_str(&text)
+            .map_err(|e| format!("parse {}: {e}", poisons_path.display()))?;
+        data.load_table("poisons", &val);
+    }
     // Load optional decoupled English translation overlays (`data/i18n/en/*.json`).
     let i18n_dir = assets_root.join("data/i18n/en");
     if let Ok(entries) = fs::read_dir(&i18n_dir) {
@@ -495,6 +503,11 @@ pub fn load_game_data_from_vfs(vfs: &mut crate::pack_vfs::OverlayVfs) -> Result<
         let val: serde_json::Value =
             serde_yaml::from_str(&text).map_err(|e| format!("parse {key}: {e}"))?;
         data.load_table(table, &val);
+    }
+    if let Ok(text) = vfs.read_to_string("data/poisons.yaml") {
+        let val: serde_json::Value =
+            serde_yaml::from_str(&text).map_err(|e| format!("parse data/poisons.yaml: {e}"))?;
+        data.load_table("poisons", &val);
     }
     for key in vfs.list_prefix("data/i18n/en/") {
         if key.ends_with(".json") {

@@ -143,6 +143,14 @@ pub(super) fn draw_field_target_boxes(
     for (idx, pm) in state.party.iter().take(3).enumerate() {
         let role = &state.roles[(pm.role_id as usize).min(5)];
         let bx = 45 + (idx as i32) * 78;
+        let poisoned = role.poisons.iter().any(|pid| {
+            ui.catalog
+                .poison_levels
+                .get(pid)
+                .copied()
+                .unwrap_or_else(|| if matches!(pid, 561..=564) { 99 } else { 1 })
+                <= 3
+        });
         draw_player_info_box(
             fb,
             cache,
@@ -157,7 +165,7 @@ pub(super) fn draw_field_target_boxes(
             role.max_mp,
             100,
             sel == idx,
-            !role.poisons.is_empty(),
+            poisoned,
             &[],
             s,
             hd,
@@ -196,6 +204,14 @@ pub(super) fn draw_role_select(
     // Authentic SDLPAL: show compact PLAYERINFOBOX cards along the bottom while choosing a party member
     for (idx, pm) in state.party.iter().take(3).enumerate() {
         let role = &state.roles[(pm.role_id as usize).min(5)];
+        let poisoned = role.poisons.iter().any(|pid| {
+            ui.catalog
+                .poison_levels
+                .get(pid)
+                .copied()
+                .unwrap_or_else(|| if matches!(pid, 561..=564) { 99 } else { 1 })
+                <= 3
+        });
         draw_player_info_box(
             fb,
             cache,
@@ -210,7 +226,7 @@ pub(super) fn draw_role_select(
             role.max_mp,
             100,
             ui.role_cursor == idx,
-            !role.poisons.is_empty(),
+            poisoned,
             &[],
             s,
             hd,

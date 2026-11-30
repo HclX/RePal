@@ -302,6 +302,8 @@ pub struct World {
     pub object_scripts: BTreeMap<i32, LabelId>,
     /// Persistent `script_success` resume position for stateful magics (e.g. 酒神 #370 9-use limit).
     pub magic_script_pos: HashMap<u16, ScriptPos>,
+    /// Persistent `script_player` resume position per `(role_id, poison_id)` for `pause_yield` poisons.
+    pub hero_poison_pos: HashMap<(usize, u16), ScriptPos>,
     pub gourd_essences: Vec<u16>,
     pub night_palette: bool,
     pub palette_id: i32,
@@ -338,6 +340,7 @@ impl World {
             script_counters: HashMap::new(),
             object_scripts: BTreeMap::new(),
             magic_script_pos: HashMap::new(),
+            hero_poison_pos: HashMap::new(),
             gourd_essences: Vec::new(),
             night_palette: false,
             palette_id: 0,

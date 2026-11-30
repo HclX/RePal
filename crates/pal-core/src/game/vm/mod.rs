@@ -26,6 +26,8 @@ pub enum Caller {
     EnemyPreTurn(usize),
     EnemyInTurn(usize),
     MagicSuccess(u16),
+    HeroPoison(usize, u16),
+    EnemyPoison(usize, u16),
 }
 
 /// What started a foreground script.

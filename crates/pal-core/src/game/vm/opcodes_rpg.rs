@@ -508,21 +508,39 @@ impl Game {
                 Flow::Next
             }
             "role_apply_poison" | "role_cure_poison_id" => {
+                let pid = a[1] as u16;
                 for rid in self.target_roles(a[0] != 0, 0) {
                     let r = &mut self.world.roles[rid];
                     if name == "role_apply_poison" {
-                        r.apply_poison(a[1] as u16);
+                        if pid > 0 && !r.poisons.contains(&pid) {
+                            r.apply_poison(pid);
+                            self.world.hero_poison_pos.remove(&(rid, pid));
+                        }
                     } else {
-                        r.cure_poison(a[1] as u16);
+                        r.cure_poison(pid);
+                        if pid == 0xFFFF {
+                            self.world.hero_poison_pos.retain(|&(role, _), _| role != rid);
+                        } else {
+                            self.world.hero_poison_pos.remove(&(rid, pid));
+                        }
                     }
                 }
                 Flow::Next
             }
             "role_cure_poison_level" => {
-                // Legacy runtime has no poison level table, so every poison counts as level 1.
+                let max_lv = a[1];
                 for rid in self.target_roles(a[0] != 0, 0) {
-                    if a[1] >= 1 {
-                        self.world.roles[rid].poisons.clear();
+                    let mut cured = Vec::new();
+                    self.world.roles[rid].poisons.retain(|&pid| {
+                        let lv = self.data.poisons.get(&pid).map(|p| p.poison_level).unwrap_or(1);
+                        let keep = lv > max_lv;
+                        if !keep {
+                            cured.push(pid);
+                        }
+                        keep
+                    });
+                    for pid in cured {
+                        self.world.hero_poison_pos.remove(&(rid, pid));
                     }
                 }
                 Flow::Next
@@ -609,9 +627,11 @@ impl Game {
                         if name == "enemy_apply_poison" {
                             if pid > 0 && !e.poisons.contains(&pid) {
                                 e.poisons.push(pid);
+                                e.poison_pos.remove(&pid);
                             }
                         } else {
                             e.poisons.retain(|&p| p != pid);
+                            e.poison_pos.remove(&pid);
                         }
                     }
                 }

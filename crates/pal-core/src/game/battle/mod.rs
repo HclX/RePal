@@ -96,6 +96,7 @@ pub struct BattleEnemy {
     pub script_in_turn: ScriptPos,
     pub script_post_battle: LabelId,
     pub poisons: Vec<u16>,
+    pub poison_pos: BTreeMap<u16, ScriptPos>,
     pub statuses: BTreeMap<u16, i32>,
     pub selected_magic: u16,
     pub x: i32,

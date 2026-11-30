@@ -183,6 +183,9 @@ impl PalRuntime {
             cat.magic_target_enemy.insert(m.obj_id, m.target_enemy);
             cat.magic_target_all.insert(m.obj_id, m.target_all);
         }
+        for p in g.data.poisons.values() {
+            cat.poison_levels.insert(p.id, p.poison_level);
+        }
         for (i, _r) in w.roles.iter().take(6).enumerate() {
             cat.role_names[i] = g.role_display_name(i);
         }
@@ -1038,7 +1041,14 @@ impl PalRuntime {
                     .filter(|(_, &turns)| turns > 0)
                     .map(|(&st, _)| st)
                     .collect();
-                if !r.poisons.is_empty() {
+                let has_visible_poison = r.poisons.iter().any(|pid| {
+                    g.data
+                        .poisons
+                        .get(pid)
+                        .map(|p| p.poison_level <= 3)
+                        .unwrap_or(!matches!(pid, 561..=564))
+                });
+                if has_visible_poison {
                     statuses.push(99);
                 }
                 let recoil = if h.pose == HeroPose::Hurt && h.flash > 0 { (4, 2) } else { (0, 0) };

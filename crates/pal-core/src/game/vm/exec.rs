@@ -121,6 +121,14 @@ impl Game {
             Caller::MagicSuccess(magic_id) => {
                 self.world.magic_script_pos.insert(magic_id, pos);
             }
+            Caller::HeroPoison(role_id, poison_id) => {
+                self.world.hero_poison_pos.insert((role_id, poison_id), pos);
+            }
+            Caller::EnemyPoison(idx, poison_id) => {
+                if let Some(e) = self.battle.as_mut().and_then(|b| b.enemies.get_mut(idx)) {
+                    e.poison_pos.insert(poison_id, pos);
+                }
+            }
         }
     }
 
@@ -146,6 +154,22 @@ impl Game {
                     fr.pos.idx += 1;
                 }
                 FrameExit::Wait(_) => return true,
+            }
+        }
+    }
+
+    /// Execute a round-end poison script (`auto = false` so `end` does not overwrite the
+    /// resume IP, while `pause_yield` explicitly persists the next offset in `caller`).
+    pub(crate) fn exec_poison_script_sync(&mut self, start: ScriptPos, caller: Caller) {
+        let mut fr = Frame::new(start, 0, caller, false);
+        fr.max_ops = 64;
+        loop {
+            match self.run_frame(&mut fr) {
+                FrameExit::End(_) | FrameExit::Wait(_) => return,
+                FrameExit::Call(sub) => {
+                    let _ = self.exec_sub_sync(sub, 1);
+                    fr.pos.idx += 1;
+                }
             }
         }
     }

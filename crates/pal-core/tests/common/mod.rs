@@ -27,6 +27,9 @@ pub fn load_game_data() -> GameData {
     for t in ["scenes", "events", "roles", "items", "magic", "enemies", "shops"] {
         d.load_table(t, &load_yaml(&format!("data/{t}.yaml")));
     }
+    if assets_dir().join("data/poisons.yaml").is_file() {
+        d.load_table("poisons", &load_yaml("data/poisons.yaml"));
+    }
     d
 }
 

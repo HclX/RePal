@@ -18,7 +18,7 @@ import { BUG_REPORT_SEGMENTS, buildRepalArchive, trimBundleToLastSegments } from
 export const TICK_MS = 20;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const TABLES = ["scenes", "events", "roles", "items", "magic", "enemies", "shops"];
+const TABLES = ["scenes", "events", "roles", "items", "magic", "enemies", "shops", "poisons"];
 const REPLY = { dialogue: 1, choice: 2, modal: 3, sceneLoaded: 4, done: 5 };
 
 async function fetchYaml(baseUrl, rel, packManager = null) {

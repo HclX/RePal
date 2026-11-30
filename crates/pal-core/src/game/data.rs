@@ -226,6 +226,18 @@ impl EnemyDef {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
+pub struct PoisonDef {
+    pub id: u16,
+    pub name: String,
+    pub name_hant: String,
+    pub poison_level: i32,
+    pub color: u8,
+    pub script_player: String,
+    pub script_enemy: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct ShopEntry {
     pub item_id: u16,
 }
@@ -262,6 +274,7 @@ pub struct GameData {
     pub levelup_magic: Vec<BTreeMap<String, LevelupMagicEntry>>,
     pub items: BTreeMap<u16, ItemDef>,
     pub magics: BTreeMap<u16, MagicDef>,
+    pub poisons: BTreeMap<u16, PoisonDef>,
     pub enemies: BTreeMap<u16, EnemyDef>,
     pub teams: BTreeMap<u16, Value>,
     pub battlefields: BTreeMap<u16, Value>,
@@ -355,6 +368,12 @@ impl GameData {
                 for v in list("magics") {
                     let m: MagicDef = de(&v);
                     self.magics.insert(m.obj_id, m);
+                }
+            }
+            "poisons" => {
+                for v in list("poisons") {
+                    let p: PoisonDef = de(&v);
+                    self.poisons.insert(p.id, p);
                 }
             }
             "enemies" => {

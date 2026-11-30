@@ -2807,3 +2807,61 @@ fn text_mode_issue_46_poison_equiv_item_normalization_and_cure() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn text_mode_poisons_yaml_round_end_scripts_and_cure_level_parity() {
+    use pal_headless::text_mode::ObsMode;
+
+    let assets = assets_root();
+    if !assets.join("data/poisons.yaml").is_file() {
+        eprintln!("skip: poisons.yaml not found");
+        return;
+    }
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 1 1312 288", false);
+
+    {
+        let g = host.runtime().game.as_ref().unwrap();
+        assert_eq!(g.data.poisons.len(), 14, "all 14 poisons (551..=564) must load");
+        assert_eq!(g.data.poisons[&551].poison_level, 0);
+        assert_eq!(g.data.poisons[&563].poison_level, 99);
+    }
+
+    // Apply 赤毒 (551, level 0, -7 HP/round) + 寿葫芦 HP回补 (563, level 99, +20 HP/round)
+    {
+        let g = host.runtime_mut().game.as_mut().unwrap();
+        g.world.roles[0].hp = 100;
+        g.world.roles[0].max_hp = 150;
+        g.world.roles[0].apply_poison(551);
+        g.world.roles[0].apply_poison(563);
+        g.world.add_item(64, 1); // 净衣符 -> role_cure_poison_level(3)
+    }
+    // 净衣符 (64) must cure level <= 3 (551) while preserving level 99 (563)!
+    let cure = dbg_engine.execute_sync(&mut host, "use 64 0", false);
+    assert_eq!(cure.response["ok"], true, "use 64 failed: {}", cure.response);
+    assert_eq!(
+        host.runtime().game.as_ref().unwrap().world.roles[0].poisons,
+        vec![563],
+        "level-3 cure must clear 551 while preserving 563 (poison_level 99)"
+    );
+
+    // Verify 551 (赤毒) deals -7 HP at battle round end via s_9bc6.
+    {
+        let g = host.runtime_mut().game.as_mut().unwrap();
+        g.world.roles[0].poisons = vec![551];
+        g.world.roles[0].hp = 100;
+    }
+    let _ = dbg_engine.execute_sync(&mut host, "/battle 1", false);
+    let _ = dbg_engine.execute_sync(&mut host, "defend", false);
+    let hp_after = host.runtime().game.as_ref().unwrap().world.roles[0].hp;
+    assert!(hp_after < 100, "Crimson Poison (551) must reduce hero HP at round end, got {hp_after}");
+}

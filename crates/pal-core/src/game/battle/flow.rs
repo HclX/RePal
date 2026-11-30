@@ -247,22 +247,68 @@ impl Game {
         b.this_turn_coop = false;
     }
 
-    /// End-of-round cleanup (`fight.c:1602-1708`): reset manual Defend, tick status timers
-    /// & poison damage, decrement party hiding timer, and check victory/defeat.
+    /// End-of-round cleanup (`fight.c:1602-1708`): reset manual Defend, run player & enemy
+    /// poison scripts (`script_player` / `script_enemy`), tick status timers, decrement party
+    /// hiding timer, and check victory/defeat.
     fn finish_round(&mut self) {
-        let hero_roles: Vec<usize> = {
+        let hero_slots: Vec<(usize, usize)> = {
             let b = self.battle.as_mut().unwrap();
             b.is_enemy_turn = false;
             b.this_turn_coop = false;
             for h in &mut b.heroes {
                 h.defending = false;
             }
-            b.heroes.iter().map(|h| h.role).collect()
+            b.heroes.iter().enumerate().map(|(i, h)| (i, h.role)).collect()
         };
 
-        // Tick hero status timers at round end (SDLPAL `fight.c:1632-1638`).
-        for rid in hero_roles {
-            if let Some(r) = self.world.roles.get_mut(rid) {
+        // Run hero poison scripts and tick status timers at round end (SDLPAL `fight.c:1616-1639`).
+        for (hidx, rid) in &hero_slots {
+            let (alive, poisons) = match self.world.roles.get(*rid) {
+                Some(r) => (r.hp > 0, r.poisons.clone()),
+                None => continue,
+            };
+            if alive {
+                for pid in poisons {
+                    let prev_hp = self.world.roles[*rid].hp;
+                    if let Some(pdef) = self.data.poisons.get(&pid).cloned() {
+                        if !pdef.script_player.is_empty() {
+                            let pos = self
+                                .world
+                                .hero_poison_pos
+                                .get(&(*rid, pid))
+                                .copied()
+                                .or_else(|| {
+                                    self.prog
+                                        .label_id(&pdef.script_player)
+                                        .map(|l| crate::script::ScriptPos::new(l, 0))
+                                });
+                            if let Some(pos) = pos.filter(|p| p.label != crate::script::NO_LABEL) {
+                                self.vmc.current_target_role = *rid;
+                                self.exec_poison_script_sync(
+                                    pos,
+                                    super::super::vm::Caller::HeroPoison(*rid, pid),
+                                );
+                            }
+                        }
+                    } else if self.data.poisons.is_empty() && !matches!(pid, 563 | 564) {
+                        let r = &mut self.world.roles[*rid];
+                        let dmg = (r.max_hp / 20).max(5);
+                        r.hp = (r.hp - dmg).max(0);
+                    }
+                    let new_hp = self.world.roles[*rid].hp;
+                    if new_hp < prev_hp {
+                        let dmg = prev_hp - new_hp;
+                        if let Some(b) = self.battle.as_mut() {
+                            if let Some(h) = b.heroes.get_mut(*hidx) {
+                                h.flash = 4;
+                                let (hx, hy) = (h.x, h.y);
+                                b.float(hx, hy - 30, format!("-{dmg}"), GREEN);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(r) = self.world.roles.get_mut(*rid) {
                 r.statuses.retain(|_, turns| {
                     *turns -= 1;
                     *turns > 0
@@ -270,34 +316,81 @@ impl Game {
             }
         }
 
-        let b = self.battle.as_mut().unwrap();
-        // Tick enemy status timers and poison damage at round end.
-        let mut poison_floats = Vec::new();
-        for e in &mut b.enemies {
-            if e.hp <= 0 {
+        // Run enemy poison scripts and tick status timers at round end (SDLPAL `fight.c:1641-1660`).
+        let enemy_count = self.battle.as_ref().unwrap().enemies.len();
+        for i in 0..enemy_count {
+            let (alive, poisons) = {
+                let b = self.battle.as_ref().unwrap();
+                let e = &b.enemies[i];
+                (e.hp > 0, e.poisons.clone())
+            };
+            if !alive {
                 continue;
             }
-            e.statuses.retain(|_, turns| {
+            for pid in poisons {
+                let prev_hp = self.battle.as_ref().unwrap().enemies[i].hp;
+                if prev_hp <= 0 {
+                    break;
+                }
+                if let Some(pdef) = self.data.poisons.get(&pid).cloned() {
+                    if !pdef.script_enemy.is_empty() {
+                        let pos = self
+                            .battle
+                            .as_ref()
+                            .unwrap()
+                            .enemies[i]
+                            .poison_pos
+                            .get(&pid)
+                            .copied()
+                            .or_else(|| {
+                                self.prog
+                                    .label_id(&pdef.script_enemy)
+                                    .map(|l| crate::script::ScriptPos::new(l, 0))
+                            });
+                        if let Some(pos) = pos.filter(|p| p.label != crate::script::NO_LABEL) {
+                            self.battle.as_mut().unwrap().current_target_enemy = i;
+                            self.exec_poison_script_sync(
+                                pos,
+                                super::super::vm::Caller::EnemyPoison(i, pid),
+                            );
+                        }
+                    }
+                } else if self.data.poisons.is_empty() {
+                    let b = self.battle.as_mut().unwrap();
+                    let e = &mut b.enemies[i];
+                    let dmg = (e.max_hp / 20).max(5);
+                    e.hp = (e.hp - dmg).max(0);
+                }
+                let b = self.battle.as_mut().unwrap();
+                let new_hp = b.enemies[i].hp;
+                if new_hp < prev_hp {
+                    let dmg = prev_hp - new_hp;
+                    b.enemies[i].flash = 4;
+                    let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
+                    b.float(ex, ey - 30, format!("-{dmg}"), GREEN);
+                }
+            }
+            let b = self.battle.as_mut().unwrap();
+            b.enemies[i].statuses.retain(|_, turns| {
                 *turns -= 1;
                 *turns > 0
             });
-            if !e.poisons.is_empty() {
-                let dmg = (e.max_hp / 20).max(5) * (e.poisons.len() as i32);
-                e.hp = (e.hp - dmg).max(0);
-                e.flash = 4;
-                poison_floats.push((e.x, e.y - 30, format!("-{dmg}")));
-            }
         }
-        for (x, y, text) in poison_floats {
-            b.float(x, y, text, GREEN);
-        }
+
+        let b = self.battle.as_mut().unwrap();
         if b.party_hidden_turns > 0 {
             b.party_hidden_turns -= 1;
         }
 
-        if b.all_enemies_dead() {
+        let all_enemies_dead = b.all_enemies_dead();
+        let all_heroes_dead = hero_slots.iter().all(|(_, rid)| !self.role_alive(*rid));
+        let b = self.battle.as_mut().unwrap();
+        if all_enemies_dead {
             b.outcome = Some(BattleOutcome::Victory);
             self.set_phase(Phase::PostBattle(0));
+        } else if all_heroes_dead {
+            b.outcome = Some(BattleOutcome::Defeat);
+            self.set_phase(Phase::Finish);
         } else {
             self.set_phase(Phase::RoundStart);
         }
