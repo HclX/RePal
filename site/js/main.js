@@ -9,7 +9,12 @@
 import { PalWasmBridge } from "./wasm/wasm-bridge.js";
 import { AudioManager } from "./audio/audio-manager.js";
 import { ModLoader } from "./mods/mod-loader.js";
-import { WasmRendererAdapter, WasmHudAdapter, SAVE_PREFIX } from "./host/wasm-runtime.js";
+import {
+  WasmRendererAdapter,
+  WasmHudAdapter,
+  SAVE_PREFIX,
+  getPresetSaveForSlot,
+} from "./host/wasm-runtime.js";
 import {
   withCodeVersion,
   ASSET_URL_STORAGE_KEY,
@@ -398,6 +403,19 @@ class PalRemakeApp {
           buf = await fetchArrayBuffer(this.renderer.baseUrl, "orig_saves/10.rpg");
         }
         ok = Boolean(buf) && core.loadRpg(buf);
+      } else if (!ok) {
+        const preset = await getPresetSaveForSlot(slot);
+        if (preset?.file) {
+          try {
+            const resp = await fetch(withCodeVersion(`./saves/${preset.file}`));
+            if (resp.ok) {
+              const txt = await resp.text();
+              ok = core.loadSaveText(txt);
+            }
+          } catch {
+            // ignore network errors
+          }
+        }
       }
       if (ok) {
         this.inTitle = false;

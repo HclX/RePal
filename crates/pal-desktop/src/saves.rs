@@ -128,6 +128,13 @@ impl SaveStore {
                 return rt.load_dos_rpg(&bytes);
             }
         }
+        if let Some(preset_path) = pal_runtime::disk::find_preset_save_file(slot, Some(assets_root)) {
+            if let Ok(raw) = fs::read_to_string(&preset_path) {
+                if rt.load_save_json_str(&raw) {
+                    return true;
+                }
+            }
+        }
         false
     }
 
@@ -145,6 +152,13 @@ impl SaveStore {
         if slot == 0 {
             if let Ok(bytes) = vfs.read_bytes("orig_saves/10.rpg") {
                 return rt.load_dos_rpg(&bytes);
+            }
+        }
+        if let Some(preset_path) = pal_runtime::disk::find_preset_save_file(slot, None) {
+            if let Ok(raw) = fs::read_to_string(&preset_path) {
+                if rt.load_save_json_str(&raw) {
+                    return true;
+                }
             }
         }
         false

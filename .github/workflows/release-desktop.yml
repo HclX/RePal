@@ -70,11 +70,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/${{ matrix.artifact }}/agent-skill
           New-Item -ItemType Directory -Force -Path dist/${{ matrix.artifact }}/replay
+          New-Item -ItemType Directory -Force -Path dist/${{ matrix.artifact }}/saves
           Copy-Item target/release/${{ matrix.bin_repal }} dist/${{ matrix.artifact }}/
           Copy-Item assets-lock.json dist/${{ matrix.artifact }}/
           Copy-Item docs/USER_MANUAL.md dist/${{ matrix.artifact }}/
           Copy-Item .agent/skills/play-pal-mud/SKILL.md dist/${{ matrix.artifact }}/agent-skill/
           Copy-Item -Recurse test_data/replays/* dist/${{ matrix.artifact }}/replay/
+          Copy-Item -Recurse test_data/saves/* dist/${{ matrix.artifact }}/saves/
           7z a -tzip -mx=5 dist/${{ matrix.artifact }}.zip ./dist/${{ matrix.artifact }}
 
       - name: Package release archive (Unix)
@@ -82,11 +84,13 @@ jobs:
         run: |
           mkdir -p dist/${{ matrix.artifact }}/agent-skill
           mkdir -p dist/${{ matrix.artifact }}/replay
+          mkdir -p dist/${{ matrix.artifact }}/saves
           cp target/release/${{ matrix.bin_repal }} dist/${{ matrix.artifact }}/
           cp assets-lock.json dist/${{ matrix.artifact }}/
           cp docs/USER_MANUAL.md dist/${{ matrix.artifact }}/
           cp .agent/skills/play-pal-mud/SKILL.md dist/${{ matrix.artifact }}/agent-skill/
           cp -r test_data/replays/* dist/${{ matrix.artifact }}/replay/
+          cp -r test_data/saves/* dist/${{ matrix.artifact }}/saves/
           cp site/icons/repal_icon.png dist/${{ matrix.artifact }}/
           if [ "${{ runner.os }}" = "Linux" ]; then
             cp scripts/install-desktop-icon.sh dist/${{ matrix.artifact }}/

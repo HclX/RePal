@@ -105,6 +105,11 @@ jobs:
           print(f"Stamped code ?v={code_ver}, ASSET_VER={asset_ver}")
           PY
 
+      - name: Stage bundled chapter preset saves into site/saves/
+        run: |
+          mkdir -p site/saves
+          cp -r test_data/saves/* site/saves/
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 

@@ -9,7 +9,7 @@
  */
 
 import { WasmCanvasPresenter } from "./wasm-presenter.js";
-import { resolveAssetBaseUrl, withAssetVersion } from "./asset-provider.js";
+import { resolveAssetBaseUrl, withAssetVersion, withCodeVersion } from "./asset-provider.js";
 import { L } from "./l10n.js";
 
 const enc = new TextEncoder();
@@ -289,6 +289,39 @@ export class WasmRendererAdapter {
   }
 }
 
+let _presetSavesPromise = null;
+const _presetBySlot = new Map();
+
+/** Load `./saves/manifest.json` once (if hosted) and cache preset slot metadata. */
+export function loadPresetSavesManifest() {
+  if (_presetSavesPromise) return _presetSavesPromise;
+  _presetSavesPromise = (async () => {
+    try {
+      const resp = await fetch(withCodeVersion("./saves/manifest.json"));
+      if (!resp.ok) return _presetBySlot;
+      const doc = await resp.json();
+      const arr = Array.isArray(doc?.presets) ? doc.presets : [];
+      for (const item of arr) {
+        const slot = Number(item?.slot);
+        const file = typeof item?.file === "string" ? item.file : "";
+        if (!Number.isInteger(slot) || slot < 0 || !file || file.includes("..") || file.startsWith("/")) {
+          continue;
+        }
+        _presetBySlot.set(slot, item);
+      }
+    } catch {
+      // Optional static preset saves; ignore if absent in local/offline dev.
+    }
+    return _presetBySlot;
+  })();
+  return _presetSavesPromise;
+}
+
+export async function getPresetSaveForSlot(slot) {
+  const map = await loadPresetSavesManifest();
+  return map.get(slot) || null;
+}
+
 /**
  * Browser-side glue for `pal-ui`: title/menu views, toasts, save slot summaries, and the UI
  * actions the Rust core forwards to the host (everything else is consumed inside `pal.wasm`).
@@ -350,6 +383,11 @@ export class WasmHudAdapter {
   }
 
   refreshSaveSlotSummaries() {
+    if (!_presetSavesPromise) {
+      loadPresetSavesManifest().then(() => {
+        if (_presetBySlot.size > 0) this.refreshSaveSlotSummaries();
+      });
+    }
     const w = this.wasm.exports;
     const isEn = this.lang === "en";
     const isHans = this.lang === "hans";
@@ -365,6 +403,15 @@ export class WasmHudAdapter {
             ? "Empty"
             : "空";
       let exists = slot === 0 ? 1 : 0;
+      const preset = _presetBySlot.get(slot);
+      if (slot !== 0 && preset) {
+        exists = 1;
+        detail = isEn
+          ? preset.label_en || `Scene #${preset.scene_id || 1} Lv.${preset.level || 1}`
+          : isHans
+            ? preset.label_hans || `场景#${preset.scene_id || 1} Lv.${preset.level || 1}`
+            : preset.label_hant || `場景#${preset.scene_id || 1} Lv.${preset.level || 1}`;
+      }
       try {
         const raw = localStorage.getItem(`${SAVE_PREFIX}${slot}`);
         if (raw) {

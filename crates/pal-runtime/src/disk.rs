@@ -413,53 +413,125 @@ pub fn pump_render_assets_from_dir(assets_root: &Path, cache: &mut AssetCache) -
     loaded
 }
 
-/// Populate `rt.ui.save_slots` from local `slot_{i}.json` files in `saves_dir`
-/// (with slot 0 falling back to `assets_root/orig_saves/10.rpg`, matching web & desktop, #233).
-pub fn refresh_save_slots_from_dir(saves_dir: &Path, assets_root: &Path, rt: &mut crate::PalRuntime) {
-    let count = rt.ui.save_slots.len();
-    for i in 0..count {
-        let p = saves_dir.join(format!("slot_{i}.json"));
-        let mut exists = false;
-        let mut detail = match rt.ui.lang {
-            pal_core::Language::En => "Empty".to_string(),
-            _ => "空".to_string(),
-        };
-        if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                exists = true;
-                let sid = v["sceneId"].as_u64().unwrap_or(1);
-                let lv = v["roles"][0]["level"].as_u64().unwrap_or(1);
-                detail = match rt.ui.lang {
-                    pal_core::Language::En => format!("Scene #{sid}  Lv.{lv}"),
-                    pal_core::Language::ZhHans => format!("场景#{sid} Lv.{lv}"),
-                    pal_core::Language::ZhHant => format!("場景#{sid} Lv.{lv}"),
-                };
-            }
-        } else if i == 0 && assets_root.join("orig_saves/10.rpg").is_file() {
-            exists = true;
-            detail = match rt.ui.lang {
-                pal_core::Language::En => "Classic Save #10".to_string(),
-                pal_core::Language::ZhHans => "经典存档 #10 (余杭客栈)".to_string(),
-                pal_core::Language::ZhHant => "經典存檔 #10 (餘杭客棧)".to_string(),
-            };
-        }
-        if let Some(s) = rt.ui.save_slots.get_mut(i) {
-            s.exists = exists;
-            s.detail = detail;
-        }
-    }
-    rt.compositor.mark_ui_dirty();
+/// Preset chapter save entry parsed from `saves/manifest.json`.
+#[derive(Debug, Clone)]
+pub struct PresetSaveEntry {
+    pub slot: usize,
+    pub file: PathBuf,
+    pub label_hans: String,
+    pub label_hant: String,
+    pub label_en: String,
 }
 
-/// Populate `rt.ui.save_slots` from local `slot_{i}.json` files in `saves_dir`
-/// (with slot 0 falling back to `orig_saves/10.rpg` in `vfs`, #237).
-pub fn refresh_save_slots_from_vfs(
+impl PresetSaveEntry {
+    pub fn label(&self, lang: pal_core::Language) -> &str {
+        match lang {
+            pal_core::Language::En => &self.label_en,
+            pal_core::Language::ZhHans => &self.label_hans,
+            pal_core::Language::ZhHant => &self.label_hant,
+        }
+    }
+}
+
+/// Locate a directory containing `manifest.json` for bundled chapter preset saves.
+pub fn resolve_preset_saves_dir(assets_root: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("saves"));
+            candidates.push(dir.join("../saves"));
+            candidates.push(dir.join("../../test_data/saves"));
+            candidates.push(dir.join("../../../test_data/saves"));
+        }
+    }
+    if let Some(root) = assets_root {
+        candidates.push(root.join("saves"));
+    }
+    candidates.push(PathBuf::from("saves"));
+    candidates.push(PathBuf::from("test_data/saves"));
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("manifest.json").is_file())
+}
+
+/// Load preset save metadata from `<saves_root>/manifest.json`.
+pub fn load_preset_saves_manifest(saves_root: &Path) -> Vec<PresetSaveEntry> {
+    let Ok(raw) = fs::read_to_string(saves_root.join("manifest.json")) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = v["presets"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(slot) = item["slot"].as_u64().map(|n| n as usize) else {
+            continue;
+        };
+        let Some(rel) = item["file"].as_str() else {
+            continue;
+        };
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            continue;
+        }
+        let full = saves_root.join(rel_path);
+        if !full.is_file() {
+            continue;
+        }
+        let sid = item["scene_id"].as_u64().unwrap_or(1);
+        let lv = item["level"].as_u64().unwrap_or(1);
+        let label_en = item["label_en"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("Scene #{sid} Lv.{lv}"));
+        let label_hans = item["label_hans"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("场景#{sid} Lv.{lv}"));
+        let label_hant = item["label_hant"]
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("場景#{sid} Lv.{lv}"));
+        out.push(PresetSaveEntry {
+            slot,
+            file: full,
+            label_hans,
+            label_hant,
+            label_en,
+        });
+    }
+    out
+}
+
+/// Find the preset save `.json` file path for `slot` (0-indexed), if present.
+pub fn find_preset_save_file(slot: usize, assets_root: Option<&Path>) -> Option<PathBuf> {
+    let dir = resolve_preset_saves_dir(assets_root)?;
+    load_preset_saves_manifest(&dir)
+        .into_iter()
+        .find(|e| e.slot == slot)
+        .map(|e| e.file)
+}
+
+fn populate_save_slots(
     saves_dir: &Path,
-    vfs: &crate::pack_vfs::OverlayVfs,
+    has_orig_save: bool,
+    preset_dir: Option<&Path>,
     rt: &mut crate::PalRuntime,
 ) {
+    let presets: std::collections::HashMap<usize, PresetSaveEntry> = preset_dir
+        .map(load_preset_saves_manifest)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.slot, e))
+        .collect();
     let count = rt.ui.save_slots.len();
-    let has_orig_save = vfs.exists("orig_saves/10.rpg");
     for i in 0..count {
         let p = saves_dir.join(format!("slot_{i}.json"));
         let mut exists = false;
@@ -485,6 +557,9 @@ pub fn refresh_save_slots_from_vfs(
                 pal_core::Language::ZhHans => "经典存档 #10 (余杭客栈)".to_string(),
                 pal_core::Language::ZhHant => "經典存檔 #10 (餘杭客棧)".to_string(),
             };
+        } else if let Some(preset) = presets.get(&i) {
+            exists = true;
+            detail = preset.label(rt.ui.lang).to_string();
         }
         if let Some(s) = rt.ui.save_slots.get_mut(i) {
             s.exists = exists;
@@ -492,6 +567,28 @@ pub fn refresh_save_slots_from_vfs(
         }
     }
     rt.compositor.mark_ui_dirty();
+}
+
+/// Populate `rt.ui.save_slots` from local `slot_{i}.json` files in `saves_dir`
+/// (with slot 0 falling back to `assets_root/orig_saves/10.rpg` and tail slots
+/// falling back to bundled chapter presets, #233).
+pub fn refresh_save_slots_from_dir(saves_dir: &Path, assets_root: &Path, rt: &mut crate::PalRuntime) {
+    let has_orig_save = assets_root.join("orig_saves/10.rpg").is_file();
+    let preset_dir = resolve_preset_saves_dir(Some(assets_root));
+    populate_save_slots(saves_dir, has_orig_save, preset_dir.as_deref(), rt);
+}
+
+/// Populate `rt.ui.save_slots` from local `slot_{i}.json` files in `saves_dir`
+/// (with slot 0 falling back to `orig_saves/10.rpg` in `vfs` and tail slots
+/// falling back to bundled chapter presets, #237).
+pub fn refresh_save_slots_from_vfs(
+    saves_dir: &Path,
+    vfs: &crate::pack_vfs::OverlayVfs,
+    rt: &mut crate::PalRuntime,
+) {
+    let has_orig_save = vfs.exists("orig_saves/10.rpg");
+    let preset_dir = resolve_preset_saves_dir(None);
+    populate_save_slots(saves_dir, has_orig_save, preset_dir.as_deref(), rt);
 }
 
 // ============================================================================
@@ -700,4 +797,56 @@ pub fn pump_render_assets_from_vfs(
         }
     }
     loaded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_saves_manifest_loads_all_23_chapters() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/saves");
+        let entries = load_preset_saves_manifest(&dir);
+        assert_eq!(entries.len(), 23);
+        assert_eq!(entries[0].slot, 77);
+        assert_eq!(entries[22].slot, 99);
+        for e in &entries {
+            assert!(e.file.is_file(), "missing preset file {}", e.file.display());
+            let v: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&e.file).unwrap()).unwrap();
+            assert!(v["sceneId"].as_u64().is_some());
+            assert!(v["roles"][0]["level"].as_u64().is_some());
+        }
+    }
+
+    #[test]
+    fn populate_save_slots_falls_back_to_presets_and_prefers_local() {
+        let preset_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/saves");
+        let tmp = std::env::temp_dir().join(format!("repal_preset_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join("slot_77.json"),
+            r#"{"sceneId": 42, "roles": [{"level": 99}]}"#,
+        )
+        .unwrap();
+
+        let mut rt = crate::PalRuntime::new(true);
+        populate_save_slots(&tmp, false, Some(&preset_dir), &mut rt);
+
+        // Local save overrides preset on slot 77
+        assert!(rt.ui.save_slots[77].exists);
+        assert!(rt.ui.save_slots[77].detail.contains("42"));
+        assert!(rt.ui.save_slots[77].detail.contains("99"));
+
+        // Preset fallback populates slot 78..99
+        assert!(rt.ui.save_slots[78].exists);
+        assert!(!rt.ui.save_slots[78].detail.is_empty());
+        assert!(rt.ui.save_slots[99].exists);
+
+        // Unpopulated player slot stays empty
+        assert!(!rt.ui.save_slots[1].exists);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
