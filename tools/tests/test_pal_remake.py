@@ -113,8 +113,8 @@ def test_all_script_yamls_and_jump_target_integrity():
 def test_4x_hd_and_1x_retro_webp_atlases():
     pairs = [
         (GFX / "fbp" / "fbp_060_1x.webp", GFX / "fbp" / "fbp_060_4x.webp"),
-        (GFX / "ui" / "rgm_1x.webp", GFX / "ui" / "rgm_4x.webp"),
-        (GFX / "ui" / "ball_1x.webp", GFX / "ui" / "ball_4x.webp"),
+        (GFX / "ui" / "rgm" / "rgm_001_1x.webp", GFX / "ui" / "rgm" / "rgm_001_4x.webp"),
+        (GFX / "ui" / "ball" / "ball_001_1x.webp", GFX / "ui" / "ball" / "ball_001_4x.webp"),
         (GFX / "gop" / "gop_010_1x.webp", GFX / "gop" / "gop_010_4x.webp"),
         (GFX / "mgo" / "mgo_002_1x.webp", GFX / "mgo" / "mgo_002_4x.webp"),
     ]
