@@ -159,7 +159,8 @@ def trim_pack_mgo(gfx_dir: Path, mgo_id: int) -> None:
 
 
 def main() -> None:
-    gfx_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/home/xuan/Projects/pal/RePal_Assets/assets/graphics")
+    default_gfx = Path(__file__).resolve().parents[2] / "RePal_Assets" / "assets" / "graphics"
+    gfx_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else default_gfx
     split_ui_atlas(gfx_dir, "rgm")
     split_ui_atlas(gfx_dir, "ball")
     downsample_mgo_to_2x(gfx_dir, 635)
