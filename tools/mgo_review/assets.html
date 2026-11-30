@@ -6,7 +6,7 @@
   <title>RePal Unified Asset Review — Maps, Transitions &amp; Battle</title>
   <style>
     :root {
-      --bg: #111318; --panel: #1a1d24; --border: #2a2f3a; --text: #e6eaf2; --muted: #8b95a7;
+      --bg: #111318; --panel: #1a1d24; --panel2: #222631; --border: #2a2f3a; --text: #e6eaf2; --muted: #8b95a7;
       --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; --accent: #60a5fa;
     }
     * { box-sizing: border-box; }
@@ -15,19 +15,21 @@
       position: sticky; top: 0; z-index: 30; background: #14171f; border-bottom: 1px solid var(--border);
       padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
     }
-    .nav-tabs { display: flex; gap: 6px; align-items: center; }
+    .nav-tabs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .tab-btn, a.tab-link {
       padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
       color: var(--text); cursor: pointer; text-decoration: none; font-weight: 600; font-size: 13px;
     }
+    .tab-btn:hover, a.tab-link:hover { border-color: var(--accent); background: #222938; }
     .tab-btn.active { background: #1e3a5f; border-color: var(--accent); color: #fff; }
+    .tab-btn.draw-on { background: #7f1d1d; border-color: var(--bad); color: #fecaca; }
     .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
     input[type="search"], select {
       background: #0d0f14; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font-size: 13px;
     }
     .stats { font-size: 12px; color: var(--muted); }
     main { padding: 14px 16px 40px; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(540px, 1fr)); gap: 14px; }
     .card {
       background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
       display: flex; flex-direction: column;
@@ -43,12 +45,30 @@
     .pair {
       display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #090b0f; padding: 6px; cursor: zoom-in;
     }
-    .pair-col { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+    .pair-col { display: flex; flex-direction: column; align-items: center; gap: 3px; position: relative; }
     .pair-label { font-size: 11px; color: var(--muted); }
-    .pair img {
-      width: 100%; height: 240px; object-fit: contain; background: #000; border-radius: 4px;
+    .stage-wrap {
+      position: relative; width: 100%; height: 220px; display: flex; align-items: center; justify-content: center;
+      border-radius: 4px; overflow: hidden; background: #000;
     }
-    .pair img.pixel { image-rendering: pixelated; }
+    .stage-wrap img {
+      max-width: 100%; max-height: 100%; object-fit: contain; display: block;
+    }
+    .stage-wrap img.pixel { image-rendering: pixelated; }
+    .stage-wrap canvas { max-width: 100%; max-height: 100%; display: block; }
+    .bg-checker {
+      background-color: #2b303a !important;
+      background-image: linear-gradient(45deg, #3a4150 25%, transparent 25%),
+        linear-gradient(-45deg, #3a4150 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #3a4150 75%),
+        linear-gradient(-45deg, transparent 75%, #3a4150 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+    }
+    .bg-dark { background: #141820 !important; }
+    .bg-light { background: #e8ecf2 !important; }
+    .bg-map { background: #4a5942 !important; }
+
     .card-foot { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px solid var(--border); }
     .vbtn {
       padding: 4px 10px; border-radius: 5px; border: 1px solid var(--border); background: #13161d; color: var(--text);
@@ -62,21 +82,72 @@
       border-radius: 5px; padding: 4px 8px; font-size: 12px;
     }
     .preset-sel { max-width: 145px; font-size: 12px; padding: 4px 6px; }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #262c38; color: #cbd5e1; white-space: nowrap; }
+    .badge.hd { background: #1e3a5f; color: #93c5fd; }
+    .badge.box-cnt { background: #7f1d1d; color: #fecaca; margin-left: 4px; }
+
+    /* Modal */
     .modal-bg {
-      position: fixed; inset: 0; background: rgba(0,0,0,.88); z-index: 60; display: none;
-      flex-direction: column; padding: 14px; gap: 10px;
+      position: fixed; inset: 0; background: rgba(0,0,0,.9); z-index: 60; display: none;
+      flex-direction: column; padding: 12px; gap: 8px;
     }
     .modal-bg.open { display: flex; }
-    .modal-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .modal-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .modal-tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .modal-imgs { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 0; }
     .modal-pane { display: flex; flex-direction: column; min-height: 0; background: #050608; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-    .modal-pane-hdr { padding: 6px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
-    .modal-pane-body { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; }
-    .modal-pane-body img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .modal-pane-hdr { padding: 6px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; }
+    .modal-pane-body {
+      flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; position: relative;
+      user-select: none;
+    }
     .modal-pane-body.zoomed { display: block; }
-    .modal-pane-body.zoomed img { max-width: none; max-height: none; width: 180%; }
-    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #262c38; color: #cbd5e1; }
-    .badge.hd { background: #1e3a5f; color: #93c5fd; }
+    .modal-pane-body.pan-ready { cursor: grab; }
+    .modal-pane-body.pan-active { cursor: grabbing; }
+    .modal-pane-body.draw-mode { cursor: crosshair !important; }
+    .map-stage { position: relative; display: inline-block; line-height: 0; }
+    .modal-pane-body:not(.zoomed) .map-stage img { max-width: 100%; max-height: calc(100vh - 200px); object-fit: contain; display: block; }
+    .modal-pane-body.zoomed .map-stage img { max-width: none; max-height: none; width: 100%; height: auto; display: block; }
+    .map-stage img.pixel { image-rendering: pixelated; }
+
+    /* Defect boxes */
+    .defect-box {
+      position: absolute; border: 2px solid #ef4444; background: rgba(239, 68, 68, 0.14);
+      pointer-events: none; box-shadow: 0 0 0 1px rgba(0,0,0,0.65);
+    }
+    .defect-box .box-tag {
+      position: absolute; top: -18px; left: -1px; background: #ef4444; color: #fff;
+      font-size: 10px; line-height: 15px; padding: 0 4px; border-radius: 3px 3px 0 0; white-space: nowrap;
+      font-weight: 700;
+    }
+    .defect-box.draft { border-style: dashed; border-color: #fbbf24; background: rgba(251, 191, 36, 0.16); }
+
+    /* Sprite animation section inside modal */
+    .sprite-modal-wrap { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: auto; }
+    .anim-ctrl {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      background: var(--panel); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+    }
+    .sprite-anim-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .sprite-anim-box {
+      border: 1px solid var(--border); border-radius: 8px; min-height: 260px; padding: 28px 12px 12px;
+      display: flex; align-items: center; justify-content: center; position: relative; overflow: auto;
+    }
+    .sprite-anim-box .tag {
+      position: absolute; top: 6px; left: 8px; font-size: 11px; padding: 2px 6px;
+      border-radius: 4px; background: rgba(0,0,0,0.68); color: #fff;
+    }
+    .sprite-sheet-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .sheet-box {
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow: auto; max-height: 300px;
+    }
+    .sheet-box h4 { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
+    .sheet-box img { display: block; max-width: none; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 200;
+      background: var(--ok); color: #0b1612; padding: 10px 16px; border-radius: 8px;
+      font-weight: 600; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
   </style>
 </head>
 <body>
@@ -85,7 +156,7 @@
       <a class="tab-link" href="/tools/mgo_review/">← MGO 精灵</a>
       <button class="tab-btn active" data-tab="maps">🗺️ Maps HD (1× vs 4×)</button>
       <button class="tab-btn" data-tab="transitions">🔀 相邻地图过渡 (Transitions)</button>
-      <button class="tab-btn" data-tab="battle">⚔️ Battle 战斗资源</button>
+      <button class="tab-btn" data-tab="battle">⚔️ Battle &amp; 精灵 (Sprites)</button>
     </div>
     <div class="filters">
       <select id="transFilter" style="display:none">
@@ -94,11 +165,13 @@
         <option value="all">全部过渡 (含室内进出/传送)</option>
       </select>
       <select id="catFilter" style="display:none">
-        <option value="all">全部战斗资源</option>
-        <option value="abc">ABC 敌人 (153)</option>
-        <option value="f">F 我方角色 (19)</option>
-        <option value="fbp">FBP 战斗背景/CG (72)</option>
-        <option value="fire">FIRE 法术特效 (55)</option>
+        <option value="all">全部战斗与精灵资源</option>
+      </select>
+      <select id="bgSelect" style="display:none" title="预览背景">
+        <option value="bg-checker">棋盘格背景</option>
+        <option value="bg-dark">深色背景</option>
+        <option value="bg-light">浅色背景</option>
+        <option value="bg-map">草地背景</option>
       </select>
       <select id="verdictFilter">
         <option value="all">全部状态</option>
@@ -106,8 +179,10 @@
         <option value="warn">仅 WARN</option>
         <option value="bad">仅 BAD</option>
         <option value="ok">仅 OK</option>
+        <option value="has_boxes">含框选缺陷</option>
       </select>
       <input id="searchBox" type="search" placeholder="搜索 ID / 场景名 / 备注..." />
+      <button id="copyMdBtn" class="tab-btn" title="复制当前标签页的问题清单到剪贴板">📋 复制问题清单</button>
       <span id="statsText" class="stats">Loading...</span>
     </div>
   </header>
@@ -122,23 +197,81 @@
         <strong id="mTitle"></strong>
         <span id="mSub" class="card-sub" style="margin-left:8px"></span>
       </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button id="mZoomBtn" class="tab-btn">🔍 放大 180%</button>
+      <div class="modal-tools">
+        <button id="mPrevItemBtn" class="tab-btn">← 上一项</button>
+        <button id="mNextItemBtn" class="tab-btn">下一项 →</button>
+        <span id="mMapTools" style="display:flex;gap:6px;align-items:center">
+          <button id="mZoomOutBtn" class="tab-btn" title="缩小">－</button>
+          <select id="mMapZoomSel" title="同步缩放倍率">
+            <option value="fit">适应窗口</option>
+            <option value="1">100%</option>
+            <option value="1.5">150%</option>
+            <option value="2">200%</option>
+            <option value="3">300%</option>
+            <option value="4">400%</option>
+          </select>
+          <button id="mZoomInBtn" class="tab-btn" title="放大">＋</button>
+          <button id="mDrawBtn" class="tab-btn" title="在图上拖拽框选缺陷区域（两侧同步标注）">🖍️ 框选缺陷</button>
+          <button id="mUndoBoxBtn" class="tab-btn" title="撤销最后一个缺陷框">↩ 撤销框</button>
+          <button id="mClearBoxBtn" class="tab-btn" title="清空当前地图所有缺陷框">🗑️ 清空框</button>
+        </span>
         <button id="mCloseBtn" class="tab-btn">✕ 关闭 (Esc)</button>
       </div>
     </div>
-    <div class="modal-imgs">
+
+    <!-- Map / Transition Dual-Sync Viewer -->
+    <div id="mMapImgs" class="modal-imgs">
       <div class="modal-pane">
-        <div id="mLblA" class="modal-pane-hdr"></div>
-        <div id="mPaneA" class="modal-pane-body"><img id="mImgA" /></div>
+        <div class="modal-pane-hdr"><span id="mLblA"></span><span id="mHintA">滚轮/拖拽同步平移</span></div>
+        <div id="mPaneA" class="modal-pane-body">
+          <div id="mStageA" class="map-stage"><img id="mImgA" /></div>
+        </div>
       </div>
       <div class="modal-pane">
-        <div id="mLblB" class="modal-pane-hdr"></div>
-        <div id="mPaneB" class="modal-pane-body"><img id="mImgB" /></div>
+        <div class="modal-pane-hdr"><span id="mLblB"></span><span id="mHintB">框选位置自动镜像到两侧</span></div>
+        <div id="mPaneB" class="modal-pane-body">
+          <div id="mStageB" class="map-stage"><img id="mImgB" /></div>
+        </div>
       </div>
     </div>
+
+    <!-- Sprite Frame-by-Frame MGO-style Viewer -->
+    <div id="mSpriteWrap" class="sprite-modal-wrap" style="display:none">
+      <div class="anim-ctrl">
+        <button id="sPlayBtn" class="tab-btn">⏸ 暂停</button>
+        <button id="sPrevFrameBtn" class="tab-btn">◀ 上一帧</button>
+        <button id="sNextFrameBtn" class="tab-btn">下一帧 ▶</button>
+        <span id="sFrameInfo" style="min-width:120px;color:var(--muted);font-size:12px">帧 1 / 1</span>
+        <label style="font-size:12px;color:var(--muted)">速度：
+          <select id="sSpeedSel">
+            <option value="120">快 (120ms)</option>
+            <option value="220" selected>中 (220ms)</option>
+            <option value="400">慢 (400ms)</option>
+            <option value="700">极慢 (700ms)</option>
+          </select>
+        </label>
+        <label style="font-size:12px;color:var(--muted)">放大：
+          <select id="sZoomSel">
+            <option value="1">1×</option>
+            <option value="2" selected>2×</option>
+            <option value="3">3×</option>
+            <option value="4">4×</option>
+          </select>
+        </label>
+      </div>
+      <div class="sprite-anim-grid">
+        <div id="sAnimBoxA" class="sprite-anim-box bg-checker"><span class="tag" id="sAnimLblA">1× 1995 DOS</span><canvas id="sCanA"></canvas></div>
+        <div id="sAnimBoxB" class="sprite-anim-box bg-checker"><span class="tag" id="sAnimLblB">4× AI HD</span><canvas id="sCanB"></canvas></div>
+      </div>
+      <div class="sprite-sheet-grid">
+        <div id="sSheetBoxA" class="sheet-box bg-checker"><h4>完整精灵表 (1× 原始像素)</h4><img id="sSheetImgA" class="pixel" /></div>
+        <div id="sSheetBoxB" class="sheet-box bg-checker"><h4>完整精灵表 (4× HD)</h4><img id="sSheetImgB" /></div>
+      </div>
+    </div>
+
     <div id="mFoot" class="card-foot" style="background:var(--panel);border-radius:8px;border:1px solid var(--border)"></div>
   </div>
+  <div id="toast" class="toast"></div>
 
 <script>
 const TOKEN = document.querySelector('meta[name="mgo-review-token"]')?.content || "";
@@ -151,24 +284,61 @@ const PRESETS = [
   "black void / cutout error",
   "occluder / depth bug",
   "low resolution / blurry",
-  "color or detail mismatch"
+  "color or detail mismatch",
+  "inconsistent size between frames",
+  "object moved between frames",
+  "bad transparency / halo"
 ];
 
 let mapsData = { maps: [], transitions: [] };
-let battleData = { items: [] };
+let battleData = { items: [], categories: {} };
 let reviews = {};
 let curTab = "maps";
+let curBg = "bg-checker";
 let saveTimer = null;
+
+// Modal state
+let curItems = [];
+let modalIdx = -1;
+let mapZoom = "fit";
+let drawMode = false;
+let syncingScroll = false;
+
+// Sprite animation state
+let cardAnimTimers = [];
+let modalSpriteTimer = null;
+let modalSpritePlaying = true;
+let modalSpriteFrame = 0;
+let modalImg1Obj = null;
+let modalImg4Obj = null;
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  setTimeout(() => { el.style.display = "none"; }, 2400);
+}
 
 async function loadAll() {
   const [mRes, bRes, rRes] = await Promise.all([
     fetch("/tools/mgo_review/maps_data.json?t=" + Date.now()),
     fetch("/tools/mgo_review/battle_data.json?t=" + Date.now()),
-    fetch("/api/reviews")
+    fetch("/api/reviews?t=" + Date.now())
   ]);
   mapsData = await mRes.json();
   battleData = await bRes.json();
   reviews = await rRes.json();
+
+  const cf = document.getElementById("catFilter");
+  cf.innerHTML = `<option value="all">全部战斗与精灵 (${battleData.items.length})</option>`;
+  const counts = {};
+  for (const it of battleData.items) counts[it.category] = (counts[it.category] || 0) + 1;
+  for (const [k, label] of Object.entries(battleData.categories || {})) {
+    const opt = document.createElement("option");
+    opt.value = k;
+    opt.textContent = `${label} (${counts[k] || 0})`;
+    cf.appendChild(opt);
+  }
   render();
 }
 
@@ -185,32 +355,35 @@ function scheduleSave() {
   }, 250);
 }
 
-function setVerdict(key, hash, verdict) {
+function ensureReview(key, hash) {
   const cur = reviews[key] || { verdict: "", note: "" };
-  cur.verdict = (cur.verdict === verdict) ? "" : verdict;
-  cur.reviewed_hash = hash || "";
+  if (hash) cur.reviewed_hash = hash;
   reviews[key] = cur;
+  return cur;
+}
+
+function setVerdict(key, hash, verdict) {
+  const cur = ensureReview(key, hash);
+  cur.verdict = (cur.verdict === verdict) ? "" : verdict;
   scheduleSave();
   render();
+  if (modalIdx >= 0 && curItems[modalIdx]?.key === key) refreshModalFooter();
 }
 
 function setNote(key, hash, note) {
-  const cur = reviews[key] || { verdict: "", note: "" };
+  const cur = ensureReview(key, hash);
   cur.note = note;
-  cur.reviewed_hash = hash || "";
-  reviews[key] = cur;
   scheduleSave();
 }
 
 function appendPreset(key, hash, preset) {
   if (!preset) return;
-  const cur = reviews[key] || { verdict: "", note: "" };
+  const cur = ensureReview(key, hash);
   cur.note = cur.note ? (cur.note.includes(preset) ? cur.note : cur.note + "; " + preset) : preset;
   if (!cur.verdict) cur.verdict = "warn";
-  cur.reviewed_hash = hash || "";
-  reviews[key] = cur;
   scheduleSave();
   render();
+  if (modalIdx >= 0 && curItems[modalIdx]?.key === key) refreshModalFooter();
 }
 
 function getItemsForTab() {
@@ -220,6 +393,7 @@ function getItemsForTab() {
   let list = [];
   if (curTab === "maps") {
     list = mapsData.maps.map(m => ({
+      kind: "map",
       key: m.key, hash: m.hash_4x,
       title: `Map ${String(m.id).padStart(3,"0")} — ${m.name}`,
       sub: `Scenes: ${m.scenes.join(",")} | ${m.chunks} chunks | ${m.occluders} occluders`,
@@ -237,6 +411,7 @@ function getItemsForTab() {
       tlist.sort((x, y) => (y.drift_4x || 0) - (x.drift_4x || 0));
     }
     list = tlist.map(t => ({
+      kind: "transition",
       key: t.key, hash: t.hash_4x,
       title: `Map ${String(t.map_a).padStart(3,"0")} ↔ Map ${String(t.map_b).padStart(3,"0")}`,
       sub: `${t.name_a}  ↔  ${t.name_b} · 1×同质度 ${Math.round((t.sim_1x||0)*100)}% · 4×漂移 ${Math.round((t.drift_4x||0)*100)}%`,
@@ -248,7 +423,11 @@ function getItemsForTab() {
     list = battleData.items
       .filter(it => cf === "all" || it.category === cf)
       .map(it => ({
+        kind: "sprite",
         key: it.key, hash: it.hash_4x,
+        category: it.category,
+        frames: it.frames || 1,
+        frames_rect: it.frames_rect || null,
         title: `${it.name} (${it.category_label})`,
         sub: `${it.frames} frame(s)` + (it.hdTrackB ? " · Track-B HD" : " · Procedural 4×"),
         lblA: "1× 1995 DOS", imgA: it.img_1x, pixelA: true,
@@ -259,8 +438,10 @@ function getItemsForTab() {
   return list.filter(it => {
     const rv = reviews[it.key] || {};
     const vd = rv.verdict || "";
+    const bx = rv.boxes || [];
     if (vf === "unreviewed" && vd !== "") return false;
-    if (vf !== "all" && vf !== "unreviewed" && vd !== vf) return false;
+    if (vf === "has_boxes" && bx.length === 0) return false;
+    if (vf !== "all" && vf !== "unreviewed" && vf !== "has_boxes" && vd !== vf) return false;
     if (q) {
       const hay = `${it.key} ${it.title} ${it.sub} ${rv.note || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -295,60 +476,430 @@ function buildControls(it) {
   return wrap;
 }
 
-function openModal(it) {
-  document.getElementById("mTitle").textContent = it.title;
-  document.getElementById("mSub").textContent = it.sub;
-  document.getElementById("mLblA").textContent = it.lblA;
-  document.getElementById("mLblB").textContent = it.lblB;
-  const imgA = document.getElementById("mImgA");
-  const imgB = document.getElementById("mImgB");
-  imgA.src = it.imgA; imgA.className = it.pixelA ? "pixel" : "";
-  imgB.src = it.imgB; imgB.className = it.pixelB ? "pixel" : "";
-  document.getElementById("mPaneA").classList.remove("zoomed");
-  document.getElementById("mPaneB").classList.remove("zoomed");
-  const foot = document.getElementById("mFoot");
-  foot.innerHTML = "";
-  foot.appendChild(buildControls(it));
-  document.getElementById("modal").classList.add("open");
+function clearCardTimers() {
+  for (const id of cardAnimTimers) clearInterval(id);
+  cardAnimTimers = [];
+}
+
+function renderCardDefectBoxes(container, boxes) {
+  container.querySelectorAll(".defect-box").forEach(el => el.remove());
+  (boxes || []).forEach((b, i) => {
+    const d = document.createElement("div");
+    d.className = "defect-box";
+    d.style.left = (b.x0 * 100) + "%";
+    d.style.top = (b.y0 * 100) + "%";
+    d.style.width = ((b.x1 - b.x0) * 100) + "%";
+    d.style.height = ((b.y1 - b.y0) * 100) + "%";
+    container.appendChild(d);
+  });
+}
+
+function initSpriteCardAnim(it, stageA, stageB) {
+  const canA = document.createElement("canvas");
+  const canB = document.createElement("canvas");
+  stageA.appendChild(canA);
+  stageB.appendChild(canB);
+
+  const im1 = new Image();
+  const im4 = new Image();
+  let loaded = 0;
+  let fIdx = 0;
+  const rects = it.frames_rect;
+
+  function drawFrame() {
+    if (loaded < 2 || !rects || !rects.length) return;
+    const r = rects[fIdx % rects.length];
+    const maxDim = Math.max(r[2], r[3], 1);
+    const scale = Math.min(3.5, Math.max(1, Math.floor(170 / maxDim)));
+    const dw = Math.max(1, Math.round(r[2] * scale));
+    const dh = Math.max(1, Math.round(r[3] * scale));
+    canA.width = dw; canA.height = dh;
+    canB.width = dw; canB.height = dh;
+    const cA = canA.getContext("2d");
+    const cB = canB.getContext("2d");
+    cA.imageSmoothingEnabled = false;
+    cA.clearRect(0, 0, dw, dh);
+    cA.drawImage(im1, r[0], r[1], r[2], r[3], 0, 0, dw, dh);
+    cB.imageSmoothingEnabled = true;
+    cB.clearRect(0, 0, dw, dh);
+    cB.drawImage(im4, r[0] * 4, r[1] * 4, r[2] * 4, r[3] * 4, 0, 0, dw, dh);
+  }
+  im1.onload = () => { loaded++; drawFrame(); };
+  im4.onload = () => { loaded++; drawFrame(); };
+  im1.src = it.imgA;
+  im4.src = it.imgB || it.imgA;
+
+  if (rects.length > 1) {
+    const tid = setInterval(() => {
+      if (loaded >= 2 && document.body.contains(canA)) {
+        fIdx = (fIdx + 1) % rects.length;
+        drawFrame();
+      }
+    }, 360);
+    cardAnimTimers.push(tid);
+  }
 }
 
 function render() {
+  clearCardTimers();
   document.getElementById("catFilter").style.display = (curTab === "battle") ? "" : "none";
+  document.getElementById("bgSelect").style.display = (curTab === "battle") ? "" : "none";
   document.getElementById("transFilter").style.display = (curTab === "transitions") ? "" : "none";
-  const items = getItemsForTab();
-  const okN = items.filter(i => (reviews[i.key]?.verdict) === "ok").length;
-  const warnN = items.filter(i => (reviews[i.key]?.verdict) === "warn").length;
-  const badN = items.filter(i => (reviews[i.key]?.verdict) === "bad").length;
-  document.getElementById("statsText").textContent = `显示 ${items.length} 项 (OK ${okN} · WARN ${warnN} · BAD ${badN})`;
+
+  curItems = getItemsForTab();
+  const okN = curItems.filter(i => (reviews[i.key]?.verdict) === "ok").length;
+  const warnN = curItems.filter(i => (reviews[i.key]?.verdict) === "warn").length;
+  const badN = curItems.filter(i => (reviews[i.key]?.verdict) === "bad").length;
+  document.getElementById("statsText").textContent = `显示 ${curItems.length} 项 (OK ${okN} · WARN ${warnN} · BAD ${badN})`;
 
   const grid = document.getElementById("grid");
   grid.innerHTML = "";
   const frag = document.createDocumentFragment();
-  for (const it of items) {
+  curItems.forEach((it, idx) => {
     const rv = reviews[it.key] || {};
+    const boxes = rv.boxes || [];
     const card = document.createElement("div");
     card.className = "card" + (rv.verdict ? ` verdict-${rv.verdict}` : "");
+    const bgCls = (it.kind === "sprite") ? curBg : "";
+    const boxBadge = boxes.length ? `<span class="badge box-cnt">🖍️ ${boxes.length}</span>` : "";
+
     card.innerHTML = `
       <div class="card-head">
         <div>
           <div class="card-title">${it.title}</div>
           <div class="card-sub">${it.sub}</div>
         </div>
-        <span class="badge ${it.badge === 'HD Map' || it.badge === 'AI HD' ? 'hd' : ''}">${it.badge}</span>
+        <div><span class="badge ${it.badge === 'HD Map' || it.badge === 'AI HD' ? 'hd' : ''}">${it.badge}</span>${boxBadge}</div>
       </div>
       <div class="pair">
-        <div class="pair-col"><span class="pair-label">${it.lblA}</span><img loading="lazy" class="${it.pixelA ? 'pixel' : ''}" src="${it.imgA}" /></div>
-        <div class="pair-col"><span class="pair-label">${it.lblB}</span><img loading="lazy" class="${it.pixelB ? 'pixel' : ''}" src="${it.imgB}" /></div>
+        <div class="pair-col"><span class="pair-label">${it.lblA}</span><div class="stage-wrap ${bgCls}"></div></div>
+        <div class="pair-col"><span class="pair-label">${it.lblB}</span><div class="stage-wrap ${bgCls}"></div></div>
       </div>
       <div class="card-foot"></div>
     `;
-    card.querySelector(".pair").onclick = () => openModal(it);
+
+    const stages = card.querySelectorAll(".stage-wrap");
+    if (it.kind === "sprite" && it.frames_rect && it.frames_rect.length > 0) {
+      initSpriteCardAnim(it, stages[0], stages[1]);
+    } else {
+      const imA = document.createElement("img");
+      imA.loading = "lazy";
+      if (it.pixelA) imA.className = "pixel";
+      imA.src = it.imgA;
+      stages[0].appendChild(imA);
+
+      const imB = document.createElement("img");
+      imB.loading = "lazy";
+      if (it.pixelB) imB.className = "pixel";
+      imB.src = it.imgB;
+      stages[1].appendChild(imB);
+
+      if (boxes.length) {
+        renderCardDefectBoxes(stages[0], boxes);
+        renderCardDefectBoxes(stages[1], boxes);
+      }
+    }
+
+    card.querySelector(".pair").onclick = () => openModal(idx);
     card.querySelector(".card-foot").appendChild(buildControls(it));
     frag.appendChild(card);
-  }
+  });
   grid.appendChild(frag);
 }
 
+/* ================= Modal Logic ================= */
+function refreshModalFooter() {
+  if (modalIdx < 0 || !curItems[modalIdx]) return;
+  const foot = document.getElementById("mFoot");
+  foot.innerHTML = "";
+  foot.appendChild(buildControls(curItems[modalIdx]));
+}
+
+function applyMapZoom(preserveCenter = true) {
+  const paneA = document.getElementById("mPaneA");
+  const paneB = document.getElementById("mPaneB");
+  const stA = document.getElementById("mStageA");
+  const stB = document.getElementById("mStageB");
+
+  let rx = 0.5, ry = 0.5;
+  if (preserveCenter && paneA.classList.contains("zoomed")) {
+    const mx = paneA.scrollWidth - paneA.clientWidth;
+    const my = paneA.scrollHeight - paneA.clientHeight;
+    if (mx > 0) rx = paneA.scrollLeft / mx;
+    if (my > 0) ry = paneA.scrollTop / my;
+  }
+
+  if (mapZoom === "fit") {
+    paneA.classList.remove("zoomed", "pan-ready");
+    paneB.classList.remove("zoomed", "pan-ready");
+    stA.style.width = "";
+    stB.style.width = "";
+  } else {
+    const pct = (parseFloat(mapZoom) * 100) + "%";
+    paneA.classList.add("zoomed", "pan-ready");
+    paneB.classList.add("zoomed", "pan-ready");
+    stA.style.width = pct;
+    stB.style.width = pct;
+    requestAnimationFrame(() => {
+      paneA.scrollLeft = rx * Math.max(0, paneA.scrollWidth - paneA.clientWidth);
+      paneA.scrollTop = ry * Math.max(0, paneA.scrollHeight - paneA.clientHeight);
+      syncPaneScroll(paneA, paneB);
+    });
+  }
+}
+
+function syncPaneScroll(src, dst) {
+  if (syncingScroll) return;
+  syncingScroll = true;
+  const sxMax = Math.max(1, src.scrollWidth - src.clientWidth);
+  const syMax = Math.max(1, src.scrollHeight - src.clientHeight);
+  const rx = src.scrollLeft / sxMax;
+  const ry = src.scrollTop / syMax;
+  dst.scrollLeft = rx * Math.max(0, dst.scrollWidth - dst.clientWidth);
+  dst.scrollTop = ry * Math.max(0, dst.scrollHeight - dst.clientHeight);
+  requestAnimationFrame(() => { syncingScroll = false; });
+}
+
+function renderModalBoxes() {
+  if (modalIdx < 0 || !curItems[modalIdx]) return;
+  const it = curItems[modalIdx];
+  const boxes = (reviews[it.key] && reviews[it.key].boxes) || [];
+  for (const stId of ["mStageA", "mStageB"]) {
+    const st = document.getElementById(stId);
+    st.querySelectorAll(".defect-box:not(.draft)").forEach(el => el.remove());
+    boxes.forEach((b, idx) => {
+      const div = document.createElement("div");
+      div.className = "defect-box";
+      div.style.left = (b.x0 * 100) + "%";
+      div.style.top = (b.y0 * 100) + "%";
+      div.style.width = ((b.x1 - b.x0) * 100) + "%";
+      div.style.height = ((b.y1 - b.y0) * 100) + "%";
+      const tag = document.createElement("span");
+      tag.className = "box-tag";
+      tag.textContent = `#${idx + 1}` + (b.label ? ` ${b.label}` : "");
+      div.appendChild(tag);
+      st.appendChild(div);
+    });
+  }
+}
+
+function setupPaneInteraction(pane, otherPane, stage) {
+  let panning = false, panX = 0, panY = 0, panSL = 0, panST = 0;
+  let drawing = false, startNX = 0, startNY = 0, draftA = null, draftB = null;
+
+  pane.addEventListener("scroll", () => syncPaneScroll(pane, otherPane));
+
+  pane.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const opts = ["fit", "1", "1.5", "2", "3", "4"];
+    let curI = opts.indexOf(String(mapZoom));
+    if (curI < 0) curI = 0;
+    const nextI = e.deltaY < 0 ? Math.min(opts.length - 1, curI + 1) : Math.max(0, curI - 1);
+    if (nextI !== curI) {
+      mapZoom = opts[nextI];
+      document.getElementById("mMapZoomSel").value = mapZoom;
+      applyMapZoom(true);
+    }
+  }, { passive: false });
+
+  pane.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || modalIdx < 0) return;
+    if (drawMode) {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      drawing = true;
+      startNX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      startNY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      draftA = document.createElement("div"); draftA.className = "defect-box draft";
+      draftB = document.createElement("div"); draftB.className = "defect-box draft";
+      document.getElementById("mStageA").appendChild(draftA);
+      document.getElementById("mStageB").appendChild(draftB);
+      pane.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    } else if (pane.classList.contains("zoomed")) {
+      panning = true;
+      panX = e.clientX; panY = e.clientY;
+      panSL = pane.scrollLeft; panST = pane.scrollTop;
+      pane.classList.add("pan-active");
+      pane.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    }
+  });
+
+  pane.addEventListener("pointermove", (e) => {
+    if (drawing && draftA && draftB) {
+      const rect = stage.getBoundingClientRect();
+      const curNX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const curNY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const x0 = Math.min(startNX, curNX), x1 = Math.max(startNX, curNX);
+      const y0 = Math.min(startNY, curNY), y1 = Math.max(startNY, curNY);
+      for (const d of [draftA, draftB]) {
+        d.style.left = (x0 * 100) + "%";
+        d.style.top = (y0 * 100) + "%";
+        d.style.width = ((x1 - x0) * 100) + "%";
+        d.style.height = ((y1 - y0) * 100) + "%";
+      }
+    } else if (panning) {
+      pane.scrollLeft = panSL - (e.clientX - panX);
+      pane.scrollTop = panST - (e.clientY - panY);
+      syncPaneScroll(pane, otherPane);
+    }
+  });
+
+  function finishPointer(e) {
+    if (drawing) {
+      drawing = false;
+      const rect = stage.getBoundingClientRect();
+      const curNX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const curNY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      if (draftA) draftA.remove();
+      if (draftB) draftB.remove();
+      draftA = draftB = null;
+      const x0 = Math.min(startNX, curNX), x1 = Math.max(startNX, curNX);
+      const y0 = Math.min(startNY, curNY), y1 = Math.max(startNY, curNY);
+      if ((x1 - x0) > 0.008 && (y1 - y0) > 0.008 && modalIdx >= 0) {
+        const it = curItems[modalIdx];
+        const lbl = prompt("缺陷标注（可选，直接回车跳过）：", "") || "";
+        const rv = ensureReview(it.key, it.hash);
+        rv.boxes = rv.boxes || [];
+        rv.boxes.push({
+          x0: Number(x0.toFixed(4)), y0: Number(y0.toFixed(4)),
+          x1: Number(x1.toFixed(4)), y1: Number(y1.toFixed(4)),
+          label: lbl.trim()
+        });
+        if (!rv.verdict) rv.verdict = "warn";
+        scheduleSave();
+        renderModalBoxes();
+        render();
+        refreshModalFooter();
+      }
+    }
+    if (panning) {
+      panning = false;
+      pane.classList.remove("pan-active");
+    }
+  }
+  pane.addEventListener("pointerup", finishPointer);
+  pane.addEventListener("pointercancel", finishPointer);
+}
+
+setupPaneInteraction(document.getElementById("mPaneA"), document.getElementById("mPaneB"), document.getElementById("mStageA"));
+setupPaneInteraction(document.getElementById("mPaneB"), document.getElementById("mPaneA"), document.getElementById("mStageB"));
+
+/* ================= Sprite Modal Player ================= */
+function drawModalSpriteFrame() {
+  if (modalIdx < 0) return;
+  const it = curItems[modalIdx];
+  if (!it || it.kind !== "sprite") return;
+  const rects = it.frames_rect;
+  const zoom = parseInt(document.getElementById("sZoomSel").value, 10) || 2;
+  const canA = document.getElementById("sCanA");
+  const canB = document.getElementById("sCanB");
+
+  if (rects && rects.length > 0 && modalImg1Obj && modalImg4Obj && modalImg1Obj.complete && modalImg4Obj.complete) {
+    const r = rects[modalSpriteFrame % rects.length];
+    document.getElementById("sFrameInfo").textContent = `帧 ${(modalSpriteFrame % rects.length) + 1} / ${rects.length} (${r[2]}×${r[3]})`;
+    const dw = Math.max(1, r[2] * zoom);
+    const dh = Math.max(1, r[3] * zoom);
+    canA.width = dw; canA.height = dh;
+    canB.width = dw; canB.height = dh;
+    const cA = canA.getContext("2d");
+    const cB = canB.getContext("2d");
+    cA.imageSmoothingEnabled = false;
+    cA.clearRect(0, 0, dw, dh);
+    cA.drawImage(modalImg1Obj, r[0], r[1], r[2], r[3], 0, 0, dw, dh);
+    cB.imageSmoothingEnabled = true;
+    cB.clearRect(0, 0, dw, dh);
+    cB.drawImage(modalImg4Obj, r[0] * 4, r[1] * 4, r[2] * 4, r[3] * 4, 0, 0, dw, dh);
+  } else if (modalImg1Obj && modalImg4Obj && modalImg1Obj.complete && modalImg4Obj.complete) {
+    document.getElementById("sFrameInfo").textContent = `单帧 (${modalImg1Obj.naturalWidth}×${modalImg1Obj.naturalHeight})`;
+    const dw = Math.max(1, modalImg1Obj.naturalWidth * zoom);
+    const dh = Math.max(1, modalImg1Obj.naturalHeight * zoom);
+    canA.width = dw; canA.height = dh;
+    canB.width = dw; canB.height = dh;
+    const cA = canA.getContext("2d");
+    const cB = canB.getContext("2d");
+    cA.imageSmoothingEnabled = false;
+    cA.clearRect(0, 0, dw, dh);
+    cA.drawImage(modalImg1Obj, 0, 0, dw, dh);
+    cB.imageSmoothingEnabled = true;
+    cB.clearRect(0, 0, dw, dh);
+    cB.drawImage(modalImg4Obj, 0, 0, dw, dh);
+  }
+}
+
+function restartModalSpriteTimer() {
+  clearInterval(modalSpriteTimer);
+  if (!modalSpritePlaying || modalIdx < 0) return;
+  const it = curItems[modalIdx];
+  if (!it || it.kind !== "sprite" || !it.frames_rect || it.frames_rect.length <= 1) return;
+  const ms = parseInt(document.getElementById("sSpeedSel").value, 10) || 220;
+  modalSpriteTimer = setInterval(() => {
+    modalSpriteFrame = (modalSpriteFrame + 1) % it.frames_rect.length;
+    drawModalSpriteFrame();
+  }, ms);
+}
+
+function openModal(idx) {
+  modalIdx = idx;
+  const it = curItems[idx];
+  if (!it) return;
+  clearInterval(modalSpriteTimer);
+
+  document.getElementById("mTitle").textContent = it.title;
+  document.getElementById("mSub").textContent = it.sub;
+  document.getElementById("mPrevItemBtn").disabled = (idx <= 0);
+  document.getElementById("mNextItemBtn").disabled = (idx >= curItems.length - 1);
+
+  const isSprite = (it.kind === "sprite");
+  document.getElementById("mMapTools").style.display = isSprite ? "none" : "flex";
+  document.getElementById("mMapImgs").style.display = isSprite ? "none" : "grid";
+  document.getElementById("mSpriteWrap").style.display = isSprite ? "flex" : "none";
+
+  if (!isSprite) {
+    document.getElementById("mLblA").textContent = it.lblA;
+    document.getElementById("mLblB").textContent = it.lblB;
+    const imgA = document.getElementById("mImgA");
+    const imgB = document.getElementById("mImgB");
+    imgA.src = it.imgA; imgA.className = it.pixelA ? "pixel" : "";
+    imgB.src = it.imgB; imgB.className = it.pixelB ? "pixel" : "";
+    document.getElementById("mMapZoomSel").value = mapZoom;
+    applyMapZoom(false);
+    renderModalBoxes();
+  } else {
+    document.getElementById("sAnimLblA").textContent = it.lblA;
+    document.getElementById("sAnimLblB").textContent = it.lblB;
+    for (const id of ["sAnimBoxA", "sAnimBoxB", "sSheetBoxA", "sSheetBoxB"]) {
+      const el = document.getElementById(id);
+      el.classList.remove("bg-checker", "bg-dark", "bg-light", "bg-map");
+      el.classList.add(curBg);
+    }
+    document.getElementById("sSheetImgA").src = it.imgA;
+    document.getElementById("sSheetImgB").src = it.imgB || it.imgA;
+    modalSpriteFrame = 0;
+    modalSpritePlaying = true;
+    document.getElementById("sPlayBtn").textContent = "⏸ 暂停";
+    modalImg1Obj = new Image();
+    modalImg4Obj = new Image();
+    modalImg1Obj.onload = drawModalSpriteFrame;
+    modalImg4Obj.onload = drawModalSpriteFrame;
+    modalImg1Obj.src = it.imgA;
+    modalImg4Obj.src = it.imgB || it.imgA;
+    restartModalSpriteTimer();
+  }
+
+  refreshModalFooter();
+  document.getElementById("modal").classList.add("open");
+}
+
+function closeModal() {
+  clearInterval(modalSpriteTimer);
+  document.getElementById("modal").classList.remove("open");
+  modalIdx = -1;
+}
+
+/* ================= Events ================= */
 document.querySelectorAll(".tab-btn[data-tab]").forEach(btn => {
   btn.onclick = () => {
     document.querySelectorAll(".tab-btn[data-tab]").forEach(b => b.classList.remove("active"));
@@ -361,13 +912,120 @@ document.getElementById("transFilter").onchange = render;
 document.getElementById("catFilter").onchange = render;
 document.getElementById("verdictFilter").onchange = render;
 document.getElementById("searchBox").oninput = render;
-document.getElementById("mCloseBtn").onclick = () => document.getElementById("modal").classList.remove("open");
-document.getElementById("mZoomBtn").onclick = () => {
-  document.getElementById("mPaneA").classList.toggle("zoomed");
-  document.getElementById("mPaneB").classList.toggle("zoomed");
+document.getElementById("bgSelect").onchange = (e) => {
+  curBg = e.target.value;
+  render();
 };
+
+document.getElementById("mCloseBtn").onclick = closeModal;
+document.getElementById("mPrevItemBtn").onclick = () => { if (modalIdx > 0) openModal(modalIdx - 1); };
+document.getElementById("mNextItemBtn").onclick = () => { if (modalIdx < curItems.length - 1) openModal(modalIdx + 1); };
+
+document.getElementById("mMapZoomSel").onchange = (e) => {
+  mapZoom = e.target.value;
+  applyMapZoom(true);
+};
+document.getElementById("mZoomInBtn").onclick = () => {
+  const opts = ["fit", "1", "1.5", "2", "3", "4"];
+  let i = opts.indexOf(String(mapZoom));
+  if (i < opts.length - 1) { mapZoom = opts[i + 1]; document.getElementById("mMapZoomSel").value = mapZoom; applyMapZoom(true); }
+};
+document.getElementById("mZoomOutBtn").onclick = () => {
+  const opts = ["fit", "1", "1.5", "2", "3", "4"];
+  let i = opts.indexOf(String(mapZoom));
+  if (i > 0) { mapZoom = opts[i - 1]; document.getElementById("mMapZoomSel").value = mapZoom; applyMapZoom(true); }
+};
+
+document.getElementById("mDrawBtn").onclick = () => {
+  drawMode = !drawMode;
+  document.getElementById("mDrawBtn").classList.toggle("draw-on", drawMode);
+  document.getElementById("mPaneA").classList.toggle("draw-mode", drawMode);
+  document.getElementById("mPaneB").classList.toggle("draw-mode", drawMode);
+};
+document.getElementById("mUndoBoxBtn").onclick = () => {
+  if (modalIdx < 0) return;
+  const it = curItems[modalIdx];
+  const rv = reviews[it.key];
+  if (rv && rv.boxes && rv.boxes.length) {
+    rv.boxes.pop();
+    scheduleSave();
+    renderModalBoxes();
+    render();
+  }
+};
+document.getElementById("mClearBoxBtn").onclick = () => {
+  if (modalIdx < 0) return;
+  const it = curItems[modalIdx];
+  const rv = reviews[it.key];
+  if (rv && rv.boxes && rv.boxes.length) {
+    rv.boxes = [];
+    scheduleSave();
+    renderModalBoxes();
+    render();
+  }
+};
+
+document.getElementById("sPlayBtn").onclick = () => {
+  modalSpritePlaying = !modalSpritePlaying;
+  document.getElementById("sPlayBtn").textContent = modalSpritePlaying ? "⏸ 暂停" : "▶ 播放";
+  restartModalSpriteTimer();
+};
+document.getElementById("sPrevFrameBtn").onclick = () => {
+  if (modalIdx < 0) return;
+  const it = curItems[modalIdx];
+  if (!it.frames_rect || !it.frames_rect.length) return;
+  modalSpritePlaying = false;
+  document.getElementById("sPlayBtn").textContent = "▶ 播放";
+  clearInterval(modalSpriteTimer);
+  const n = it.frames_rect.length;
+  modalSpriteFrame = (modalSpriteFrame - 1 + n) % n;
+  drawModalSpriteFrame();
+};
+document.getElementById("sNextFrameBtn").onclick = () => {
+  if (modalIdx < 0) return;
+  const it = curItems[modalIdx];
+  if (!it.frames_rect || !it.frames_rect.length) return;
+  modalSpritePlaying = false;
+  document.getElementById("sPlayBtn").textContent = "▶ 播放";
+  clearInterval(modalSpriteTimer);
+  const n = it.frames_rect.length;
+  modalSpriteFrame = (modalSpriteFrame + 1) % n;
+  drawModalSpriteFrame();
+};
+document.getElementById("sSpeedSel").onchange = restartModalSpriteTimer;
+document.getElementById("sZoomSel").onchange = drawModalSpriteFrame;
+
+document.getElementById("copyMdBtn").onclick = async () => {
+  const lines = [`# RePal Asset Review (${curTab})`, ""];
+  for (const it of curItems) {
+    const rv = reviews[it.key] || {};
+    const boxes = rv.boxes || [];
+    if (rv.verdict === "bad" || rv.verdict === "warn" || boxes.length) {
+      const boxStr = boxes.map((b, i) => `box#${i+1}[${(b.x0*100).toFixed(0)}%,${(b.y0*100).toFixed(0)}%->${(b.x1*100).toFixed(0)}%,${(b.y1*100).toFixed(0)}%${b.label ? " " + b.label : ""}]`).join(" ");
+      lines.push(`- [${(rv.verdict || "note").toUpperCase()}] \`${it.key}\` (${it.title})${rv.note ? " — " + rv.note : ""}${boxStr ? " | " + boxStr : ""}`);
+    }
+  }
+  const md = lines.join("\n");
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(md);
+  } else {
+    const ta = document.createElement("textarea");
+    ta.value = md; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); document.execCommand("copy"); document.body.removeChild(ta);
+  }
+  showToast(`已复制 ${lines.length - 2} 条反馈到剪贴板`);
+};
+
 window.addEventListener("keydown", e => {
-  if (e.key === "Escape") document.getElementById("modal").classList.remove("open");
+  if (modalIdx < 0) return;
+  if (e.key === "Escape") closeModal();
+  if (["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
+  const it = curItems[modalIdx];
+  if (it && it.kind === "sprite") {
+    if (e.key === "ArrowLeft") document.getElementById("sPrevFrameBtn").click();
+    if (e.key === "ArrowRight") document.getElementById("sNextFrameBtn").click();
+    if (e.key === " ") { e.preventDefault(); document.getElementById("sPlayBtn").click(); }
+  }
 });
 
 loadAll();

@@ -47,6 +47,21 @@ def _validate_reviews_schema(obj: object) -> dict:
             if not isinstance(rh, str) or len(rh) > 128:
                 raise ValueError(f"Invalid reviewed_hash for {k!r}")
             entry["reviewed_hash"] = rh
+        if "boxes" in v:
+            raw_boxes = v["boxes"]
+            if not isinstance(raw_boxes, list) or len(raw_boxes) > 32:
+                raise ValueError(f"Invalid boxes for {k!r}")
+            clean_boxes = []
+            for b in raw_boxes:
+                if not isinstance(b, dict):
+                    raise ValueError(f"Invalid box item for {k!r}")
+                x0 = max(0.0, min(1.0, float(b["x0"])))
+                y0 = max(0.0, min(1.0, float(b["y0"])))
+                x1 = max(0.0, min(1.0, float(b["x1"])))
+                y1 = max(0.0, min(1.0, float(b["y1"])))
+                lbl = str(b.get("label", ""))[:128]
+                clean_boxes.append({"x0": round(x0, 4), "y0": round(y0, 4), "x1": round(x1, 4), "y1": round(y1, 4), "label": lbl})
+            entry["boxes"] = clean_boxes
         cleaned[k] = entry
     return cleaned
 

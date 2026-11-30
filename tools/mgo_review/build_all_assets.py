@@ -209,13 +209,15 @@ def build_maps_and_transitions() -> dict:
 
 def build_battle_assets() -> dict:
     cats = [
-        ("abc", "敌人战斗精灵 (ABC)", "abc_"),
-        ("f", "我方战斗角色 (F)", "f_"),
-        ("fbp", "战斗背景 / 剧情图 (FBP)", "fbp_"),
-        ("fire", "法术特效 (FIRE)", "fire_"),
+        ("abc", "abc", "敌人战斗精灵 (ABC)", "abc_"),
+        ("f", "f", "我方战斗角色 (F)", "f_"),
+        ("fbp", "fbp", "战斗背景 / 剧情图 (FBP)", "fbp_"),
+        ("fire", "fire", "法术特效 (FIRE)", "fire_"),
+        ("ball", "ui/ball", "物品图标 (BALL)", "ball_"),
+        ("rgm", "ui/rgm", "角色头像 (RGM)", "rgm_"),
     ]
     items = []
-    for sub, label, prefix in cats:
+    for cat_id, sub, label, _prefix in cats:
         d = ASSETS / "graphics" / sub
         if not d.is_dir():
             continue
@@ -224,6 +226,7 @@ def build_battle_assets() -> dict:
             p4 = d / f"{stem}_4x.webp"
             meta_p = d / f"{stem}.json"
             frames = 1
+            frames_rect = None
             hd_track_b = False
             if meta_p.exists():
                 try:
@@ -231,15 +234,18 @@ def build_battle_assets() -> dict:
                     fl = m.get("frames")
                     if isinstance(fl, list):
                         frames = len(fl)
+                        frames_rect = fl
                     elif isinstance(fl, int):
                         frames = fl
                     hd_track_b = bool(m.get("hdTrackB", False))
                 except Exception:
                     pass
+            elif cat_id in ("ball", "rgm"):
+                hd_track_b = p4.exists()
             h4 = file_sha1_short(p4)
-            items.append({
+            entry = {
                 "key": stem,
-                "category": sub,
+                "category": cat_id,
                 "category_label": label,
                 "name": stem.upper(),
                 "frames": frames,
@@ -247,13 +253,22 @@ def build_battle_assets() -> dict:
                 "img_1x": f"/site/assets/graphics/{sub}/{p1.name}",
                 "img_4x": f"/site/assets/graphics/{sub}/{p4.name}?v={h4}" if p4.exists() else "",
                 "hash_4x": h4,
-            })
-    out = {"items": items, "categories": {c[0]: c[1] for c in cats}}
+            }
+            if frames_rect:
+                entry["frames_rect"] = frames_rect
+            items.append(entry)
+    out = {"items": items, "categories": {c[0]: c[2] for c in cats}}
     (REVIEW_DIR / "battle_data.json").write_text(json.dumps(out, ensure_ascii=False))
-    print(f"Wrote battle_data.json: {len(items)} battle/CG assets")
+    print(f"Wrote battle_data.json: {len(items)} battle/sprite assets")
     return out
 
 
 if __name__ == "__main__":
-    build_maps_and_transitions()
-    build_battle_assets()
+    import sys
+    if "--battle-only" in sys.argv:
+        build_battle_assets()
+    elif "--maps-only" in sys.argv:
+        build_maps_and_transitions()
+    else:
+        build_maps_and_transitions()
+        build_battle_assets()
