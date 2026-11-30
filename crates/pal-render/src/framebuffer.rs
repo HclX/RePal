@@ -405,6 +405,148 @@ impl Framebuffer {
         }
     }
 
+    /// Composite Track-B `maskOnly` occluder strips: read alpha mask from `mask` (which has
+    /// `RGB = 0`) and blend the matching pre-sprite `ground` RGB pixels back over `self.pixels`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_masked_from_ground(
+        &mut self,
+        ground: &[u8],
+        mask: &[u8],
+        mask_w: u32,
+        mask_h: u32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+    ) {
+        if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || mask_w == 0 || mask_h == 0 {
+            return;
+        }
+        let dst_x0 = dx.max(0).min(self.width as i32);
+        let dst_y0 = dy.max(0).min(self.height as i32);
+        let dst_x1 = (dx + dw).max(0).min(self.width as i32);
+        let dst_y1 = (dy + dh).max(0).min(self.height as i32);
+        if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
+            return;
+        }
+        let fb_w = self.width as usize;
+        let mw_u = mask_w as usize;
+        let max_u = (mask_w as i32) - 1;
+        let max_v = (mask_h as i32) - 1;
+
+        // Fast 1:1 path (4x mask textures)
+        if sw == dw && sh == dh {
+            for py in dst_y0..dst_y1 {
+                let v = sy + (py - dy);
+                if v < 0 || v > max_v {
+                    continue;
+                }
+                let m_row = (v as usize) * mw_u;
+                let dst_row = (py as usize) * fb_w;
+                for px in dst_x0..dst_x1 {
+                    let u = sx + (px - dx);
+                    if u < 0 || u > max_u {
+                        continue;
+                    }
+                    let mi = (m_row + u as usize) * 4;
+                    if mi + 3 >= mask.len() {
+                        continue;
+                    }
+                    let a = mask[mi + 3] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    let di = (dst_row + px as usize) * 4;
+                    if di + 3 >= ground.len() {
+                        continue;
+                    }
+                    if a == 255 {
+                        self.pixels[di] = ground[di];
+                        self.pixels[di + 1] = ground[di + 1];
+                        self.pixels[di + 2] = ground[di + 2];
+                        self.pixels[di + 3] = 255;
+                    } else {
+                        let inv = 255 - a;
+                        self.pixels[di] = ((ground[di] as u32 * a + self.pixels[di] as u32 * inv) / 255) as u8;
+                        self.pixels[di + 1] =
+                            ((ground[di + 1] as u32 * a + self.pixels[di + 1] as u32 * inv) / 255) as u8;
+                        self.pixels[di + 2] =
+                            ((ground[di + 2] as u32 * a + self.pixels[di + 2] as u32 * inv) / 255) as u8;
+                        self.pixels[di + 3] = 255;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Bilinear 2x -> 4x or general scaled mask sampling
+        let sx_end = (sx + sw - 1).min(max_u);
+        let sy_end = (sy + sh - 1).min(max_v);
+        for py in dst_y0..dst_y1 {
+            let oy = py - dy;
+            let (v0, v1, wy0, wy1) = if dh == sh * 2 {
+                let p = oy - 1;
+                let base = sy + if p >= 0 { p >> 1 } else { -1 };
+                let vy0 = base.clamp(sy, sy_end);
+                let vy1 = (base + 1).clamp(sy, sy_end);
+                let w = if oy & 1 == 0 { (3u32, 1u32) } else { (1u32, 3u32) };
+                (vy0, vy1, w.0, w.1)
+            } else {
+                let v = (sy + (oy * sh) / dh).clamp(0, max_v);
+                (v, v, 4u32, 0u32)
+            };
+            let dst_row = (py as usize) * fb_w;
+            for px in dst_x0..dst_x1 {
+                let ox = px - dx;
+                let (u0, u1, wx0, wx1) = if dw == sw * 2 {
+                    let p = ox - 1;
+                    let base = sx + if p >= 0 { p >> 1 } else { -1 };
+                    let ux0 = base.clamp(sx, sx_end);
+                    let ux1 = (base + 1).clamp(sx, sx_end);
+                    let w = if ox & 1 == 0 { (3u32, 1u32) } else { (1u32, 3u32) };
+                    (ux0, ux1, w.0, w.1)
+                } else {
+                    let u = (sx + (ox * sw) / dw).clamp(0, max_u);
+                    (u, u, 4u32, 0u32)
+                };
+                let sample_a = |u: i32, v: i32| -> u32 {
+                    let mi = ((v as usize) * mw_u + (u as usize)) * 4;
+                    mask.get(mi + 3).copied().unwrap_or(0) as u32
+                };
+                let a = (sample_a(u0, v0) * (wx0 * wy0)
+                    + sample_a(u1, v0) * (wx1 * wy0)
+                    + sample_a(u0, v1) * (wx0 * wy1)
+                    + sample_a(u1, v1) * (wx1 * wy1))
+                    / 16;
+                if a == 0 {
+                    continue;
+                }
+                let di = (dst_row + px as usize) * 4;
+                if di + 3 >= ground.len() {
+                    continue;
+                }
+                if a == 255 {
+                    self.pixels[di] = ground[di];
+                    self.pixels[di + 1] = ground[di + 1];
+                    self.pixels[di + 2] = ground[di + 2];
+                    self.pixels[di + 3] = 255;
+                } else {
+                    let inv = 255 - a;
+                    self.pixels[di] = ((ground[di] as u32 * a + self.pixels[di] as u32 * inv) / 255) as u8;
+                    self.pixels[di + 1] =
+                        ((ground[di + 1] as u32 * a + self.pixels[di + 1] as u32 * inv) / 255) as u8;
+                    self.pixels[di + 2] =
+                        ((ground[di + 2] as u32 * a + self.pixels[di + 2] as u32 * inv) / 255) as u8;
+                    self.pixels[di + 3] = 255;
+                }
+            }
+        }
+    }
+
     /// Blit a region with bright white hit-flash boost (for battle damage impact frames).
     #[allow(clippy::too_many_arguments)]
     pub fn blit_region_flash(
@@ -754,6 +896,20 @@ mod tests {
         assert!(fb.pixels[p0] >= 170 && fb.pixels[p0 + 1] >= 195 && fb.pixels[p0 + 2] >= 220);
         // Transparent pixel leaves background untouched
         assert_eq!(&fb.pixels[p1..p1 + 4], &[10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn test_blit_masked_from_ground_uses_ground_rgb_with_mask_alpha() {
+        let mut fb = Framebuffer::new(4, 4);
+        fb.clear(Color::rgba(50, 200, 80, 255));
+        let ground = fb.pixels.clone();
+        fb.clear(Color::rgba(220, 30, 30, 255));
+        let mask = [0, 0, 0, 255, 0, 0, 0, 0];
+        fb.blit_masked_from_ground(&ground, &mask, 2, 1, 0, 0, 2, 1, 1, 1, 2, 1);
+        let p_occ = (1 * 4 + 1) * 4;
+        let p_vis = (1 * 4 + 2) * 4;
+        assert_eq!(&fb.pixels[p_occ..p_occ + 4], &[50, 200, 80, 255]);
+        assert_eq!(&fb.pixels[p_vis..p_vis + 4], &[220, 30, 30, 255]);
     }
 
     #[test]

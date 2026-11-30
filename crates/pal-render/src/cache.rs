@@ -69,6 +69,8 @@ pub struct HdMapMeta {
     pub rooms: Vec<HdRoomChunk>,
     pub occluder_pages: Vec<String>,
     pub strips: Vec<HdOccluderStrip>,
+    /// True when `occluder_pages` only encode an alpha mask (`RGB = 0`) and RGB comes from `rooms`.
+    pub mask_only: bool,
 }
 
 impl AtlasMeta {
@@ -156,8 +158,10 @@ impl HdMapMeta {
 
         let mut occluder_pages = Vec::new();
         let mut strips = Vec::new();
+        let mut mask_only = false;
         if let Some(occ_pos) = text.find("\"occluders\"") {
             let occ_slice = &text[occ_pos..];
+            mask_only = extract_json_bool(occ_slice, "\"maskOnly\"").unwrap_or(false);
             if let Some(pages_slice) = extract_json_array_slice(occ_slice, "\"pages\"") {
                 occluder_pages = parse_json_string_array(pages_slice);
             } else if let Some(single_file) = extract_json_str(occ_slice, "\"file\"") {
@@ -199,6 +203,7 @@ impl HdMapMeta {
             rooms,
             occluder_pages,
             strips,
+            mask_only,
         })
     }
 }
@@ -720,9 +725,10 @@ mod tests {
 
     #[test]
     fn test_hd_map_meta_parser_paginated_and_legacy() {
-        let paginated = r#"{"mapId":55,"scale":4,"rooms":[{"name":"isl1_r0_c0","file":"isl1_r0_c0_4x.webp","x":24,"y":48,"w":488,"h":512}],"occluders":{"pages":["occ_r0_c0_p0_4x.webp","occ_r1_c0_p0_4x.webp"],"strips":[{"page":1,"sortY":775,"sx":4,"sy":4,"sw":128,"sh":300,"dx":511,"dy":695,"dw":32,"dh":75}]}}"#;
+        let paginated = r#"{"mapId":55,"scale":4,"rooms":[{"name":"isl1_r0_c0","file":"isl1_r0_c0_4x.webp","x":24,"y":48,"w":488,"h":512}],"occluders":{"pages":["occ_r0_c0_p0_4x.webp","occ_r1_c0_p0_4x.webp"],"maskOnly":true,"strips":[{"page":1,"sortY":775,"sx":4,"sy":4,"sw":128,"sh":300,"dx":511,"dy":695,"dw":32,"dh":75}]}}"#;
         let meta = HdMapMeta::parse_json(paginated).unwrap();
         assert_eq!(meta.map_id, 55);
+        assert!(meta.mask_only);
         assert_eq!(meta.rooms.len(), 1);
         assert_eq!(meta.rooms[0].file, "isl1_r0_c0_4x.webp");
         assert_eq!(meta.occluder_pages.len(), 2);
