@@ -102,8 +102,8 @@ class FastHandler(SimpleHTTPRequestHandler):
             self.send_error(403 if resolved is None else 404, "Forbidden" if resolved is None else "Not Found")
             return
 
-        # Inject per-session POST token into index.html so browser sync works automatically (#258).
-        if resolved == (ROOT / "tools" / "mgo_review" / "index.html").resolve():
+        # Inject per-session POST token into any review UI HTML page so browser sync works automatically (#258).
+        if resolved.parent == (ROOT / "tools" / "mgo_review").resolve() and resolved.suffix == ".html":
             html = resolved.read_text(encoding="utf-8")
             meta = f'<meta name="mgo-review-token" content="{REVIEW_TOKEN}">'
             if "</head>" in html:

@@ -95,7 +95,7 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 72x25
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 020:苏州城·码头外
   - '058:场景 #058 (Map 71)'
@@ -105,7 +105,7 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 60x27
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 020:苏州城·码头外
   - '034:场景 #034 (Map 32)'
@@ -129,7 +129,7 @@ sprites:
   category: other_multiframe
   frames: 11
   size_1x: 80x104
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 006:罗刹洞·梦境
   - '040:场景 #040 (Map 42)'
@@ -450,7 +450,7 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 92x12
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 005:盛渔村·民居与洪大夫药铺
 - id: 38
@@ -523,7 +523,7 @@ sprites:
   category: other_multiframe
   frames: 8
   size_1x: 256x22
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   name_needs_review: true
@@ -532,7 +532,7 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 116x22
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - '049:场景 #049 (Map 46)'
@@ -541,7 +541,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 48x31
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - '049:场景 #049 (Map 46)'
@@ -551,7 +551,7 @@ sprites:
   category: other_multiframe
   frames: 8
   size_1x: 184x23
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - '049:场景 #049 (Map 46)'
@@ -561,17 +561,19 @@ sprites:
   category: other_multiframe
   frames: 18
   size_1x: 288x63
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - '049:场景 #049 (Map 46)'
   - '206:场景 #206 (Map 163)'
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 48
   name: 旺财嫂 / 来福婶
   category: npc
   frames: 7
   size_1x: 308x42
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 旺财嫂
   - 来福婶
@@ -583,7 +585,7 @@ sprites:
   category: npc
   frames: 7
   size_1x: 301x42
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 来福婶
   - 旺财嫂
@@ -595,7 +597,7 @@ sprites:
   category: npc
   frames: 4
   size_1x: 516x73
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 孩童唱道
   - 孩童
@@ -621,7 +623,7 @@ sprites:
   category: other_multiframe
   frames: 16
   size_1x: 152x26
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 005:盛渔村·民居与洪大夫药铺
   - 019:仙灵岛·水月宫内殿
@@ -632,7 +634,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 72x61
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 003:盛渔村·逍遥客栈大堂
 - id: 54
@@ -640,7 +642,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 72x68
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 003:盛渔村·逍遥客栈大堂
 - id: 55
@@ -648,7 +650,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 68x35
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 001:盛渔村·客栈客房与厨房
 - id: 56
@@ -666,12 +668,12 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 50x38
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 001:盛渔村·客栈客房与厨房
   - '026:场景 #026 (Map 36)'
 - id: 58
-  name: 李逍遥
+  name: 李大娘 - 盖红被熟睡
   category: npc_or_prop
   frames: 1
   size_1x: 68x46
@@ -680,12 +682,13 @@ sprites:
   - 李逍遥
   scenes:
   - 002:盛渔村·客栈柴房密道
+  character_group: auntie_li
 - id: 59
   name: 黑发僵尸
   category: other_multiframe
   frames: 12
   size_1x: 288x82
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '054:场景 #054 (Map 59)'
   - '059:场景 #059 (Map 76)'
@@ -696,7 +699,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 66x37
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 006:罗刹洞·梦境
   - '139:场景 #139 (Map 129)'
@@ -716,7 +719,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 36x56
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - 005:盛渔村·民居与洪大夫药铺
@@ -725,7 +728,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 36x57
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - 005:盛渔村·民居与洪大夫药铺
@@ -734,7 +737,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 36x57
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
 - id: 65
@@ -742,7 +745,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 36x57
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
 - id: 66
@@ -750,7 +753,7 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 216x92
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 017:盛渔村(夜)
 - id: 67
@@ -770,7 +773,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 23x18
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - 006:罗刹洞·梦境
@@ -781,7 +784,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 22x19
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - 006:罗刹洞·梦境
@@ -829,7 +832,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 30x18
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '025:场景 #025 (Map 26)'
   - '093:场景 #093 (Map 86)'
@@ -839,7 +842,7 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 68x46
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 丁大伯
   scenes:
@@ -849,7 +852,7 @@ sprites:
   category: npc
   frames: 4
   size_1x: 212x60
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 大宝
 - id: 77
@@ -877,7 +880,7 @@ sprites:
   category: npc
   frames: 16
   size_1x: 240x90
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 二宝
   - 小童
@@ -940,7 +943,7 @@ sprites:
   category: other_multiframe
   frames: 16
   size_1x: 344x46
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 017:盛渔村(夜)
   - '213:场景 #213 (Map 225)'
@@ -955,7 +958,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 71x43
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
 - id: 87
@@ -963,7 +966,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 69x36
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
 - id: 88
@@ -971,7 +974,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 87x167
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 018:盛渔村·逍遥客栈(夜)
 - id: 89
@@ -1001,7 +1004,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 200x112
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 韩医仙
   scenes:
@@ -1012,7 +1015,7 @@ sprites:
   category: npc
   frames: 4
   size_1x: 92x55
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 药铺老板
   scenes:
@@ -1039,7 +1042,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 208x108
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 赵海
   - 飞鹰帮
@@ -1052,7 +1055,7 @@ sprites:
   category: npc
   frames: 4
   size_1x: 296x64
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 曾伯
   - 铁匠
@@ -1157,7 +1160,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 216x112
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 员外
   - 古董商
@@ -1184,7 +1187,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 224x104
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 赌鬼
   - 乞丐
@@ -1213,7 +1216,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 224x110
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 022:苏州城·林家堡前厅
   name_needs_review: true
@@ -1315,7 +1318,7 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 144x53
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '051:场景 #051 (Map 48)'
   name_needs_review: true
@@ -1345,7 +1348,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 240x118
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 算命仙
   scenes:
@@ -1441,7 +1444,7 @@ sprites:
   category: npc
   frames: 4
   size_1x: 96x55
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 小厮
   scenes:
@@ -1451,7 +1454,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 200x100
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 和尚
   scenes:
@@ -1482,7 +1485,7 @@ sprites:
   category: npc
   frames: 4
   size_1x: 112x54
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 智修大师
   scenes:
@@ -1530,7 +1533,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 224x104
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '048:场景 #048 (Map 45)'
   name_needs_review: true
@@ -1680,7 +1683,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 184x86
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 阿九
   - 小童
@@ -1693,7 +1696,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 176x88
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 小孩
   scenes:
@@ -1716,7 +1719,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 184x84
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 小孩
   - 孩童甲
@@ -1724,6 +1727,8 @@ sprites:
   scenes:
   - 021:苏州城
   - '112:场景 #112 (Map 103)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 154
   name: 孩童乙 / 孩童甲
   category: npc
@@ -1750,7 +1755,7 @@ sprites:
   category: npc
   frames: 12
   size_1x: 184x86
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 大宝
   - 二宝
@@ -1758,28 +1763,34 @@ sprites:
   scenes:
   - 021:苏州城
   - '082:场景 #082 (Map 79)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 157
   name: 小孩
   category: npc
   frames: 12
   size_1x: 184x84
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 小孩
   scenes:
   - '051:场景 #051 (Map 48)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 158
   name: 学徒 / 小孩
   category: npc
   frames: 12
   size_1x: 192x84
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 学徒
   - 小孩
   scenes:
   - 013:仙灵岛·草庐外景
   - '084:场景 #084 (Map 80)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 159
   name: 小豆子 / 小孩
   category: npc
@@ -1798,32 +1809,38 @@ sprites:
   category: other_multiframe
   frames: 8
   size_1x: 128x13
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
   - '049:场景 #049 (Map 46)'
   - '052:场景 #052 (Map 47)'
   - '108:场景 #108 (Map 108)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 161
   name: 绿蝴蝶
   category: other_multiframe
   frames: 8
   size_1x: 136x13
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
   - '108:场景 #108 (Map 108)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 162
   name: 黄蝴蝶
   category: other_multiframe
   frames: 8
   size_1x: 136x13
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
   - '052:场景 #052 (Map 47)'
   - '108:场景 #108 (Map 108)'
   - '275:场景 #275 (Map 165)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 163
   name: 持锤工匠/铁匠 - 挥锤
   category: core_character
@@ -1846,30 +1863,36 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 34x39
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 004:盛渔村
   - 023:苏州城·比武招亲擂台
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 165
   name: 白蝴蝶
   category: other_multiframe
   frames: 8
   size_1x: 120x12
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
   - '275:场景 #275 (Map 165)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 166
   name: 蓝蝴蝶
   category: other_multiframe
   frames: 8
   size_1x: 144x18
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
   - '049:场景 #049 (Map 46)'
   - '052:场景 #052 (Map 47)'
   - '108:场景 #108 (Map 108)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 167
   name: 乞丐
   category: npc
@@ -1928,7 +1951,7 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 38x56
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人甲
   - 客人乙
@@ -1936,6 +1959,8 @@ sprites:
   scenes:
   - '025:场景 #025 (Map 26)'
   - '112:场景 #112 (Map 103)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 174
   name: 酒馆坐客·绿衣蝴蝶结女子 (背影)
   category: prop_1f
@@ -1947,11 +1972,13 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 34x58
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人
   scenes:
   - '025:场景 #025 (Map 26)'
+  notes: 'Batch 31: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 176
   name: 酒馆坐客·红马甲青年
   category: prop_1f
@@ -1973,23 +2000,27 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 26x57
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人
   scenes:
   - '025:场景 #025 (Map 26)'
   - '093:场景 #093 (Map 86)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 179
   name: 客人甲 / 客人乙
   category: npc_or_prop
   frames: 1
   size_1x: 28x52
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人甲
   - 客人乙
   scenes:
   - '025:场景 #025 (Map 26)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 180
   name: 酒馆坐客·蓝袍金冠贵人
   category: prop_1f
@@ -2001,11 +2032,13 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 38x56
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人
   scenes:
   - '025:场景 #025 (Map 26)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 182
   name: 酒馆坐客·蓝袍金冠贵人 (背影)
   category: prop_1f
@@ -2017,7 +2050,7 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 36x53
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人丁
   - 客人戊
@@ -2025,6 +2058,8 @@ sprites:
   scenes:
   - '025:场景 #025 (Map 26)'
   - '127:场景 #127 (Map 115)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 184
   name: 酒馆坐客·黄衣双髻少女 (左向)
   category: prop_1f
@@ -2036,7 +2071,7 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 36x55
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 客人丁
   - 客人戊
@@ -2044,6 +2079,8 @@ sprites:
   scenes:
   - '025:场景 #025 (Map 26)'
   - '112:场景 #112 (Map 103)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 186
   name: 酒馆坐客·黄衣双髻少女 (背影)
   category: prop_1f
@@ -2061,51 +2098,61 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 30x49
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 待诊病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 189
   name: 病人
   category: npc_or_prop
   frames: 1
   size_1x: 72x36
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 190
   name: 病人
   category: npc_or_prop
   frames: 1
   size_1x: 66x34
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 191
   name: 病人
   category: npc_or_prop
   frames: 1
   size_1x: 66x36
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 192
   name: 病人
   category: npc_or_prop
   frames: 1
   size_1x: 64x36
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 193
   name: 李逍遥 - 倒地/起身
   category: core_character
@@ -2122,38 +2169,46 @@ sprites:
   category: other_multiframe
   frames: 3
   size_1x: 297x60
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 022:苏州城·林家堡前厅
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 195
   name: 李逍遥与林月如·牵手/掩护
   category: other_multiframe
   frames: 2
   size_1x: 70x60
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 022:苏州城·林家堡前厅
   name_needs_review: true
+  notes: 'Batch 32: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 196
   name: 小木舟
   category: other_multiframe
   frames: 2
   size_1x: 290x87
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 005:盛渔村·民居与洪大夫药铺
   - 015:仙灵岛·外滩渡口
   - '100:场景 #100 (Map 105)'
   - '111:场景 #111 (Map 103)'
+  notes: 'Batch 33a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 197
   name: 撑船船夫 (张四)
   category: other_multiframe
   frames: 2
   size_1x: 194x82
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 005:盛渔村·民居与洪大夫药铺
   - '111:场景 #111 (Map 103)'
+  notes: 'Batch 33a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 198
   name: 盖罗娇 / 苗女 / 白苗壮丁
   category: npc
@@ -2307,10 +2362,12 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 45x21
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 001:盛渔村·客栈客房与厨房
   name_needs_review: true
+  notes: 'Batch 33a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 212
   name: 姥姥 - 受伤倒地
   category: core_character
@@ -2328,10 +2385,12 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 31x13
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 020:苏州城·码头外
   name_needs_review: true
+  notes: 'Batch 33a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 214
   name: 黑苗头领 - 持刀吐血倒地
   category: core_character
@@ -2407,12 +2466,14 @@ sprites:
   category: npc
   frames: 12
   size_1x: 208x86
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 智泽
   scenes:
   - '056:场景 #056 (Map 69)'
   - '058:场景 #058 (Map 71)'
+  notes: 'Batch 33b: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 221
   name: 绿短裤赤脚少年
   category: other_multiframe
@@ -2437,11 +2498,13 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 92x52
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 019:仙灵岛·水月宫内殿
   - 020:苏州城·码头外
   name_needs_review: true
+  notes: 'Batch 33b: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 224
   name: 婢　女 / 妇人
   category: npc
@@ -2460,18 +2523,22 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 22x51
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 020:苏州城·码头外
   name_needs_review: true
+  notes: 'Batch 33b: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 226
   name: 倒地受伤青衣女子 (趴卧)
   category: prop_1f
   frames: 1
   size_1x: 56x25
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 020:苏州城·码头外
+  notes: 'Batch 33c: upgraded from legacy_track_b via 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 227
   name: 倒地受伤青衣女子 (仰卧)
   category: prop_1f
@@ -2490,6 +2557,8 @@ sprites:
   anchor_mgo: 2
   scenes:
   - '196:场景 #196 (Map 18)'
+  notes: 'Batch 40b: 2-chunk 5x2 user-review redo (Xiaoyao prone + frame 13 clean),
+    PASS 100, visually verified'
 - id: 229
   name: 林月如 - 挥剑动作
   category: core_character
@@ -2509,21 +2578,25 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 37x12
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 022:苏州城·林家堡前厅
   - '076:场景 #076 (Map 72)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 231
   name: 双帆大木船
   category: prop_1f
   frames: 1
   size_1x: 182x149
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 005:盛渔村·民居与洪大夫药铺
   - 022:苏州城·林家堡前厅
   - '079:场景 #079 (Map 79)'
   - '084:场景 #084 (Map 80)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 232
   name: 李逍遥 - 大型剧情动作合集
   category: core_character
@@ -2540,19 +2613,23 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 144x19
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 017:盛渔村(夜)
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 234
   name: 书生
   category: npc
   frames: 3
   size_1x: 219x66
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 书生
   scenes:
   - '028:场景 #028 (Map 27)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 235
   name: 赵灵儿 - 蓝白装托腮趴姿
   category: core_character
@@ -2576,10 +2653,12 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 30x56
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '026:场景 #026 (Map 36)'
   name_needs_review: true
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 238
   name: 赵灵儿 - 盖红被睡觉与坐起
   category: core_character
@@ -2616,11 +2695,13 @@ sprites:
   category: other_multiframe
   frames: 8
   size_1x: 576x60
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '032:场景 #032 (Map 31)'
   - '193:场景 #193 (Map 31)'
   name_needs_review: true
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 242
   name: 李逍遥 - 挥剑/动作
   category: core_character
@@ -2717,32 +2798,38 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 46x55
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 守桥壮丁
   scenes:
   - '049:场景 #049 (Map 46)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 251
   name: 蛇妖男
   category: npc
   frames: 2
   size_1x: 174x62
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 蛇妖男
   scenes:
   - '041:场景 #041 (Map 131)'
   - '245:场景 #245 (Map 208)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 252
   name: 妖狐女
   category: npc
   frames: 2
   size_1x: 66x57
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 妖狐女
   scenes:
   - '047:场景 #047 (Map 43)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 253
   name: 将军冢·开棺骷髅将军
   category: other_multiframe
@@ -2756,39 +2843,49 @@ sprites:
   category: other_multiframe
   frames: 6
   size_1x: 450x71
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '059:场景 #059 (Map 76)'
+  notes: 'Batch 33c+34a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 255
   name: 青铜石门/宝箱暗门
   category: other_multiframe
   frames: 4
   size_1x: 216x74
-  status: legacy_track_b
+  status: done_v2
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 256
   name: 大锦鲤
   category: other_multiframe
   frames: 16
   size_1x: 224x34
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '049:场景 #049 (Map 46)'
   - '231:场景 #231 (Map 188)'
   - '233:场景 #233 (Map 189)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 257
   name: 小锦鲤
   category: other_multiframe
   frames: 16
   size_1x: 216x38
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '049:场景 #049 (Map 46)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 258
   name: 鬼阴山石碑
   category: prop_1f
   frames: 1
   size_1x: 66x85
-  status: legacy_track_b
+  status: done_v2
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 259
   name: 李逍遥 - 挥剑/御剑
   category: core_character
@@ -2797,45 +2894,54 @@ sprites:
   status: done_v2
   character_group: li_xiaoyao
   anchor_mgo: 2
+  notes: 'Batch 40: user-review redo applied and visually verified'
 - id: 260
   name: 飞落碎石/木块 (竖)
   category: other_multiframe
   frames: 25
   size_1x: 544x356
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '040:场景 #040 (Map 42)'
   - '044:场景 #044 (Map 40)'
   name_needs_review: true
+  notes: 'Batch 40: >24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 261
   name: 崩塌泥板/浮木
   category: other_multiframe
   frames: 25
   size_1x: 544x112
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '040:场景 #040 (Map 42)'
   - '044:场景 #044 (Map 40)'
   name_needs_review: true
+  notes: 'Batch 40: >24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 262
   name: 水流机关石柱
   category: other_multiframe
   frames: 4
   size_1x: 240x79
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '040:场景 #040 (Map 42)'
   - '041:场景 #041 (Map 131)'
   name_needs_review: true
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 263
   name: 洞穴瀑布水流
   category: other_multiframe
   frames: 4
   size_1x: 240x79
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '041:场景 #041 (Map 131)'
   - '044:场景 #044 (Map 40)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 264
   name: 石阶流水
   category: other_multiframe
@@ -2849,19 +2955,23 @@ sprites:
   category: npc
   frames: 2
   size_1x: 50x40
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 煎药僮子
   scenes:
   - '052:场景 #052 (Map 47)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 266
   name: 奔跑梅花鹿
   category: other_multiframe
   frames: 17
   size_1x: 424x159
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '048:场景 #048 (Map 45)'
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 267
   name: 婢　女 / 少女 / 婢女阿萍
   category: npc
@@ -2882,50 +2992,60 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 31x18
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '048:场景 #048 (Map 45)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 269
   name: 龙纹石壁机关 (左)
   category: other_multiframe
   frames: 5
   size_1x: 300x73
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '060:场景 #060 (Map 55)'
   - '065:场景 #065 (Map 57)'
   - '067:场景 #067 (Map 73)'
   - '187:场景 #187 (Map 155)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 270
   name: 龙纹石壁机关 (右)
   category: other_multiframe
   frames: 5
   size_1x: 280x73
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '060:场景 #060 (Map 55)'
   - '065:场景 #065 (Map 57)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 271
   name: 菱形地砖踏板
   category: other_multiframe
   frames: 2
   size_1x: 72x19
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '059:场景 #059 (Map 76)'
   - '060:场景 #060 (Map 55)'
   - '065:场景 #065 (Map 57)'
   - '089:场景 #089 (Map 82)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 272
   name: 血池红砖踏板/血块
   category: other_multiframe
   frames: 24
   size_1x: 264x66
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '059:场景 #059 (Map 76)'
   - '156:场景 #156 (Map 156)'
   name_needs_review: true
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 273
   name: 李逍遥/赵灵儿/林月如 - 倒地
   category: core_character
@@ -2955,7 +3075,7 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 34x58
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 老汉
   - 客人甲
@@ -2963,6 +3083,8 @@ sprites:
   scenes:
   - '051:场景 #051 (Map 48)'
   - '127:场景 #127 (Map 115)'
+  notes: 'Batch 34b+35a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 277
   name: 酒馆坐客·蓝袍书生 (左背)
   category: prop_1f
@@ -2980,11 +3102,13 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 34x55
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 居民
   scenes:
   - '024:场景 #024 (Map 38)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 280
   name: 酒馆坐客·白须棕袍老翁 (左向)
   category: prop_1f
@@ -3105,11 +3229,13 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 32x56
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 夫
   scenes:
   - '024:场景 #024 (Map 38)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 295
   name: 观众
   category: npc_or_prop
@@ -3144,18 +3270,22 @@ sprites:
   category: other_multiframe
   frames: 5
   size_1x: 140x48
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '059:场景 #059 (Map 76)'
   - '156:场景 #156 (Map 156)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 299
   name: 白骨骷髅头
   category: prop_1f
   frames: 1
   size_1x: 26x24
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '059:场景 #059 (Map 76)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 300
   name: 鬼阴坛旗幡
   category: other_multiframe
@@ -3196,7 +3326,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 72x60
-  status: todo
+  status: done_v2
 - id: 306
   name: 婢　女
   category: npc
@@ -3222,7 +3352,7 @@ sprites:
   - '050:场景 #050 (Map 58)'
   - '129:场景 #129 (Map 116)'
 - id: 308
-  name: 小布钱袋
+  name: 酒杯 (待重绘)
   category: prop_1f
   frames: 1
   size_1x: 15x18
@@ -3297,32 +3427,36 @@ sprites:
   category: npc
   frames: 4
   size_1x: 104x53
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 村民
   - 居民
   scenes:
   - '029:场景 #029 (Map 28)'
   - '050:场景 #050 (Map 58)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 316
   name: 大肚汉/屠夫
   category: other_multiframe
   frames: 12
   size_1x: 264x98
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 317
   name: 猪肉张 / 胖男
   category: npc
   frames: 4
   size_1x: 120x50
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 猪肉张
   - 胖男
   scenes:
   - 005:盛渔村·民居与洪大夫药铺
   - '091:场景 #091 (Map 83)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 318
   name: 胖妓女
   category: npc
@@ -3348,7 +3482,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 200x96
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 321
   name: 妓女 / 民女甲 / 民女乙
@@ -3443,7 +3577,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 232x96
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 329
   name: 嫖客 / 妓女 / 妓　女
@@ -3561,18 +3695,20 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 96x52
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 341
   name: 苗人
   category: npc
   frames: 4
   size_1x: 160x52
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 苗人
   scenes:
   - '055:场景 #055 (Map 60)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 342
   name: 观众 / 村民 / 李逍遥
   category: npc
@@ -3608,31 +3744,37 @@ sprites:
   category: npc
   frames: 4
   size_1x: 100x54
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 345
   name: 病人
   category: npc_or_prop
   frames: 1
   size_1x: 25x50
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 346
   name: 病人
   category: npc_or_prop
   frames: 1
   size_1x: 100x42
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 病人
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 347
   name: 黑衣蒙面女刺客
   category: other_multiframe
@@ -3696,17 +3838,19 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 216x112
-  status: todo
+  status: done_v2
 - id: 353
   name: 米色长袍胡须文士
   category: other_multiframe
   frames: 12
   size_1x: 208x108
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '037:场景 #037 (Map 33)'
   - '117:场景 #117 (Map 109)'
   name_needs_review: true
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 354
   name: 居民 / 药铺老板 / 船商
   category: npc
@@ -3741,20 +3885,24 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 224x104
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '058:场景 #058 (Map 71)'
   name_needs_review: true
+  notes: 'Batch 35b+36a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 357
   name: 智杖
   category: npc
   frames: 12
   size_1x: 232x104
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 智杖
   scenes:
   - '056:场景 #056 (Map 69)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 358
   name: 剑圣
   category: npc
@@ -3772,17 +3920,19 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 56x54
-  status: todo
+  status: done_v2
 - id: 360
   name: 和尚
   category: npc
   frames: 12
   size_1x: 376x106
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 和尚
   scenes:
   - '056:场景 #056 (Map 69)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 361
   name: 李逍遥 - 爱心表情
   category: core_character
@@ -3796,9 +3946,11 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 140x159
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 014:仙灵岛·荷花池迷宫
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 363
   name: 赵灵儿 - 蓝白装施法浮空
   category: core_character
@@ -3874,11 +4026,13 @@ sprites:
   category: other_multiframe
   frames: 17
   size_1x: 248x72
-  status: todo
+  status: done_v2
   scenes:
   - '085:场景 #085 (Map 92)'
   - '093:场景 #093 (Map 86)'
   - '206:场景 #206 (Map 163)'
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 370
   name: 醉鬼
   category: npc
@@ -3910,29 +4064,35 @@ sprites:
   category: npc
   frames: 4
   size_1x: 304x51
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 小石头
   scenes:
   - '059:场景 #059 (Map 76)'
   - '152:场景 #152 (Map 74)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 373
   name: 小黄狗
   category: other_multiframe
   frames: 12
   size_1x: 184x52
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '024:场景 #024 (Map 38)'
   - '049:场景 #049 (Map 46)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 374
   name: 吠叫小狗 (绑头带)
   category: other_multiframe
   frames: 12
   size_1x: 328x50
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 023:苏州城·比武招亲擂台
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 375
   name: 无赖
   category: npc_or_prop
@@ -4016,11 +4176,13 @@ sprites:
   category: npc
   frames: 24
   size_1x: 648x186
-  status: todo
+  status: done_v2
   speaker_hints:
   - 酒剑仙
   scenes:
   - '115:场景 #115 (Map 106)'
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 385
   name: 林月如 - 被绑跪姿
   category: core_character
@@ -4030,7 +4192,7 @@ sprites:
   character_group: lin_yueru
   anchor_mgo: 7
 - id: 386
-  name: 黑衣反绑男子 (背影)
+  name: 跪地黑衣男子 (背影)
   category: prop_1f
   frames: 1
   size_1x: 20x35
@@ -4061,12 +4223,14 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 80x38
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '046:场景 #046 (Map 70)'
   - '047:场景 #047 (Map 43)'
   - '076:场景 #076 (Map 72)'
   - '092:场景 #092 (Map 85)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 390
   name: 李逍遥 - 趴地
   category: core_character
@@ -4098,25 +4262,29 @@ sprites:
   category: npc_or_prop
   frames: 1
   size_1x: 27x44
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 韩医仙
   scenes:
   - '053:场景 #053 (Map 49)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 394
   name: 赵灵儿·蹲伏起身
   category: other_multiframe
   frames: 2
   size_1x: 76x54
-  status: todo
+  status: done_v2
 - id: 395
   name: 兵器桶与布袋
   category: prop_1f
   frames: 1
   size_1x: 26x39
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '051:场景 #051 (Map 48)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 396
   name: 青衣弟子 / 李逍遥问道
   category: npc_or_prop
@@ -4213,14 +4381,14 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 200x112
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 404
   name: 白衣红帽女子
   category: other_multiframe
   frames: 12
   size_1x: 200x112
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 405
   name: 刘晋元 / 刘夫人
@@ -4241,7 +4409,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 200x112
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 407
   name: 赌客 / 观众 / 男
@@ -4287,19 +4455,21 @@ sprites:
   category: npc
   frames: 12
   size_1x: 296x118
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 店小二
   - 小二
   scenes:
   - '025:场景 #025 (Map 26)'
   - '127:场景 #127 (Map 115)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 411
   name: 金甲持枪守卫
   category: other_multiframe
   frames: 12
   size_1x: 688x120
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 412
   name: 唐钰
@@ -4317,9 +4487,11 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 70x35
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '058:场景 #058 (Map 71)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 414
   name: 官差
   category: npc
@@ -4571,7 +4743,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 80x39
-  status: todo
+  status: done_v2
   scenes:
   - '100:场景 #100 (Map 105)'
 - id: 441
@@ -4589,12 +4761,14 @@ sprites:
   category: npc
   frames: 5
   size_1x: 205x65
-  status: legacy_track_b
+  status: done_v2
   speaker_hints:
   - 小贩
   scenes:
   - 023:苏州城·比武招亲擂台
   - '111:场景 #111 (Map 103)'
+  notes: 'Batch 36b+37a: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 443
   name: 守卫 / 侍卫 / 守门士兵
   category: npc
@@ -4662,11 +4836,13 @@ sprites:
   category: core_character
   frames: 30
   size_1x: 608x532
-  status: todo
+  status: done_v2
   character_group: a_nu
   anchor_mgo: 5
   scenes:
   - '185:场景 #185 (Map 152)'
+  notes: 'Batch 40: >24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 449
   name: 病卧床榻男子 (刘晋元)
   category: other_multiframe
@@ -4682,11 +4858,13 @@ sprites:
   category: other_multiframe
   frames: 23
   size_1x: 432x234
-  status: todo
+  status: done_v2
   scenes:
   - '124:场景 #124 (Map 114)'
   - '143:场景 #143 (Map 114)'
   name_needs_review: true
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 451
   name: 刘晋元 / 彩　依
   category: npc_or_prop
@@ -4705,10 +4883,12 @@ sprites:
   category: other_multiframe
   frames: 36
   size_1x: 712x370
-  status: todo
+  status: done_v2
   scenes:
   - '126:场景 #126 (Map 114)'
   name_needs_review: true
+  notes: 'Batch 40: >24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 453
   name: 头顶着火道士
   category: other_multiframe
@@ -4732,7 +4912,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 31x34
-  status: todo
+  status: done_v2
   scenes:
   - '121:场景 #121 (Map 128)'
 - id: 456
@@ -4759,7 +4939,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 128x77
-  status: todo
+  status: done_v2
   scenes:
   - '117:场景 #117 (Map 109)'
 - id: 459
@@ -4789,24 +4969,26 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 68x35
-  status: todo
+  status: done_v2
 - id: 462
   name: 棕色大蘑菇怪
   category: other_multiframe
   frames: 2
   size_1x: 58x35
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 006:罗刹洞·梦境
   - '180:场景 #180 (Map 157)'
   - '189:场景 #189 (Map 200)'
   - '250:场景 #250 (Map 4)'
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 463
   name: 枯木树妖
   category: other_multiframe
   frames: 2
   size_1x: 132x60
-  status: todo
+  status: done_v2
 - id: 464
   name: 火焰鬼面妖
   category: other_multiframe
@@ -4822,41 +5004,45 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 64x44
-  status: todo
+  status: done_v2
 - id: 466
   name: 漂浮骷髅头怪
   category: other_multiframe
   frames: 2
   size_1x: 52x51
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 006:罗刹洞·梦境
   - '147:场景 #147 (Map 144)'
   - '184:场景 #184 (Map 154)'
   - '190:场景 #190 (Map 159)'
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 467
   name: 红棕长脚蜘蛛
   category: other_multiframe
   frames: 2
   size_1x: 94x42
-  status: todo
+  status: done_v2
 - id: 468
   name: 移动绿灌木怪
   category: other_multiframe
   frames: 2
   size_1x: 60x21
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 016:仙灵岛·水月宫
   - '054:场景 #054 (Map 59)'
   - '220:场景 #220 (Map 218)'
   - '221:场景 #221 (Map 219)'
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 469
   name: 蓝色骷髅鬼云
   category: other_multiframe
   frames: 2
   size_1x: 116x46
-  status: todo
+  status: done_v2
 - id: 470
   name: 蓝色巨眼怪
   category: other_multiframe
@@ -4882,40 +5068,46 @@ sprites:
   category: other_multiframe
   frames: 8
   size_1x: 384x37
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '040:场景 #040 (Map 42)'
   - '041:场景 #041 (Map 131)'
   - '042:场景 #042 (Map 39)'
   - '044:场景 #044 (Map 40)'
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 473
   name: 巨型毒蜂
   category: other_multiframe
   frames: 8
   size_1x: 240x48
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 006:罗刹洞·梦境
   - '040:场景 #040 (Map 42)'
   - '041:场景 #041 (Map 131)'
   - '042:场景 #042 (Map 39)'
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 474
   name: 绿衣腐尸/僵尸
   category: other_multiframe
   frames: 16
   size_1x: 384x134
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - '060:场景 #060 (Map 55)'
   - '061:场景 #061 (Map 52)'
   - '063:场景 #063 (Map 53)'
   - '064:场景 #064 (Map 54)'
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 475
   name: 绿色巨蜥/鳄鱼怪
   category: other_multiframe
   frames: 16
   size_1x: 592x98
-  status: todo
+  status: done_v2
 - id: 476
   name: 酒剑仙 / 小童
   category: npc
@@ -4932,7 +5124,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 99x67
-  status: todo
+  status: done_v2
   scenes:
   - '245:场景 #245 (Map 208)'
 - id: 478
@@ -4967,7 +5159,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 102x69
-  status: todo
+  status: done_v2
   scenes:
   - '139:场景 #139 (Map 129)'
 - id: 482
@@ -4975,7 +5167,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 84x87
-  status: todo
+  status: done_v2
   scenes:
   - '245:场景 #245 (Map 208)'
 - id: 483
@@ -4983,7 +5175,7 @@ sprites:
   category: other_multiframe
   frames: 3
   size_1x: 147x63
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 484
   name: 六臂镇狱明王
@@ -4999,7 +5191,7 @@ sprites:
   category: other_multiframe
   frames: 3
   size_1x: 396x76
-  status: todo
+  status: done_v2
   scenes:
   - '103:场景 #103 (Map 99)'
 - id: 486
@@ -5015,7 +5207,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 12x73
-  status: todo
+  status: done_v2
   scenes:
   - '138:场景 #138 (Map 130)'
   name_needs_review: true
@@ -5074,7 +5266,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 360x90
-  status: todo
+  status: done_v2
 - id: 494
   name: 光头红裤胖妖
   category: other_multiframe
@@ -5099,14 +5291,14 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 272x112
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 497
   name: 倒地残尸
   category: other_multiframe
   frames: 12
   size_1x: 384x70
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 498
   name: 赵灵儿 - 蛇身形态 (蓝衣)
@@ -5155,8 +5347,10 @@ sprites:
   category: other_multiframe
   frames: 22
   size_1x: 392x366
-  status: todo
+  status: done_v2
   name_needs_review: true
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 504
   name: 书中仙
   category: npc
@@ -5194,25 +5388,25 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 114x21
-  status: todo
+  status: done_v2
 - id: 508
   name: 倒地蓝衣尸骸 (右向)
   category: other_multiframe
   frames: 2
   size_1x: 118x27
-  status: todo
+  status: done_v2
 - id: 509
   name: 坐地白骨骷髅
   category: other_multiframe
   frames: 5
   size_1x: 235x35
-  status: todo
+  status: done_v2
 - id: 510
   name: 坐地黄骨骷髅
   category: other_multiframe
   frames: 5
   size_1x: 235x35
-  status: todo
+  status: done_v2
 - id: 511
   name: 李逍遥怀抱蛇身赵灵儿
   category: core_character
@@ -5268,12 +5462,13 @@ sprites:
   status: done_v2
   character_group: lin_yueru
   anchor_mgo: 7
+  notes: 'Batch 40: user-review redo applied and visually verified'
 - id: 517
   name: 凤凰蛋
   category: prop_1f
   frames: 1
   size_1x: 13x14
-  status: todo
+  status: done_v2
   scenes:
   - '185:场景 #185 (Map 152)'
 - id: 518
@@ -5281,7 +5476,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 98x65
-  status: todo
+  status: done_v2
   scenes:
   - '185:场景 #185 (Map 152)'
 - id: 519
@@ -5289,7 +5484,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 90x61
-  status: todo
+  status: done_v2
   scenes:
   - '176:场景 #176 (Map 201)'
 - id: 520
@@ -5310,6 +5505,7 @@ sprites:
   status: done_v2
   character_group: zhao_linger
   anchor_mgo: 3
+  notes: 'Batch 40: user-review redo applied and visually verified'
 - id: 522
   name: 金翼火凤凰
   category: other_multiframe
@@ -5334,7 +5530,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 63x91
-  status: todo
+  status: done_v2
   scenes:
   - '144:场景 #144 (Map 185)'
 - id: 525
@@ -5402,21 +5598,21 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 208x110
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 532
   name: 红影女鬼/妖女 (甲)
   category: other_multiframe
   frames: 12
   size_1x: 208x110
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 533
   name: 红影飘带女鬼/妖女 (乙)
   category: other_multiframe
   frames: 12
   size_1x: 248x106
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 534
   name: 赵灵儿 - 蛇身红光受创
@@ -5513,7 +5709,7 @@ sprites:
   category: other_multiframe
   frames: 11
   size_1x: 512x124
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 544
   name: 黑苗持刀护卫 - 行走
@@ -5561,7 +5757,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 106x21
-  status: todo
+  status: done_v2
   scenes:
   - '267:场景 #267 (Map 170)'
   name_needs_review: true
@@ -5733,7 +5929,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 200x110
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 564
   name: 巫王 - 行走
@@ -5806,13 +6002,13 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 572x95
-  status: todo
+  status: done_v2
 - id: 571
   name: 拜月水魔兽合体 (人蛇巨怪)
   category: other_multiframe
   frames: 2
   size_1x: 648x204
-  status: todo
+  status: done_v2
 - id: 572
   name: 巫后/灵儿 - 白衣持天蛇杖
   category: core_character
@@ -5826,7 +6022,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 134x78
-  status: todo
+  status: done_v2
   scenes:
   - '228:场景 #228 (Map 184)'
 - id: 574
@@ -5916,7 +6112,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 23x54
-  status: todo
+  status: done_v2
   scenes:
   - '233:场景 #233 (Map 189)'
   name_needs_review: true
@@ -5925,7 +6121,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 28x56
-  status: todo
+  status: done_v2
   scenes:
   - '231:场景 #231 (Map 188)'
   name_needs_review: true
@@ -5942,7 +6138,7 @@ sprites:
   category: other_multiframe
   frames: 3
   size_1x: 474x89
-  status: todo
+  status: done_v2
 - id: 587
   name: 天降金光柱
   category: other_multiframe
@@ -5978,7 +6174,7 @@ sprites:
   category: other_multiframe
   frames: 2
   size_1x: 74x59
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 591
   name: 绿背青蛙
@@ -5996,7 +6192,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 67x97
-  status: todo
+  status: done_v2
   scenes:
   - '179:场景 #179 (Map 149)'
 - id: 593
@@ -6029,7 +6225,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 43x27
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 596
   name: 白衣拄杖白发老者 (背影)
@@ -6086,17 +6282,21 @@ sprites:
   category: other_multiframe
   frames: 4
   size_1x: 152x58
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 021:苏州城
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 602
   name: 杂耍艺人·吞剑/举剑
   category: other_multiframe
   frames: 4
   size_1x: 112x59
-  status: legacy_track_b
+  status: done_v2
   scenes:
   - 021:苏州城
+  notes: 'Batch 37b+38: upgraded from legacy_track_b via 1x-to-4x magenta pipeline,
+    visually verified'
 - id: 603
   name: 红珠六角石台/祭坛机关
   category: other_multiframe
@@ -6137,7 +6337,7 @@ sprites:
   category: other_multiframe
   frames: 12
   size_1x: 408x108
-  status: todo
+  status: done_v2
   name_needs_review: true
 - id: 608
   name: 阿奴 - 坐姿
@@ -6190,7 +6390,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 31x61
-  status: todo
+  status: done_v2
   scenes:
   - '246:场景 #246 (Map 209)'
 - id: 613
@@ -6198,25 +6398,29 @@ sprites:
   category: other_multiframe
   frames: 18
   size_1x: 800x210
-  status: todo
+  status: done_v2
   scenes:
   - '230:场景 #230 (Map 203)'
   name_needs_review: true
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 614
   name: 踏板主角三人组 (升降台)
   category: other_multiframe
   frames: 18
   size_1x: 800x234
-  status: todo
+  status: done_v2
   scenes:
   - '285:场景 #285 (Map 203)'
   name_needs_review: true
+  notes: 'Batch 39: 17-24f sheet upgraded via unified 1x-to-4x magenta pipeline, visually
+    verified'
 - id: 615
   name: 铁栅牢门
   category: other_multiframe
   frames: 2
   size_1x: 126x66
-  status: todo
+  status: done_v2
   scenes:
   - '245:场景 #245 (Map 208)'
 - id: 616
@@ -6286,7 +6490,7 @@ sprites:
   category: prop_1f
   frames: 1
   size_1x: 36x60
-  status: todo
+  status: done_v2
   scenes:
   - '100:场景 #100 (Map 105)'
 - id: 623
@@ -6408,8 +6612,9 @@ sprites:
   category: other_multiframe
   frames: 21
   size_1x: 2592x612
-  status: todo
+  status: done_v2
   name_needs_review: true
+  notes: 'Batch 40: starlight particle effect deterministically upscaled 4x RGBA'
 - id: 636
   name: 红袍白羽大祭司
   category: other_multiframe

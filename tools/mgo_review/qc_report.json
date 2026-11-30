@@ -69,10 +69,32 @@
     "id": 7,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.891,
-    "min_iou": 0.867,
-    "mean_col": 0.942,
-    "max_leak": 0.0003,
+    "mean_iou": 0.864,
+    "min_iou": 0.822,
+    "mean_col": 0.911,
+    "max_leak": 0.0004,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "8": {
+    "id": 8,
+    "status": "pass",
+    "score": 91,
+    "mean_iou": 0.516,
+    "min_iou": 0.478,
+    "mean_col": 0.894,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "9": {
+    "id": 9,
+    "status": "pass",
+    "score": 98,
+    "mean_iou": 0.788,
+    "min_iou": 0.771,
+    "mean_col": 0.805,
+    "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
   },
@@ -86,6 +108,19 @@
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
+  },
+  "11": {
+    "id": 11,
+    "status": "warn",
+    "score": 90,
+    "mean_iou": 0.822,
+    "min_iou": 0.677,
+    "mean_col": 0.644,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": [
+      "color_mismatch:0.64"
+    ]
   },
   "12": {
     "id": 12,
@@ -362,6 +397,20 @@
     "border_hits": 0,
     "reasons": []
   },
+  "37": {
+    "id": 37,
+    "status": "fail",
+    "score": 32,
+    "mean_iou": 0.265,
+    "min_iou": 0.138,
+    "mean_col": 0.064,
+    "max_leak": 0.0084,
+    "border_hits": 0,
+    "reasons": [
+      "low_iou:0.26",
+      "color_mismatch:0.06"
+    ]
+  },
   "38": {
     "id": 38,
     "status": "pass",
@@ -417,6 +466,78 @@
     "border_hits": 0,
     "reasons": []
   },
+  "43": {
+    "id": 43,
+    "status": "pass",
+    "score": 100,
+    "reasons": []
+  },
+  "44": {
+    "id": 44,
+    "status": "pass",
+    "score": 96,
+    "mean_iou": 0.588,
+    "min_iou": 0.527,
+    "mean_col": 0.884,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "45": {
+    "id": 45,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.788,
+    "min_iou": 0.776,
+    "mean_col": 0.893,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "46": {
+    "id": 46,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.635,
+    "min_iou": 0.577,
+    "mean_col": 0.887,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "48": {
+    "id": 48,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.886,
+    "min_iou": 0.791,
+    "mean_col": 0.856,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "49": {
+    "id": 49,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.822,
+    "min_iou": 0.778,
+    "mean_col": 0.871,
+    "max_leak": 0.0002,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "50": {
+    "id": 50,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.667,
+    "min_iou": 0.403,
+    "mean_col": 0.96,
+    "max_leak": 0.0002,
+    "border_hits": 0,
+    "reasons": []
+  },
   "51": {
     "id": 51,
     "status": "pass",
@@ -424,6 +545,52 @@
     "mean_iou": 0.91,
     "min_iou": 0.887,
     "mean_col": 0.94,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "52": {
+    "id": 52,
+    "status": "warn",
+    "score": 83,
+    "mean_iou": 0.406,
+    "min_iou": 0.184,
+    "mean_col": 0.945,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": [
+      "low_iou:0.41"
+    ]
+  },
+  "53": {
+    "id": 53,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.968,
+    "min_iou": 0.953,
+    "mean_col": 0.878,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "54": {
+    "id": 54,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.899,
+    "min_iou": 0.872,
+    "mean_col": 0.851,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "55": {
+    "id": 55,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.939,
+    "min_iou": 0.939,
+    "mean_col": 0.983,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -439,13 +606,46 @@
     "border_hits": 0,
     "reasons": []
   },
+  "57": {
+    "id": 57,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.834,
+    "min_iou": 0.819,
+    "mean_col": 0.964,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "58": {
     "id": 58,
     "status": "pass",
-    "score": 93,
-    "mean_iou": 0.921,
-    "min_iou": 0.921,
-    "mean_col": 0.691,
+    "score": 100,
+    "mean_iou": 0.823,
+    "min_iou": 0.823,
+    "mean_col": 0.845,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "59": {
+    "id": 59,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.759,
+    "min_iou": 0.611,
+    "mean_col": 0.986,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "60": {
+    "id": 60,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.786,
+    "min_iou": 0.771,
+    "mean_col": 0.932,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -453,11 +653,66 @@
   "61": {
     "id": 61,
     "status": "pass",
+    "score": 93,
+    "mean_iou": 0.546,
+    "min_iou": 0.3,
+    "mean_col": 0.933,
+    "max_leak": 0.0003,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "62": {
+    "id": 62,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.859,
+    "min_iou": 0.859,
+    "mean_col": 0.985,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "63": {
+    "id": 63,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.915,
+    "min_iou": 0.915,
+    "mean_col": 0.946,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "64": {
+    "id": 64,
+    "status": "pass",
     "score": 94,
-    "mean_iou": 0.563,
-    "min_iou": 0.389,
-    "mean_col": 0.959,
-    "max_leak": 0.0002,
+    "mean_iou": 0.922,
+    "min_iou": 0.922,
+    "mean_col": 0.722,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "65": {
+    "id": 65,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.901,
+    "min_iou": 0.901,
+    "mean_col": 0.94,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "66": {
+    "id": 66,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.634,
+    "min_iou": 0.527,
+    "mean_col": 0.987,
+    "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
   },
@@ -468,6 +723,28 @@
     "mean_iou": 0.89,
     "min_iou": 0.89,
     "mean_col": 0.713,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "68": {
+    "id": 68,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.938,
+    "min_iou": 0.938,
+    "mean_col": 0.886,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "69": {
+    "id": 69,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.752,
+    "min_iou": 0.752,
+    "mean_col": 0.944,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -500,10 +777,10 @@
   "72": {
     "id": 72,
     "status": "pass",
-    "score": 99,
-    "mean_iou": 0.874,
-    "min_iou": 0.859,
-    "mean_col": 0.822,
+    "score": 100,
+    "mean_iou": 0.779,
+    "min_iou": 0.734,
+    "mean_col": 0.857,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -511,24 +788,58 @@
   "73": {
     "id": 73,
     "status": "warn",
-    "score": 91,
-    "mean_iou": 0.665,
-    "min_iou": 0.6,
-    "mean_col": 0.658,
+    "score": 76,
+    "mean_iou": 0.442,
+    "min_iou": 0.08,
+    "mean_col": 0.65,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": [
-      "color_mismatch:0.66"
+      "frame_4_shift_iou:0.08",
+      "color_mismatch:0.65"
     ]
+  },
+  "74": {
+    "id": 74,
+    "status": "pass",
+    "score": 98,
+    "mean_iou": 0.658,
+    "min_iou": 0.658,
+    "mean_col": 0.803,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "75": {
+    "id": 75,
+    "status": "pass",
+    "score": 97,
+    "mean_iou": 0.851,
+    "min_iou": 0.851,
+    "mean_col": 0.788,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "76": {
+    "id": 76,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.772,
+    "min_iou": 0.747,
+    "mean_col": 0.944,
+    "max_leak": 0.0006,
+    "border_hits": 0,
+    "reasons": []
   },
   "77": {
     "id": 77,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.765,
-    "min_iou": 0.74,
-    "mean_col": 0.885,
-    "max_leak": 0.0001,
+    "mean_iou": 0.8,
+    "min_iou": 0.767,
+    "mean_col": 0.957,
+    "max_leak": 0.0003,
     "border_hits": 0,
     "reasons": []
   },
@@ -540,6 +851,17 @@
     "min_iou": 0.79,
     "mean_col": 0.746,
     "max_leak": 0.0008,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "79": {
+    "id": 79,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.889,
+    "min_iou": 0.859,
+    "mean_col": 0.959,
+    "max_leak": 0.0001,
     "border_hits": 0,
     "reasons": []
   },
@@ -587,6 +909,17 @@
     "border_hits": 0,
     "reasons": []
   },
+  "84": {
+    "id": 84,
+    "status": "pass",
+    "score": 98,
+    "mean_iou": 0.821,
+    "min_iou": 0.703,
+    "mean_col": 0.81,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "85": {
     "id": 85,
     "status": "pass",
@@ -594,6 +927,39 @@
     "mean_iou": 0.538,
     "min_iou": 0.478,
     "mean_col": 0.756,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "86": {
+    "id": 86,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.966,
+    "min_iou": 0.966,
+    "mean_col": 0.966,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "87": {
+    "id": 87,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.818,
+    "min_iou": 0.818,
+    "mean_col": 0.938,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "88": {
+    "id": 88,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.856,
+    "min_iou": 0.856,
+    "mean_col": 0.894,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -620,6 +986,28 @@
     "border_hits": 0,
     "reasons": []
   },
+  "91": {
+    "id": 91,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.929,
+    "min_iou": 0.903,
+    "mean_col": 0.823,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "92": {
+    "id": 92,
+    "status": "pass",
+    "score": 97,
+    "mean_iou": 0.83,
+    "min_iou": 0.794,
+    "mean_col": 0.792,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "93": {
     "id": 93,
     "status": "pass",
@@ -639,6 +1027,28 @@
     "min_iou": 0.88,
     "mean_col": 0.81,
     "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "95": {
+    "id": 95,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.761,
+    "min_iou": 0.711,
+    "mean_col": 0.969,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "96": {
+    "id": 96,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.798,
+    "min_iou": 0.682,
+    "mean_col": 0.963,
+    "max_leak": 0.0006,
     "border_hits": 0,
     "reasons": []
   },
@@ -730,6 +1140,17 @@
     "border_hits": 0,
     "reasons": []
   },
+  "105": {
+    "id": 105,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.884,
+    "min_iou": 0.755,
+    "mean_col": 0.963,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "106": {
     "id": 106,
     "status": "pass",
@@ -737,6 +1158,17 @@
     "mean_iou": 0.874,
     "min_iou": 0.806,
     "mean_col": 0.921,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "107": {
+    "id": 107,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.874,
+    "min_iou": 0.812,
+    "mean_col": 0.97,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -760,6 +1192,17 @@
     "min_iou": 0.736,
     "mean_col": 0.855,
     "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "110": {
+    "id": 110,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.873,
+    "min_iou": 0.78,
+    "mean_col": 0.936,
+    "max_leak": 0.0005,
     "border_hits": 0,
     "reasons": []
   },
@@ -851,6 +1294,17 @@
     "border_hits": 0,
     "reasons": []
   },
+  "119": {
+    "id": 119,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.836,
+    "min_iou": 0.814,
+    "mean_col": 0.959,
+    "max_leak": 0.0001,
+    "border_hits": 0,
+    "reasons": []
+  },
   "120": {
     "id": 120,
     "status": "pass",
@@ -873,18 +1327,27 @@
     "border_hits": 0,
     "reasons": []
   },
+  "122": {
+    "id": 122,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.762,
+    "min_iou": 0.561,
+    "mean_col": 0.914,
+    "max_leak": 0.0004,
+    "border_hits": 0,
+    "reasons": []
+  },
   "123": {
     "id": 123,
-    "status": "warn",
-    "score": 91,
-    "mean_iou": 0.767,
-    "min_iou": 0.716,
-    "mean_col": 0.658,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.811,
+    "min_iou": 0.768,
+    "mean_col": 0.851,
     "max_leak": 0.0,
     "border_hits": 0,
-    "reasons": [
-      "color_mismatch:0.66"
-    ]
+    "reasons": []
   },
   "124": {
     "id": 124,
@@ -912,8 +1375,8 @@
     "id": 126,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.771,
-    "min_iou": 0.607,
+    "mean_iou": 0.767,
+    "min_iou": 0.594,
     "mean_col": 0.888,
     "max_leak": 0.0,
     "border_hits": 0,
@@ -963,6 +1426,28 @@
     "border_hits": 0,
     "reasons": []
   },
+  "131": {
+    "id": 131,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.792,
+    "min_iou": 0.723,
+    "mean_col": 0.969,
+    "max_leak": 0.0001,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "132": {
+    "id": 132,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.916,
+    "min_iou": 0.835,
+    "mean_col": 0.828,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "133": {
     "id": 133,
     "status": "pass",
@@ -981,6 +1466,17 @@
     "mean_iou": 0.848,
     "min_iou": 0.772,
     "mean_col": 0.87,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "135": {
+    "id": 135,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.876,
+    "min_iou": 0.796,
+    "mean_col": 0.928,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -1015,6 +1511,17 @@
     "min_iou": 0.821,
     "mean_col": 0.927,
     "max_leak": 0.0015,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "139": {
+    "id": 139,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.915,
+    "min_iou": 0.878,
+    "mean_col": 0.921,
+    "max_leak": 0.0016,
     "border_hits": 0,
     "reasons": []
   },
@@ -1130,6 +1637,28 @@
     "border_hits": 0,
     "reasons": []
   },
+  "150": {
+    "id": 150,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.875,
+    "min_iou": 0.853,
+    "mean_col": 0.938,
+    "max_leak": 0.0002,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "151": {
+    "id": 151,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.847,
+    "min_iou": 0.803,
+    "mean_col": 0.915,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "152": {
     "id": 152,
     "status": "warn",
@@ -1200,16 +1729,14 @@
   },
   "168": {
     "id": 168,
-    "status": "warn",
-    "score": 81,
-    "mean_iou": 0.399,
-    "min_iou": 0.399,
+    "status": "pass",
+    "score": 98,
+    "mean_iou": 0.865,
+    "min_iou": 0.865,
     "mean_col": 0.814,
     "max_leak": 0.0,
     "border_hits": 0,
-    "reasons": [
-      "low_iou:0.40"
-    ]
+    "reasons": []
   },
   "169": {
     "id": 169,
@@ -1324,10 +1851,10 @@
   "186": {
     "id": 186,
     "status": "pass",
-    "score": 81,
-    "mean_iou": 0.424,
-    "min_iou": 0.424,
-    "mean_col": 0.783,
+    "score": 95,
+    "mean_iou": 0.579,
+    "min_iou": 0.579,
+    "mean_col": 0.927,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -1380,8 +1907,8 @@
     "id": 200,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.76,
-    "min_iou": 0.688,
+    "mean_iou": 0.731,
+    "min_iou": 0.615,
     "mean_col": 0.899,
     "max_leak": 0.0,
     "border_hits": 0,
@@ -1391,9 +1918,9 @@
     "id": 201,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.66,
+    "mean_iou": 0.665,
     "min_iou": 0.557,
-    "mean_col": 0.854,
+    "mean_col": 0.851,
     "max_leak": 0.0009,
     "border_hits": 0,
     "reasons": []
@@ -1402,9 +1929,9 @@
     "id": 202,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.751,
-    "min_iou": 0.677,
-    "mean_col": 0.893,
+    "mean_iou": 0.75,
+    "min_iou": 0.705,
+    "mean_col": 0.889,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -1571,9 +2098,9 @@
     "id": 219,
     "status": "pass",
     "score": 96,
-    "mean_iou": 0.743,
-    "min_iou": 0.645,
-    "mean_col": 0.767,
+    "mean_iou": 0.715,
+    "min_iou": 0.619,
+    "mean_col": 0.771,
     "max_leak": 0.0004,
     "border_hits": 0,
     "reasons": []
@@ -1582,9 +2109,9 @@
     "id": 221,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.784,
-    "min_iou": 0.61,
-    "mean_col": 0.905,
+    "mean_iou": 0.763,
+    "min_iou": 0.673,
+    "mean_col": 0.904,
     "max_leak": 0.0002,
     "border_hits": 0,
     "reasons": []
@@ -1604,9 +2131,9 @@
     "id": 224,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.7,
-    "min_iou": 0.56,
-    "mean_col": 0.883,
+    "mean_iou": 0.669,
+    "min_iou": 0.558,
+    "mean_col": 0.88,
     "max_leak": 0.0001,
     "border_hits": 0,
     "reasons": []
@@ -1680,11 +2207,11 @@
   "240": {
     "id": 240,
     "status": "pass",
-    "score": 98,
-    "mean_iou": 0.653,
-    "min_iou": 0.382,
-    "mean_col": 0.918,
-    "max_leak": 0.0034,
+    "score": 97,
+    "mean_iou": 0.607,
+    "min_iou": 0.392,
+    "mean_col": 0.945,
+    "max_leak": 0.0006,
     "border_hits": 0,
     "reasons": []
   },
@@ -1702,10 +2229,10 @@
   "243": {
     "id": 243,
     "status": "pass",
-    "score": 87,
-    "mean_iou": 0.462,
-    "min_iou": 0.462,
-    "mean_col": 0.925,
+    "score": 100,
+    "mean_iou": 0.736,
+    "min_iou": 0.736,
+    "mean_col": 0.93,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -1746,10 +2273,10 @@
   "248": {
     "id": 248,
     "status": "pass",
-    "score": 99,
-    "mean_iou": 0.826,
-    "min_iou": 0.651,
-    "mean_col": 0.845,
+    "score": 88,
+    "mean_iou": 0.488,
+    "min_iou": 0.399,
+    "mean_col": 0.846,
     "max_leak": 0.0006,
     "border_hits": 0,
     "reasons": []
@@ -1769,7 +2296,7 @@
     "id": 253,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.659,
+    "mean_iou": 0.648,
     "min_iou": 0.627,
     "mean_col": 0.946,
     "max_leak": 0.0,
@@ -1793,9 +2320,9 @@
     "id": 264,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.952,
+    "mean_iou": 0.95,
     "min_iou": 0.945,
-    "mean_col": 0.887,
+    "mean_col": 0.888,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -2114,14 +2641,25 @@
     "border_hits": 0,
     "reasons": []
   },
+  "305": {
+    "id": 305,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.927,
+    "min_iou": 0.926,
+    "mean_col": 0.859,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "306": {
     "id": 306,
     "status": "pass",
     "score": 94,
-    "mean_iou": 0.788,
-    "min_iou": 0.692,
-    "mean_col": 0.722,
-    "max_leak": 0.0001,
+    "mean_iou": 0.778,
+    "min_iou": 0.731,
+    "mean_col": 0.723,
+    "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
   },
@@ -2129,9 +2667,9 @@
     "id": 307,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.785,
-    "min_iou": 0.678,
-    "mean_col": 0.866,
+    "mean_iou": 0.778,
+    "min_iou": 0.677,
+    "mean_col": 0.864,
     "max_leak": 0.0007,
     "border_hits": 0,
     "reasons": []
@@ -2139,10 +2677,10 @@
   "308": {
     "id": 308,
     "status": "pass",
-    "score": 87,
-    "mean_iou": 0.531,
-    "min_iou": 0.531,
-    "mean_col": 0.745,
+    "score": 93,
+    "mean_iou": 0.559,
+    "min_iou": 0.559,
+    "mean_col": 0.827,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -2215,6 +2753,17 @@
     "border_hits": 0,
     "reasons": []
   },
+  "316": {
+    "id": 316,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.923,
+    "min_iou": 0.888,
+    "mean_col": 0.836,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "318": {
     "id": 318,
     "status": "pass",
@@ -2229,11 +2778,22 @@
   "319": {
     "id": 319,
     "status": "pass",
-    "score": 96,
-    "mean_iou": 0.813,
-    "min_iou": 0.698,
-    "mean_col": 0.77,
+    "score": 100,
+    "mean_iou": 0.882,
+    "min_iou": 0.871,
+    "mean_col": 0.873,
     "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "320": {
+    "id": 320,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.923,
+    "min_iou": 0.89,
+    "mean_col": 0.87,
+    "max_leak": 0.0006,
     "border_hits": 0,
     "reasons": []
   },
@@ -2276,8 +2836,8 @@
     "id": 324,
     "status": "warn",
     "score": 91,
-    "mean_iou": 0.725,
-    "min_iou": 0.659,
+    "mean_iou": 0.711,
+    "min_iou": 0.683,
     "mean_col": 0.658,
     "max_leak": 0.0008,
     "border_hits": 0,
@@ -2289,13 +2849,13 @@
     "id": 325,
     "status": "warn",
     "score": 92,
-    "mean_iou": 0.742,
-    "min_iou": 0.697,
-    "mean_col": 0.677,
+    "mean_iou": 0.738,
+    "min_iou": 0.722,
+    "mean_col": 0.674,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": [
-      "color_mismatch:0.68"
+      "color_mismatch:0.67"
     ]
   },
   "326": {
@@ -2320,14 +2880,36 @@
     "border_hits": 0,
     "reasons": []
   },
+  "328": {
+    "id": 328,
+    "status": "pass",
+    "score": 95,
+    "mean_iou": 0.756,
+    "min_iou": 0.634,
+    "mean_col": 0.737,
+    "max_leak": 0.0001,
+    "border_hits": 0,
+    "reasons": []
+  },
   "329": {
     "id": 329,
     "status": "pass",
     "score": 95,
-    "mean_iou": 0.656,
-    "min_iou": 0.599,
-    "mean_col": 0.742,
+    "mean_iou": 0.642,
+    "min_iou": 0.596,
+    "mean_col": 0.752,
     "max_leak": 0.0001,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "340": {
+    "id": 340,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.693,
+    "min_iou": 0.64,
+    "mean_col": 0.876,
+    "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
   },
@@ -2356,10 +2938,10 @@
   "347": {
     "id": 347,
     "status": "pass",
-    "score": 99,
-    "mean_iou": 0.647,
-    "min_iou": 0.556,
-    "mean_col": 0.907,
+    "score": 98,
+    "mean_iou": 0.636,
+    "min_iou": 0.534,
+    "mean_col": 0.908,
     "max_leak": 0.0017,
     "border_hits": 0,
     "reasons": []
@@ -2368,8 +2950,8 @@
     "id": 348,
     "status": "pass",
     "score": 96,
-    "mean_iou": 0.604,
-    "min_iou": 0.554,
+    "mean_iou": 0.597,
+    "min_iou": 0.55,
     "mean_col": 0.961,
     "max_leak": 0.0007,
     "border_hits": 0,
@@ -2408,13 +2990,24 @@
     "border_hits": 0,
     "reasons": []
   },
+  "352": {
+    "id": 352,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.862,
+    "min_iou": 0.73,
+    "mean_col": 0.927,
+    "max_leak": 0.0004,
+    "border_hits": 0,
+    "reasons": []
+  },
   "354": {
     "id": 354,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.775,
-    "min_iou": 0.65,
-    "mean_col": 0.914,
+    "mean_iou": 0.773,
+    "min_iou": 0.702,
+    "mean_col": 0.916,
     "max_leak": 0.0005,
     "border_hits": 0,
     "reasons": []
@@ -2437,6 +3030,17 @@
     "mean_iou": 0.925,
     "min_iou": 0.812,
     "mean_col": 0.782,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "359": {
+    "id": 359,
+    "status": "pass",
+    "score": 86,
+    "mean_iou": 0.525,
+    "min_iou": 0.495,
+    "mean_col": 0.727,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -2520,14 +3124,16 @@
   },
   "370": {
     "id": 370,
-    "status": "pass",
-    "score": 100,
-    "mean_iou": 0.767,
-    "min_iou": 0.723,
-    "mean_col": 0.935,
+    "status": "warn",
+    "score": 93,
+    "mean_iou": 0.551,
+    "min_iou": 0.215,
+    "mean_col": 0.934,
     "max_leak": 0.0004,
     "border_hits": 0,
-    "reasons": []
+    "reasons": [
+      "frame_10_shift_iou:0.22"
+    ]
   },
   "371": {
     "id": 371,
@@ -2597,16 +3203,14 @@
   },
   "380": {
     "id": 380,
-    "status": "warn",
-    "score": 76,
-    "mean_iou": 0.435,
-    "min_iou": 0.417,
-    "mean_col": 0.645,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.79,
+    "min_iou": 0.768,
+    "mean_col": 0.825,
     "max_leak": 0.0,
     "border_hits": 0,
-    "reasons": [
-      "color_mismatch:0.65"
-    ]
+    "reasons": []
   },
   "381": {
     "id": 381,
@@ -2622,10 +3226,10 @@
   "382": {
     "id": 382,
     "status": "pass",
-    "score": 84,
-    "mean_iou": 0.462,
-    "min_iou": 0.462,
-    "mean_col": 0.791,
+    "score": 97,
+    "mean_iou": 0.669,
+    "min_iou": 0.669,
+    "mean_col": 0.788,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -2655,10 +3259,10 @@
   "386": {
     "id": 386,
     "status": "pass",
-    "score": 91,
-    "mean_iou": 0.527,
-    "min_iou": 0.527,
-    "mean_col": 0.964,
+    "score": 94,
+    "mean_iou": 0.561,
+    "min_iou": 0.561,
+    "mean_col": 0.978,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -2699,22 +3303,33 @@
   "391": {
     "id": 391,
     "status": "pass",
-    "score": 98,
-    "mean_iou": 0.834,
-    "min_iou": 0.784,
-    "mean_col": 0.928,
-    "max_leak": 0.0039,
+    "score": 100,
+    "mean_iou": 0.827,
+    "min_iou": 0.778,
+    "mean_col": 0.9,
+    "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
   },
   "392": {
     "id": 392,
     "status": "pass",
-    "score": 99,
+    "score": 100,
     "mean_iou": 0.729,
     "min_iou": 0.598,
-    "mean_col": 0.885,
-    "max_leak": 0.0021,
+    "mean_col": 0.886,
+    "max_leak": 0.0002,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "394": {
+    "id": 394,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.867,
+    "min_iou": 0.866,
+    "mean_col": 0.917,
+    "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
   },
@@ -2797,6 +3412,28 @@
     "border_hits": 0,
     "reasons": []
   },
+  "403": {
+    "id": 403,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.908,
+    "min_iou": 0.874,
+    "mean_col": 0.863,
+    "max_leak": 0.0005,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "404": {
+    "id": 404,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.832,
+    "min_iou": 0.713,
+    "mean_col": 0.836,
+    "max_leak": 0.0003,
+    "border_hits": 0,
+    "reasons": []
+  },
   "405": {
     "id": 405,
     "status": "pass",
@@ -2805,6 +3442,17 @@
     "min_iou": 0.93,
     "mean_col": 0.958,
     "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "406": {
+    "id": 406,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.923,
+    "min_iou": 0.896,
+    "mean_col": 0.824,
+    "max_leak": 0.0005,
     "border_hits": 0,
     "reasons": []
   },
@@ -2843,6 +3491,17 @@
       "color_mismatch:0.67"
     ]
   },
+  "411": {
+    "id": 411,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.835,
+    "min_iou": 0.781,
+    "mean_col": 0.907,
+    "max_leak": 0.0005,
+    "border_hits": 0,
+    "reasons": []
+  },
   "412": {
     "id": 412,
     "status": "pass",
@@ -2857,10 +3516,10 @@
   "414": {
     "id": 414,
     "status": "pass",
-    "score": 100,
-    "mean_iou": 0.832,
-    "min_iou": 0.6,
-    "mean_col": 0.881,
+    "score": 99,
+    "mean_iou": 0.633,
+    "min_iou": 0.466,
+    "mean_col": 0.884,
     "max_leak": 0.0003,
     "border_hits": 0,
     "reasons": []
@@ -3032,24 +3691,22 @@
   },
   "432": {
     "id": 432,
-    "status": "warn",
-    "score": 92,
-    "mean_iou": 0.672,
-    "min_iou": 0.658,
-    "mean_col": 0.69,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.646,
+    "min_iou": 0.635,
+    "mean_col": 0.914,
     "max_leak": 0.0,
     "border_hits": 0,
-    "reasons": [
-      "frame_6_color:0.34"
-    ]
+    "reasons": []
   },
   "433": {
     "id": 433,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.684,
-    "min_iou": 0.609,
-    "mean_col": 0.876,
+    "mean_iou": 0.708,
+    "min_iou": 0.687,
+    "mean_col": 0.901,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3117,6 +3774,17 @@
     "min_iou": 0.755,
     "mean_col": 0.92,
     "max_leak": 0.0018,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "440": {
+    "id": 440,
+    "status": "pass",
+    "score": 97,
+    "mean_iou": 0.613,
+    "min_iou": 0.603,
+    "mean_col": 0.924,
+    "max_leak": 0.0001,
     "border_hits": 0,
     "reasons": []
   },
@@ -3190,8 +3858,8 @@
     "id": 449,
     "status": "pass",
     "score": 96,
-    "mean_iou": 0.833,
-    "min_iou": 0.555,
+    "mean_iou": 0.802,
+    "min_iou": 0.517,
     "mean_col": 0.784,
     "max_leak": 0.0014,
     "border_hits": 0,
@@ -3212,9 +3880,9 @@
     "id": 453,
     "status": "pass",
     "score": 98,
-    "mean_iou": 0.618,
-    "min_iou": 0.361,
-    "mean_col": 0.919,
+    "mean_iou": 0.622,
+    "min_iou": 0.44,
+    "mean_col": 0.92,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3226,6 +3894,17 @@
     "mean_iou": 0.953,
     "min_iou": 0.953,
     "mean_col": 0.82,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "455": {
+    "id": 455,
+    "status": "pass",
+    "score": 95,
+    "mean_iou": 0.765,
+    "min_iou": 0.765,
+    "mean_col": 0.743,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3252,6 +3931,19 @@
     "border_hits": 0,
     "reasons": []
   },
+  "458": {
+    "id": 458,
+    "status": "fail",
+    "score": 73,
+    "mean_iou": 0.322,
+    "min_iou": 0.299,
+    "mean_col": 0.763,
+    "max_leak": 0.0001,
+    "border_hits": 0,
+    "reasons": [
+      "low_iou:0.32"
+    ]
+  },
   "459": {
     "id": 459,
     "status": "pass",
@@ -3274,6 +3966,30 @@
     "border_hits": 0,
     "reasons": []
   },
+  "461": {
+    "id": 461,
+    "status": "warn",
+    "score": 90,
+    "mean_iou": 0.616,
+    "min_iou": 0.56,
+    "mean_col": 0.948,
+    "max_leak": 0.0,
+    "border_hits": 1,
+    "reasons": [
+      "border_box:1f"
+    ]
+  },
+  "463": {
+    "id": 463,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.639,
+    "min_iou": 0.538,
+    "mean_col": 0.96,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "464": {
     "id": 464,
     "status": "pass",
@@ -3281,6 +3997,41 @@
     "mean_iou": 0.927,
     "min_iou": 0.917,
     "mean_col": 0.925,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "465": {
+    "id": 465,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.804,
+    "min_iou": 0.791,
+    "mean_col": 0.89,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "467": {
+    "id": 467,
+    "status": "fail",
+    "score": 75,
+    "mean_iou": 0.294,
+    "min_iou": 0.293,
+    "mean_col": 0.92,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": [
+      "low_iou:0.29"
+    ]
+  },
+  "469": {
+    "id": 469,
+    "status": "pass",
+    "score": 98,
+    "mean_iou": 0.733,
+    "min_iou": 0.729,
+    "mean_col": 0.81,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3307,6 +4058,17 @@
     "border_hits": 0,
     "reasons": []
   },
+  "475": {
+    "id": 475,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.738,
+    "min_iou": 0.606,
+    "mean_col": 0.886,
+    "max_leak": 0.0009,
+    "border_hits": 0,
+    "reasons": []
+  },
   "476": {
     "id": 476,
     "status": "pass",
@@ -3314,6 +4076,17 @@
     "mean_iou": 0.823,
     "min_iou": 0.815,
     "mean_col": 0.837,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "477": {
+    "id": 477,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.77,
+    "min_iou": 0.77,
+    "mean_col": 0.963,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3342,6 +4115,39 @@
       "frame_4_shift_iou:0.03"
     ]
   },
+  "481": {
+    "id": 481,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.769,
+    "min_iou": 0.769,
+    "mean_col": 0.949,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "482": {
+    "id": 482,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.633,
+    "min_iou": 0.633,
+    "mean_col": 0.974,
+    "max_leak": 0.0001,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "483": {
+    "id": 483,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.72,
+    "min_iou": 0.72,
+    "mean_col": 0.962,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "484": {
     "id": 484,
     "status": "pass",
@@ -3349,6 +4155,17 @@
     "mean_iou": 0.91,
     "min_iou": 0.91,
     "mean_col": 0.909,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "485": {
+    "id": 485,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.95,
+    "min_iou": 0.934,
+    "mean_col": 0.973,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3364,13 +4181,24 @@
     "border_hits": 0,
     "reasons": []
   },
+  "487": {
+    "id": 487,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.806,
+    "min_iou": 0.806,
+    "mean_col": 0.837,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "488": {
     "id": 488,
     "status": "pass",
-    "score": 91,
-    "mean_iou": 0.527,
-    "min_iou": 0.488,
-    "mean_col": 0.842,
+    "score": 92,
+    "mean_iou": 0.544,
+    "min_iou": 0.474,
+    "mean_col": 0.843,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3378,11 +4206,11 @@
   "489": {
     "id": 489,
     "status": "pass",
-    "score": 99,
-    "mean_iou": 0.934,
-    "min_iou": 0.867,
-    "mean_col": 0.928,
-    "max_leak": 0.001,
+    "score": 100,
+    "mean_iou": 0.86,
+    "min_iou": 0.576,
+    "mean_col": 0.927,
+    "max_leak": 0.0009,
     "border_hits": 0,
     "reasons": []
   },
@@ -3401,14 +4229,16 @@
   },
   "491": {
     "id": 491,
-    "status": "pass",
-    "score": 95,
-    "mean_iou": 0.582,
-    "min_iou": 0.277,
-    "mean_col": 0.893,
+    "status": "warn",
+    "score": 92,
+    "mean_iou": 0.54,
+    "min_iou": 0.167,
+    "mean_col": 0.892,
     "max_leak": 0.0003,
     "border_hits": 0,
-    "reasons": []
+    "reasons": [
+      "frame_7_shift_iou:0.17"
+    ]
   },
   "492": {
     "id": 492,
@@ -3421,12 +4251,23 @@
     "border_hits": 0,
     "reasons": []
   },
+  "493": {
+    "id": 493,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.868,
+    "min_iou": 0.778,
+    "mean_col": 0.846,
+    "max_leak": 0.0004,
+    "border_hits": 0,
+    "reasons": []
+  },
   "494": {
     "id": 494,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.863,
-    "min_iou": 0.707,
+    "mean_iou": 0.84,
+    "min_iou": 0.712,
     "mean_col": 0.939,
     "max_leak": 0.0,
     "border_hits": 0,
@@ -3440,6 +4281,28 @@
     "min_iou": 0.874,
     "mean_col": 0.94,
     "max_leak": 0.0011,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "496": {
+    "id": 496,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.881,
+    "min_iou": 0.79,
+    "mean_col": 0.938,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "497": {
+    "id": 497,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.884,
+    "min_iou": 0.837,
+    "mean_col": 0.957,
+    "max_leak": 0.0008,
     "border_hits": 0,
     "reasons": []
   },
@@ -3483,7 +4346,7 @@
     "mean_iou": 0.845,
     "min_iou": 0.78,
     "mean_col": 0.979,
-    "max_leak": 0.0002,
+    "max_leak": 0.0001,
     "border_hits": 0,
     "reasons": []
   },
@@ -3512,9 +4375,9 @@
   "505": {
     "id": 505,
     "status": "pass",
-    "score": 95,
-    "mean_iou": 0.573,
-    "min_iou": 0.472,
+    "score": 94,
+    "mean_iou": 0.559,
+    "min_iou": 0.559,
     "mean_col": 0.911,
     "max_leak": 0.0,
     "border_hits": 0,
@@ -3527,6 +4390,50 @@
     "mean_iou": 0.757,
     "min_iou": 0.751,
     "mean_col": 0.853,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "507": {
+    "id": 507,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.862,
+    "min_iou": 0.855,
+    "mean_col": 0.937,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "508": {
+    "id": 508,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.8,
+    "min_iou": 0.715,
+    "mean_col": 0.894,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "509": {
+    "id": 509,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.734,
+    "min_iou": 0.709,
+    "mean_col": 0.822,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "510": {
+    "id": 510,
+    "status": "pass",
+    "score": 96,
+    "mean_iou": 0.765,
+    "min_iou": 0.747,
+    "mean_col": 0.758,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3570,7 +4477,7 @@
     "score": 100,
     "mean_iou": 0.728,
     "min_iou": 0.658,
-    "mean_col": 0.933,
+    "mean_col": 0.934,
     "max_leak": 0.0007,
     "border_hits": 0,
     "reasons": []
@@ -3579,10 +4486,10 @@
     "id": 515,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.744,
-    "min_iou": 0.578,
-    "mean_col": 0.883,
-    "max_leak": 0.0004,
+    "mean_iou": 0.714,
+    "min_iou": 0.584,
+    "mean_col": 0.889,
+    "max_leak": 0.0002,
     "border_hits": 0,
     "reasons": []
   },
@@ -3594,6 +4501,39 @@
     "min_iou": 0.538,
     "mean_col": 0.924,
     "max_leak": 0.0004,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "517": {
+    "id": 517,
+    "status": "pass",
+    "score": 95,
+    "mean_iou": 0.885,
+    "min_iou": 0.885,
+    "mean_col": 0.745,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "518": {
+    "id": 518,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.932,
+    "min_iou": 0.932,
+    "mean_col": 0.985,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "519": {
+    "id": 519,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.827,
+    "min_iou": 0.818,
+    "mean_col": 0.958,
+    "max_leak": 0.0001,
     "border_hits": 0,
     "reasons": []
   },
@@ -3624,10 +4564,10 @@
   "522": {
     "id": 522,
     "status": "pass",
-    "score": 99,
-    "mean_iou": 0.829,
-    "min_iou": 0.808,
-    "mean_col": 0.961,
+    "score": 95,
+    "mean_iou": 0.589,
+    "min_iou": 0.326,
+    "mean_col": 0.959,
     "max_leak": 0.0018,
     "border_hits": 0,
     "reasons": []
@@ -3639,6 +4579,17 @@
     "mean_iou": 0.93,
     "min_iou": 0.93,
     "mean_col": 0.756,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "524": {
+    "id": 524,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.86,
+    "min_iou": 0.86,
+    "mean_col": 0.984,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3690,15 +4641,15 @@
   "529": {
     "id": 529,
     "status": "warn",
-    "score": 93,
-    "mean_iou": 0.628,
+    "score": 92,
+    "mean_iou": 0.703,
     "min_iou": 0.0,
-    "mean_col": 0.861,
-    "max_leak": 0.0106,
+    "mean_col": 0.874,
+    "max_leak": 0.0153,
     "border_hits": 0,
     "reasons": [
       "frame_16_shift_iou:0.00",
-      "frame_16_color:0.51"
+      "chroma_leak:1.5%"
     ]
   },
   "530": {
@@ -3709,6 +4660,39 @@
     "min_iou": 0.575,
     "mean_col": 0.817,
     "max_leak": 0.0003,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "531": {
+    "id": 531,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.701,
+    "min_iou": 0.578,
+    "mean_col": 0.928,
+    "max_leak": 0.0002,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "532": {
+    "id": 532,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.7,
+    "min_iou": 0.57,
+    "mean_col": 0.855,
+    "max_leak": 0.0002,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "533": {
+    "id": 533,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.764,
+    "min_iou": 0.58,
+    "mean_col": 0.933,
+    "max_leak": 0.0004,
     "border_hits": 0,
     "reasons": []
   },
@@ -3770,10 +4754,10 @@
   "539": {
     "id": 539,
     "status": "pass",
-    "score": 100,
-    "mean_iou": 0.711,
-    "min_iou": 0.684,
-    "mean_col": 0.903,
+    "score": 92,
+    "mean_iou": 0.541,
+    "min_iou": 0.487,
+    "mean_col": 0.878,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3802,6 +4786,19 @@
     "border_hits": 0,
     "reasons": []
   },
+  "543": {
+    "id": 543,
+    "status": "warn",
+    "score": 99,
+    "mean_iou": 0.724,
+    "min_iou": 0.127,
+    "mean_col": 0.936,
+    "max_leak": 0.0018,
+    "border_hits": 0,
+    "reasons": [
+      "frame_5_shift_iou:0.13"
+    ]
+  },
   "544": {
     "id": 544,
     "status": "pass",
@@ -3816,10 +4813,10 @@
   "545": {
     "id": 545,
     "status": "pass",
-    "score": 97,
-    "mean_iou": 0.599,
-    "min_iou": 0.376,
-    "mean_col": 0.943,
+    "score": 95,
+    "mean_iou": 0.574,
+    "min_iou": 0.383,
+    "mean_col": 0.948,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3831,6 +4828,17 @@
     "mean_iou": 0.927,
     "min_iou": 0.924,
     "mean_col": 0.813,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "547": {
+    "id": 547,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.872,
+    "min_iou": 0.84,
+    "mean_col": 0.929,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3849,10 +4857,10 @@
   "549": {
     "id": 549,
     "status": "pass",
-    "score": 100,
-    "mean_iou": 0.645,
-    "min_iou": 0.517,
-    "mean_col": 0.94,
+    "score": 95,
+    "mean_iou": 0.574,
+    "min_iou": 0.45,
+    "mean_col": 0.945,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -3905,9 +4913,9 @@
     "id": 554,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.893,
-    "min_iou": 0.826,
-    "mean_col": 0.895,
+    "mean_iou": 0.868,
+    "min_iou": 0.791,
+    "mean_col": 0.898,
     "max_leak": 0.0007,
     "border_hits": 0,
     "reasons": []
@@ -4002,6 +5010,17 @@
     "border_hits": 0,
     "reasons": []
   },
+  "563": {
+    "id": 563,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.889,
+    "min_iou": 0.868,
+    "mean_col": 0.934,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "564": {
     "id": 564,
     "status": "pass",
@@ -4027,10 +5046,10 @@
   "566": {
     "id": 566,
     "status": "pass",
-    "score": 94,
-    "mean_iou": 0.564,
-    "min_iou": 0.413,
-    "mean_col": 0.931,
+    "score": 100,
+    "mean_iou": 0.692,
+    "min_iou": 0.656,
+    "mean_col": 0.941,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -4048,27 +5067,45 @@
   },
   "568": {
     "id": 568,
-    "status": "warn",
-    "score": 86,
-    "mean_iou": 0.64,
-    "min_iou": 0.207,
-    "mean_col": 0.706,
-    "max_leak": 0.0125,
+    "status": "pass",
+    "score": 96,
+    "mean_iou": 0.637,
+    "min_iou": 0.265,
+    "mean_col": 0.821,
+    "max_leak": 0.0039,
     "border_hits": 0,
-    "reasons": [
-      "frame_14_shift_iou:0.21",
-      "frame_12_color:0.00",
-      "chroma_leak:1.2%"
-    ]
+    "reasons": []
   },
   "569": {
     "id": 569,
     "status": "pass",
-    "score": 92,
-    "mean_iou": 0.551,
-    "min_iou": 0.389,
+    "score": 86,
+    "mean_iou": 0.455,
+    "min_iou": 0.405,
     "mean_col": 0.962,
-    "max_leak": 0.0019,
+    "max_leak": 0.0016,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "570": {
+    "id": 570,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.878,
+    "min_iou": 0.823,
+    "mean_col": 0.964,
+    "max_leak": 0.0005,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "571": {
+    "id": 571,
+    "status": "pass",
+    "score": 98,
+    "mean_iou": 0.649,
+    "min_iou": 0.649,
+    "mean_col": 0.957,
+    "max_leak": 0.0039,
     "border_hits": 0,
     "reasons": []
   },
@@ -4079,6 +5116,17 @@
     "mean_iou": 0.783,
     "min_iou": 0.771,
     "mean_col": 0.936,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "573": {
+    "id": 573,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.804,
+    "min_iou": 0.785,
+    "mean_col": 0.993,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -4160,6 +5208,28 @@
     "border_hits": 0,
     "reasons": []
   },
+  "583": {
+    "id": 583,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.651,
+    "min_iou": 0.651,
+    "mean_col": 0.97,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "584": {
+    "id": 584,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.693,
+    "min_iou": 0.693,
+    "mean_col": 0.913,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "585": {
     "id": 585,
     "status": "warn",
@@ -4172,6 +5242,17 @@
     "reasons": [
       "color_mismatch:0.63"
     ]
+  },
+  "586": {
+    "id": 586,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.93,
+    "min_iou": 0.867,
+    "mean_col": 0.955,
+    "max_leak": 0.0006,
+    "border_hits": 0,
+    "reasons": []
   },
   "587": {
     "id": 587,
@@ -4209,18 +5290,40 @@
     "border_hits": 0,
     "reasons": []
   },
+  "590": {
+    "id": 590,
+    "status": "pass",
+    "score": 99,
+    "mean_iou": 0.722,
+    "min_iou": 0.548,
+    "mean_col": 0.869,
+    "max_leak": 0.0015,
+    "border_hits": 0,
+    "reasons": []
+  },
   "591": {
     "id": 591,
     "status": "warn",
-    "score": 87,
-    "mean_iou": 0.511,
-    "min_iou": 0.141,
-    "mean_col": 0.861,
+    "score": 81,
+    "mean_iou": 0.417,
+    "min_iou": 0.084,
+    "mean_col": 0.866,
     "max_leak": 0.0061,
     "border_hits": 0,
     "reasons": [
-      "frame_11_shift_iou:0.14"
+      "low_iou:0.42"
     ]
+  },
+  "592": {
+    "id": 592,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.742,
+    "min_iou": 0.742,
+    "mean_col": 0.989,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
   },
   "593": {
     "id": 593,
@@ -4242,6 +5345,17 @@
     "mean_iou": 0.722,
     "min_iou": 0.574,
     "mean_col": 0.922,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "595": {
+    "id": 595,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.762,
+    "min_iou": 0.762,
+    "mean_col": 0.858,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -4345,6 +5459,19 @@
     "border_hits": 0,
     "reasons": []
   },
+  "607": {
+    "id": 607,
+    "status": "warn",
+    "score": 72,
+    "mean_iou": 0.474,
+    "min_iou": 0.297,
+    "mean_col": 0.931,
+    "max_leak": 0.0004,
+    "border_hits": 2,
+    "reasons": [
+      "border_box:2f"
+    ]
+  },
   "608": {
     "id": 608,
     "status": "pass",
@@ -4378,13 +5505,37 @@
     "border_hits": 0,
     "reasons": []
   },
+  "612": {
+    "id": 612,
+    "status": "warn",
+    "score": 66,
+    "mean_iou": 0.421,
+    "min_iou": 0.421,
+    "mean_col": 0.696,
+    "max_leak": 0.0213,
+    "border_hits": 0,
+    "reasons": [
+      "chroma_leak:2.1%"
+    ]
+  },
+  "615": {
+    "id": 615,
+    "status": "pass",
+    "score": 100,
+    "mean_iou": 0.79,
+    "min_iou": 0.768,
+    "mean_col": 0.892,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
   "616": {
     "id": 616,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.853,
-    "min_iou": 0.763,
-    "mean_col": 0.897,
+    "mean_iou": 0.835,
+    "min_iou": 0.785,
+    "mean_col": 0.901,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -4395,7 +5546,7 @@
     "score": 98,
     "mean_iou": 0.647,
     "min_iou": 0.602,
-    "mean_col": 0.81,
+    "mean_col": 0.809,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -4440,6 +5591,17 @@
     "mean_iou": 0.863,
     "min_iou": 0.776,
     "mean_col": 0.906,
+    "max_leak": 0.0,
+    "border_hits": 0,
+    "reasons": []
+  },
+  "622": {
+    "id": 622,
+    "status": "pass",
+    "score": 86,
+    "mean_iou": 0.51,
+    "min_iou": 0.51,
+    "mean_col": 0.752,
     "max_leak": 0.0,
     "border_hits": 0,
     "reasons": []
@@ -4548,9 +5710,9 @@
   "632": {
     "id": 632,
     "status": "pass",
-    "score": 97,
-    "mean_iou": 0.615,
-    "min_iou": 0.481,
+    "score": 90,
+    "mean_iou": 0.511,
+    "min_iou": 0.27,
     "mean_col": 0.95,
     "max_leak": 0.0014,
     "border_hits": 0,
@@ -4582,9 +5744,9 @@
     "id": 636,
     "status": "pass",
     "score": 100,
-    "mean_iou": 0.804,
-    "min_iou": 0.733,
-    "mean_col": 0.933,
+    "mean_iou": 0.781,
+    "min_iou": 0.721,
+    "mean_col": 0.939,
     "max_leak": 0.0001,
     "border_hits": 0,
     "reasons": []

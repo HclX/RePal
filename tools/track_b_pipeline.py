@@ -439,15 +439,32 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
     door_evs = []
     ev_pts: list[tuple[int, int]] = []
     active_evs: list[dict] = []
+    ride_ops = {"ride_npc_to", "ride_npc_to_normal", "ride_npc_to_fast"}
     for s in map_scenes:
-        for lbl in trace_reachable_scripts([s.get("script_enter", "")], all_scripts, max_hops=3):
+        scene_script_roots = [s.get("script_enter", "")]
+        for eid in range(s["event_start"], s["event_end"] + 1):
+            e = ev_by_id.get(eid)
+            if not e:
+                continue
+            if e.get("script_trigger"):
+                scene_script_roots.append(e["script_trigger"])
+            if e.get("script_auto"):
+                scene_script_roots.append(e["script_auto"])
+        for lbl in trace_reachable_scripts(scene_script_roots, all_scripts, max_hops=3):
             for st in all_scripts.get(lbl, []):
-                if st.get("op") == "camera_pan":
+                op = st.get("op")
+                if op == "scene_change":
+                    # Stop attributing subsequent coordinates to this map once the script changes scenes
+                    break
+                if op == "camera_pan" or op in ride_ops:
                     args = st.get("args") or [0, 0]
-                    px, py = int(args[0] or 0), int(args[1] or 0)
-                    if 0 <= px < 64 and 0 <= py < 128:
-                        cam_pans.append((px * 32, py * 16))
-                elif st.get("op") == "party_set_pos":
+                    px = st.get("x", args[0] if len(args) > 0 else 0)
+                    py = st.get("y", args[1] if len(args) > 1 else 0)
+                    ph = st.get("h", args[2] if len(args) > 2 else 0)
+                    px, py, ph = int(px or 0), int(py or 0), int(ph or 0)
+                    if 0 <= px < 64 and 0 <= py < 128 and (px > 0 or py > 0):
+                        cam_pans.append((px * 32 + ph * 16, py * 16 + ph * 8))
+                elif op == "party_set_pos":
                     tx = st.get("x") if "x" in st else (st.get("args") or [0])[0]
                     ty = st.get("y") if "y" in st else (st.get("args") or [0, 0])[1]
                     th = (st.get("args") or [0, 0, 0])[2] if len(st.get("args") or []) > 2 else 0

@@ -175,6 +175,7 @@
     </select>
     <button id="copyMdBtn" class="primary">📋 复制返修清单 (Markdown)</button>
     <button id="exportJsonBtn">⬇ 导出 JSON</button>
+    <a href="/tools/mgo_review/assets.html" style="padding:6px 11px;border-radius:6px;background:#1e3a5f;border:1px solid #60a5fa;color:#fff;text-decoration:none;font-weight:600;font-size:13px">🗺️ Maps / 相邻过渡 / Battle →</a>
   </div>
 </header>
 
@@ -236,7 +237,12 @@
         <button class="vbtn" id="mBtnWarn" style="flex:none;padding:5px 12px">⚠️ 需微调</button>
         <button class="vbtn" id="mBtnBad" style="flex:none;padding:5px 12px">❌ 重做</button>
       </div>
-      <input type="text" id="mNote" placeholder="填写审核备注（如：第6帧朝向错误 / 左下角有紫边）..." />
+      <div style="display:flex;gap:8px;align-items:center">
+        <select id="mQuickIssue" style="flex:none;max-width:260px">
+          <option value="">+ 常见问题快捷填入...</option>
+        </select>
+        <input type="text" id="mNote" style="flex:1" placeholder="填写审核备注（如：第6帧朝向错误 / 左下角有紫边）..." />
+      </div>
 
       <div class="anim-panel">
         <div class="anim-box bg-checker" id="animBox1x">
@@ -267,6 +273,28 @@
 const STORAGE_KEY = "repal_mgo_reviews_v1";
 const ASSET_BASE = "/site/assets/graphics/mgo";
 const CACHE_BUST = Date.now();
+const QUICK_ISSUES = [
+  "inconsistent size between frames",
+  "inconsistent position between frames",
+  "purple fringe / chroma leak",
+  "ground shadow not removed",
+  "color or detail mismatch",
+  "low resolution / blurry",
+];
+function quickIssueOptionsHtml() {
+  return `<option value="">+ 常见问题...</option>` +
+    QUICK_ISSUES.map(s => `<option value="${s}">${s}</option>`).join("");
+}
+function applyQuickIssue(id, issueText, noteInputEl) {
+  if (!issueText) return;
+  const cur = (getReview(id).note || "").trim();
+  const parts = cur ? cur.split(/\s*;\s*/).filter(Boolean) : [];
+  if (!parts.includes(issueText)) parts.push(issueText);
+  const next = parts.join("; ");
+  setNote(id, next);
+  if (noteInputEl) noteInputEl.value = next;
+  if (!getReview(id).verdict) setVerdict(id, "warn");
+}
 
 let allItems = [];
 let filteredItems = [];
@@ -446,7 +474,10 @@ function renderGrid() {
           <button class="vbtn ${rev.verdict==='warn'?'on-warn':''}" data-v="warn">⚠️ 微调</button>
           <button class="vbtn ${rev.verdict==='bad'?'on-bad':''}" data-v="bad">❌ 重做</button>
         </div>
-        <input class="note-in" type="text" placeholder="备注（回车或失焦自动保存）..." value="${(rev.note||'').replace(/"/g,'&quot;')}" />
+        <div style="display:flex;gap:6px;align-items:center">
+          <select class="quick-issue" style="width:120px;flex:none;font-size:12px;padding:4px 6px">${quickIssueOptionsHtml()}</select>
+          <input class="note-in" style="flex:1;min-width:0" type="text" placeholder="备注（回车或失焦自动保存）..." value="${(rev.note||'').replace(/"/g,'&quot;')}" />
+        </div>
       </div>
     `;
     card.querySelector(".preview-row").onclick = () => openModal(idx);
@@ -456,6 +487,12 @@ function renderGrid() {
     const noteEl = card.querySelector(".note-in");
     noteEl.onchange = () => setNote(it.id, noteEl.value);
     noteEl.onclick = (e) => e.stopPropagation();
+    const qiEl = card.querySelector(".quick-issue");
+    qiEl.onclick = (e) => e.stopPropagation();
+    qiEl.onchange = () => {
+      applyQuickIssue(it.id, qiEl.value, noteEl);
+      qiEl.value = "";
+    };
 
     card._item = it;
     thumbObserver.observe(card);
@@ -593,11 +630,18 @@ document.getElementById("mBtnOk").onclick = () => setVerdict(filteredItems[modal
 document.getElementById("mBtnWarn").onclick = () => setVerdict(filteredItems[modalIdx].id, "warn");
 document.getElementById("mBtnBad").onclick = () => setVerdict(filteredItems[modalIdx].id, "bad");
 document.getElementById("mNote").onchange = (e) => setNote(filteredItems[modalIdx].id, e.target.value);
+const mQuickIssueEl = document.getElementById("mQuickIssue");
+mQuickIssueEl.innerHTML = quickIssueOptionsHtml();
+mQuickIssueEl.onchange = () => {
+  if (modalIdx < 0) return;
+  applyQuickIssue(filteredItems[modalIdx].id, mQuickIssueEl.value, document.getElementById("mNote"));
+  mQuickIssueEl.value = "";
+};
 
 document.addEventListener("keydown", (e) => {
   if (modalIdx < 0) return;
   if (e.key === "Escape") closeModal();
-  if (document.activeElement.tagName === "INPUT") return;
+  if (["INPUT", "SELECT"].includes(document.activeElement.tagName)) return;
   if (e.key === "ArrowLeft") document.getElementById("btnPrevFrame").click();
   if (e.key === "ArrowRight") document.getElementById("btnNextFrame").click();
   if (e.key === " ") { e.preventDefault(); document.getElementById("btnPlayPause").click(); }

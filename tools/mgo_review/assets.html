@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RePal Unified Asset Review — Maps, Transitions &amp; Battle</title>
+  <style>
+    :root {
+      --bg: #111318; --panel: #1a1d24; --border: #2a2f3a; --text: #e6eaf2; --muted: #8b95a7;
+      --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; --accent: #60a5fa;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header {
+      position: sticky; top: 0; z-index: 30; background: #14171f; border-bottom: 1px solid var(--border);
+      padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    }
+    .nav-tabs { display: flex; gap: 6px; align-items: center; }
+    .tab-btn, a.tab-link {
+      padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
+      color: var(--text); cursor: pointer; text-decoration: none; font-weight: 600; font-size: 13px;
+    }
+    .tab-btn.active { background: #1e3a5f; border-color: var(--accent); color: #fff; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
+    input[type="search"], select {
+      background: #0d0f14; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 9px; font-size: 13px;
+    }
+    .stats { font-size: 12px; color: var(--muted); }
+    main { padding: 14px 16px 40px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 14px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+      display: flex; flex-direction: column;
+    }
+    .card.verdict-ok { border-color: rgba(34,197,94,.45); }
+    .card.verdict-warn { border-color: rgba(245,158,11,.7); }
+    .card.verdict-bad { border-color: rgba(239,68,68,.85); }
+    .card-head {
+      padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .card-title { font-weight: 700; font-size: 13px; }
+    .card-sub { font-size: 11px; color: var(--muted); }
+    .pair {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: #090b0f; padding: 6px; cursor: zoom-in;
+    }
+    .pair-col { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+    .pair-label { font-size: 11px; color: var(--muted); }
+    .pair img {
+      width: 100%; height: 240px; object-fit: contain; background: #000; border-radius: 4px;
+    }
+    .pair img.pixel { image-rendering: pixelated; }
+    .card-foot { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; border-top: 1px solid var(--border); }
+    .vbtn {
+      padding: 4px 10px; border-radius: 5px; border: 1px solid var(--border); background: #13161d; color: var(--text);
+      cursor: pointer; font-size: 12px; font-weight: 600;
+    }
+    .vbtn.on-ok { background: #14532d; border-color: var(--ok); color: #bbf7d0; }
+    .vbtn.on-warn { background: #78350f; border-color: var(--warn); color: #fde68a; }
+    .vbtn.on-bad { background: #7f1d1d; border-color: var(--bad); color: #fecaca; }
+    .note-input {
+      flex: 1; min-width: 180px; background: #0d0f14; color: var(--text); border: 1px solid var(--border);
+      border-radius: 5px; padding: 4px 8px; font-size: 12px;
+    }
+    .preset-sel { max-width: 145px; font-size: 12px; padding: 4px 6px; }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,.88); z-index: 60; display: none;
+      flex-direction: column; padding: 14px; gap: 10px;
+    }
+    .modal-bg.open { display: flex; }
+    .modal-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .modal-imgs { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 0; }
+    .modal-pane { display: flex; flex-direction: column; min-height: 0; background: #050608; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .modal-pane-hdr { padding: 6px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+    .modal-pane-body { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; }
+    .modal-pane-body img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .modal-pane-body.zoomed { display: block; }
+    .modal-pane-body.zoomed img { max-width: none; max-height: none; width: 180%; }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #262c38; color: #cbd5e1; }
+    .badge.hd { background: #1e3a5f; color: #93c5fd; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-tabs">
+      <a class="tab-link" href="/tools/mgo_review/">← MGO 精灵</a>
+      <button class="tab-btn active" data-tab="maps">🗺️ Maps HD (1× vs 4×)</button>
+      <button class="tab-btn" data-tab="transitions">🔀 相邻地图过渡 (Transitions)</button>
+      <button class="tab-btn" data-tab="battle">⚔️ Battle 战斗资源</button>
+    </div>
+    <div class="filters">
+      <select id="transFilter" style="display:none">
+        <option value="continuous_drift">仅连续地貌 (室外/同洞窟 · 按 4× 色差排序)</option>
+        <option value="continuous">仅连续地貌 (按地图编号)</option>
+        <option value="all">全部过渡 (含室内进出/传送)</option>
+      </select>
+      <select id="catFilter" style="display:none">
+        <option value="all">全部战斗资源</option>
+        <option value="abc">ABC 敌人 (153)</option>
+        <option value="f">F 我方角色 (19)</option>
+        <option value="fbp">FBP 战斗背景/CG (72)</option>
+        <option value="fire">FIRE 法术特效 (55)</option>
+      </select>
+      <select id="verdictFilter">
+        <option value="all">全部状态</option>
+        <option value="unreviewed">未审核</option>
+        <option value="warn">仅 WARN</option>
+        <option value="bad">仅 BAD</option>
+        <option value="ok">仅 OK</option>
+      </select>
+      <input id="searchBox" type="search" placeholder="搜索 ID / 场景名 / 备注..." />
+      <span id="statsText" class="stats">Loading...</span>
+    </div>
+  </header>
+
+  <main>
+    <div id="grid" class="grid"></div>
+  </main>
+
+  <div id="modal" class="modal-bg">
+    <div class="modal-top">
+      <div>
+        <strong id="mTitle"></strong>
+        <span id="mSub" class="card-sub" style="margin-left:8px"></span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button id="mZoomBtn" class="tab-btn">🔍 放大 180%</button>
+        <button id="mCloseBtn" class="tab-btn">✕ 关闭 (Esc)</button>
+      </div>
+    </div>
+    <div class="modal-imgs">
+      <div class="modal-pane">
+        <div id="mLblA" class="modal-pane-hdr"></div>
+        <div id="mPaneA" class="modal-pane-body"><img id="mImgA" /></div>
+      </div>
+      <div class="modal-pane">
+        <div id="mLblB" class="modal-pane-hdr"></div>
+        <div id="mPaneB" class="modal-pane-body"><img id="mImgB" /></div>
+      </div>
+    </div>
+    <div id="mFoot" class="card-foot" style="background:var(--panel);border-radius:8px;border:1px solid var(--border)"></div>
+  </div>
+
+<script>
+const TOKEN = document.querySelector('meta[name="mgo-review-token"]')?.content || "";
+const PRESETS = [
+  "ghosting / double image",
+  "cross-map color mismatch",
+  "cross-map style / brushwork mismatch",
+  "visible stitch seam",
+  "prop hallucination",
+  "black void / cutout error",
+  "occluder / depth bug",
+  "low resolution / blurry",
+  "color or detail mismatch"
+];
+
+let mapsData = { maps: [], transitions: [] };
+let battleData = { items: [] };
+let reviews = {};
+let curTab = "maps";
+let saveTimer = null;
+
+async function loadAll() {
+  const [mRes, bRes, rRes] = await Promise.all([
+    fetch("/tools/mgo_review/maps_data.json?t=" + Date.now()),
+    fetch("/tools/mgo_review/battle_data.json?t=" + Date.now()),
+    fetch("/api/reviews")
+  ]);
+  mapsData = await mRes.json();
+  battleData = await bRes.json();
+  reviews = await rRes.json();
+  render();
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      await fetch("/api/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Review-Token": TOKEN },
+        body: JSON.stringify(reviews)
+      });
+    } catch (e) { console.error("Save failed", e); }
+  }, 250);
+}
+
+function setVerdict(key, hash, verdict) {
+  const cur = reviews[key] || { verdict: "", note: "" };
+  cur.verdict = (cur.verdict === verdict) ? "" : verdict;
+  cur.reviewed_hash = hash || "";
+  reviews[key] = cur;
+  scheduleSave();
+  render();
+}
+
+function setNote(key, hash, note) {
+  const cur = reviews[key] || { verdict: "", note: "" };
+  cur.note = note;
+  cur.reviewed_hash = hash || "";
+  reviews[key] = cur;
+  scheduleSave();
+}
+
+function appendPreset(key, hash, preset) {
+  if (!preset) return;
+  const cur = reviews[key] || { verdict: "", note: "" };
+  cur.note = cur.note ? (cur.note.includes(preset) ? cur.note : cur.note + "; " + preset) : preset;
+  if (!cur.verdict) cur.verdict = "warn";
+  cur.reviewed_hash = hash || "";
+  reviews[key] = cur;
+  scheduleSave();
+  render();
+}
+
+function getItemsForTab() {
+  const q = document.getElementById("searchBox").value.trim().toLowerCase();
+  const vf = document.getElementById("verdictFilter").value;
+  const cf = document.getElementById("catFilter").value;
+  let list = [];
+  if (curTab === "maps") {
+    list = mapsData.maps.map(m => ({
+      key: m.key, hash: m.hash_4x,
+      title: `Map ${String(m.id).padStart(3,"0")} — ${m.name}`,
+      sub: `Scenes: ${m.scenes.join(",")} | ${m.chunks} chunks | ${m.occluders} occluders`,
+      lblA: "1× 1995 DOS", imgA: m.img_1x, pixelA: true,
+      lblB: "4× Track-B HD", imgB: m.img_4x, pixelB: false,
+      badge: "HD Map"
+    }));
+  } else if (curTab === "transitions") {
+    const tf = document.getElementById("transFilter").value;
+    let tlist = mapsData.transitions.slice();
+    if (tf === "continuous" || tf === "continuous_drift") {
+      tlist = tlist.filter(t => t.continuous !== false);
+    }
+    if (tf === "continuous_drift") {
+      tlist.sort((x, y) => (y.drift_4x || 0) - (x.drift_4x || 0));
+    }
+    list = tlist.map(t => ({
+      key: t.key, hash: t.hash_4x,
+      title: `Map ${String(t.map_a).padStart(3,"0")} ↔ Map ${String(t.map_b).padStart(3,"0")}`,
+      sub: `${t.name_a}  ↔  ${t.name_b} · 1×同质度 ${Math.round((t.sim_1x||0)*100)}% · 4×漂移 ${Math.round((t.drift_4x||0)*100)}%`,
+      lblA: `Map ${String(t.map_a).padStart(3,"0")}: ${t.name_a}`, imgA: t.img_a, pixelA: false,
+      lblB: `Map ${String(t.map_b).padStart(3,"0")}: ${t.name_b}`, imgB: t.img_b, pixelB: false,
+      badge: t.continuous ? `连续地貌` : "跨室内/传送"
+    }));
+  } else {
+    list = battleData.items
+      .filter(it => cf === "all" || it.category === cf)
+      .map(it => ({
+        key: it.key, hash: it.hash_4x,
+        title: `${it.name} (${it.category_label})`,
+        sub: `${it.frames} frame(s)` + (it.hdTrackB ? " · Track-B HD" : " · Procedural 4×"),
+        lblA: "1× 1995 DOS", imgA: it.img_1x, pixelA: true,
+        lblB: it.hdTrackB ? "4× AI HD" : "4× Current", imgB: it.img_4x, pixelB: false,
+        badge: it.hdTrackB ? "AI HD" : "1x/Proc"
+      }));
+  }
+  return list.filter(it => {
+    const rv = reviews[it.key] || {};
+    const vd = rv.verdict || "";
+    if (vf === "unreviewed" && vd !== "") return false;
+    if (vf !== "all" && vf !== "unreviewed" && vd !== vf) return false;
+    if (q) {
+      const hay = `${it.key} ${it.title} ${it.sub} ${rv.note || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function buildControls(it) {
+  const rv = reviews[it.key] || { verdict: "", note: "" };
+  const wrap = document.createElement("div");
+  wrap.style.display = "contents";
+  for (const [v, lbl] of [["ok", "✓ OK"], ["warn", "⚠ WARN"], ["bad", "✕ BAD"]]) {
+    const b = document.createElement("button");
+    b.className = "vbtn" + (rv.verdict === v ? ` on-${v}` : "");
+    b.textContent = lbl;
+    b.onclick = () => setVerdict(it.key, it.hash, v);
+    wrap.appendChild(b);
+  }
+  const sel = document.createElement("select");
+  sel.className = "preset-sel";
+  sel.innerHTML = `<option value="">+ 常见问题...</option>` + PRESETS.map(p => `<option value="${p}">${p}</option>`).join("");
+  sel.onchange = () => { appendPreset(it.key, it.hash, sel.value); sel.value = ""; };
+  wrap.appendChild(sel);
+
+  const inp = document.createElement("input");
+  inp.className = "note-input";
+  inp.placeholder = "备注 / 问题说明...";
+  inp.value = rv.note || "";
+  inp.oninput = () => setNote(it.key, it.hash, inp.value);
+  wrap.appendChild(inp);
+  return wrap;
+}
+
+function openModal(it) {
+  document.getElementById("mTitle").textContent = it.title;
+  document.getElementById("mSub").textContent = it.sub;
+  document.getElementById("mLblA").textContent = it.lblA;
+  document.getElementById("mLblB").textContent = it.lblB;
+  const imgA = document.getElementById("mImgA");
+  const imgB = document.getElementById("mImgB");
+  imgA.src = it.imgA; imgA.className = it.pixelA ? "pixel" : "";
+  imgB.src = it.imgB; imgB.className = it.pixelB ? "pixel" : "";
+  document.getElementById("mPaneA").classList.remove("zoomed");
+  document.getElementById("mPaneB").classList.remove("zoomed");
+  const foot = document.getElementById("mFoot");
+  foot.innerHTML = "";
+  foot.appendChild(buildControls(it));
+  document.getElementById("modal").classList.add("open");
+}
+
+function render() {
+  document.getElementById("catFilter").style.display = (curTab === "battle") ? "" : "none";
+  document.getElementById("transFilter").style.display = (curTab === "transitions") ? "" : "none";
+  const items = getItemsForTab();
+  const okN = items.filter(i => (reviews[i.key]?.verdict) === "ok").length;
+  const warnN = items.filter(i => (reviews[i.key]?.verdict) === "warn").length;
+  const badN = items.filter(i => (reviews[i.key]?.verdict) === "bad").length;
+  document.getElementById("statsText").textContent = `显示 ${items.length} 项 (OK ${okN} · WARN ${warnN} · BAD ${badN})`;
+
+  const grid = document.getElementById("grid");
+  grid.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const it of items) {
+    const rv = reviews[it.key] || {};
+    const card = document.createElement("div");
+    card.className = "card" + (rv.verdict ? ` verdict-${rv.verdict}` : "");
+    card.innerHTML = `
+      <div class="card-head">
+        <div>
+          <div class="card-title">${it.title}</div>
+          <div class="card-sub">${it.sub}</div>
+        </div>
+        <span class="badge ${it.badge === 'HD Map' || it.badge === 'AI HD' ? 'hd' : ''}">${it.badge}</span>
+      </div>
+      <div class="pair">
+        <div class="pair-col"><span class="pair-label">${it.lblA}</span><img loading="lazy" class="${it.pixelA ? 'pixel' : ''}" src="${it.imgA}" /></div>
+        <div class="pair-col"><span class="pair-label">${it.lblB}</span><img loading="lazy" class="${it.pixelB ? 'pixel' : ''}" src="${it.imgB}" /></div>
+      </div>
+      <div class="card-foot"></div>
+    `;
+    card.querySelector(".pair").onclick = () => openModal(it);
+    card.querySelector(".card-foot").appendChild(buildControls(it));
+    frag.appendChild(card);
+  }
+  grid.appendChild(frag);
+}
+
+document.querySelectorAll(".tab-btn[data-tab]").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab-btn[data-tab]").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    curTab = btn.dataset.tab;
+    render();
+  };
+});
+document.getElementById("transFilter").onchange = render;
+document.getElementById("catFilter").onchange = render;
+document.getElementById("verdictFilter").onchange = render;
+document.getElementById("searchBox").oninput = render;
+document.getElementById("mCloseBtn").onclick = () => document.getElementById("modal").classList.remove("open");
+document.getElementById("mZoomBtn").onclick = () => {
+  document.getElementById("mPaneA").classList.toggle("zoomed");
+  document.getElementById("mPaneB").classList.toggle("zoomed");
+};
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") document.getElementById("modal").classList.remove("open");
+});
+
+loadAll();
+</script>
+</body>
+</html>
