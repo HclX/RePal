@@ -907,12 +907,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preset_saves_manifest_loads_all_23_chapters() {
+    fn preset_saves_manifest_loads_all_demo_chapters() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_data/saves");
         let entries = load_preset_saves_manifest(&dir);
-        assert_eq!(entries.len(), 23);
+        assert_eq!(entries.len(), 36);
         assert_eq!(entries[0].index, 0);
-        assert_eq!(entries[22].index, 22);
+        assert_eq!(entries[35].index, 35);
         for e in &entries {
             assert!(e.file.is_file(), "missing preset file {}", e.file.display());
             let v: serde_json::Value =
@@ -957,8 +957,8 @@ saves:
         assert!(!rt.ui.save_slots[78].exists);
         assert!(!rt.ui.save_slots[1].exists);
 
-        // Demo tab has all 23 chapter saves
-        assert_eq!(rt.ui.demo_saves.len(), 23);
+        // Demo tab has all 36 chapter saves
+        assert_eq!(rt.ui.demo_saves.len(), 36);
         assert!(rt.ui.demo_saves[0].exists);
 
         // Original tab has parsed orig_saves
