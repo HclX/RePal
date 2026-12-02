@@ -543,6 +543,7 @@ impl Game {
             self.world.view.fade_alpha = 0.0;
         }
         self.world.view.crossfade_alpha = 0.0;
+        self.world.view.cam_override = None;
         self.emit(HostCmd::HideDialogue);
         self.sync_obstacles(0);
         match t.kind {

@@ -238,3 +238,32 @@ fn sdlpal_p1_night_palette_fbp_fade_scene_scripts_and_ev0_noop() {
     assert_eq!(h.game.world.view.active_fbp, -1, "0x009B must clear active_fbp instead of showing FBP #2");
     assert_eq!(h.game.world.event(1).unwrap().state, ev1_orig_state, "event_set_state [0, 0] must be a no-op");
 }
+
+/// #52: `scene_change` (and foreground script exit) must clear `cam_override` set by `camera_pan`
+/// so subsequent scenes (e.g. `#32 -> #34 -> #38`) do not stay stranded in black off-map void.
+#[test]
+fn issue52_scene_change_and_fg_exit_reset_cam_override() {
+    let mut h = NativeHost::new();
+    h.reset_new_game();
+    h.enter_scene(1, false);
+
+    // 1. `camera_pan` -> `scene_change` without explicit `camera_pan(0, 0)`
+    h.game.prog.load_block("_t_pan_scene", &serde_json::json!([
+        {"op": "camera_pan", "args": [20, 20, 65535]},
+        {"op": "scene_change", "scene_id": 2},
+        {"op": "end"}
+    ])).unwrap();
+    assert!(h.game.run_script("_t_pan_scene", 1));
+    assert!(h.settle(500));
+    assert_eq!(h.game.world.scene_id, 2);
+    assert_eq!(h.game.world.view.cam_override, None, "scene_change must reset cam_override");
+
+    // 2. Same-scene `camera_pan` without `camera_pan(0, 0)` resets on foreground completion
+    h.game.prog.load_block("_t_pan_same", &serde_json::json!([
+        {"op": "camera_pan", "args": [16, 16, 0]},
+        {"op": "end"}
+    ])).unwrap();
+    assert!(h.game.run_script("_t_pan_same", 1));
+    assert!(h.settle(500));
+    assert_eq!(h.game.world.view.cam_override, None, "foreground exit must reset cam_override");
+}

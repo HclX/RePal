@@ -357,6 +357,7 @@ impl Game {
                     self.world.scene_id = next as u16;
                     self.world.party_layer = 0;
                     self.world.view.active_fbp = -1;
+                    self.world.view.cam_override = None;
                     self.vmc.pending_scene_enter = true;
                     self.suppressed.clear();
                     self.just_changed_scene = true;
