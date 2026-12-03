@@ -529,6 +529,30 @@ pub fn draw_ui(
         );
     }
 
+    if ui.paused {
+        let pause_txt = tr(
+            ui,
+            "已暫停 · 按 P 繼續",
+            "已暂停 · 按 P 继续",
+            "PAUSED · Press P",
+        );
+        let chars = pause_txt.chars().count() as i32;
+        let n_len = ((chars * 10 + 20) / 16).clamp(6, 16);
+        let box_w = 16 + n_len * 16;
+        let bx = (320 - box_w) / 2;
+        let by = 82;
+        draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
+        fonts.draw_text_centered(
+            fb,
+            (bx + box_w / 2) * s,
+            (by + 11) * s,
+            pause_txt,
+            (10 * s) as u16,
+            Color::GOLD_HI,
+            Some(Color::BLACK),
+        );
+    }
+
     if ui.debug_mode {
         draw_debug_watermark(fb, fonts, s);
     }

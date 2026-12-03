@@ -616,6 +616,13 @@ pub extern "C" fn wasm_ui_set_toast(text_len: usize) {
 }
 
 #[no_mangle]
+pub extern "C" fn wasm_ui_set_paused(paused: u32) {
+    STATE.with(|cell| {
+        cell.borrow_mut().rt.set_paused(paused != 0);
+    });
+}
+
+#[no_mangle]
 pub extern "C" fn wasm_ui_set_save_slot(slot: u32, exists: u32, detail_len: usize) {
     STATE.with(|cell| {
         let mut st = cell.borrow_mut();

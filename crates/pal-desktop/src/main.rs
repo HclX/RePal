@@ -212,6 +212,30 @@ pub(crate) struct DesktopApp {
 }
 
 impl DesktopApp {
+    pub(crate) fn is_game_paused(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| rt.is_paused())
+    }
+
+    pub(crate) fn set_game_paused(&mut self, paused: bool) {
+        if let Some(rt) = self.rt.as_mut() {
+            rt.set_paused(paused);
+        }
+        if let Some(audio) = self.audio.as_mut() {
+            audio.set_paused(paused);
+        }
+        if paused {
+            self.keys_down.clear();
+            self.pending_interact = false;
+            self.pending_click = None;
+            self.pointer_drag = false;
+        }
+    }
+
+    pub(crate) fn toggle_game_paused(&mut self) {
+        let next = !self.is_game_paused();
+        self.set_game_paused(next);
+    }
+
     fn new(mut cfg: CliConfig) -> Self {
         updater::cleanup_old_binary();
         let user_cfg = UserConfig::load(&cfg.config_path);

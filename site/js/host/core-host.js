@@ -315,6 +315,9 @@ export class RustCoreHost {
           theater.stepOneTick();
           this.pumpCmds();
         }
+      } else if (this.app.paused) {
+        this.acc = 0;
+        break;
       } else if (this.replay) {
         this._replayStep();
         this.pumpCmds();

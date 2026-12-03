@@ -89,6 +89,21 @@ class PalRemakeApp {
     this.pointerClientPos = { x: 0, y: 0 };
     this.inTitle = true;
     this.cutsceneSkip = false;
+    this.paused = false;
+  }
+
+  setPaused(paused) {
+    this.paused = Boolean(paused);
+    this.wasm?.exports?.wasm_ui_set_paused?.(this.paused ? 1 : 0);
+    this.audio?.setPaused?.(this.paused);
+    if (this.core) {
+      this.core.acc = 0;
+      this.core.pending = { interact: false, click: null };
+    }
+    if (this.paused) {
+      this.keysDown.clear();
+      this.pointerDragActive = false;
+    }
   }
 
   setBootProgress(pct, label) {
@@ -612,6 +627,15 @@ class PalRemakeApp {
     if (e.key === "F9") {
       e.preventDefault();
       if (!e.repeat) this.core.openBugReportDialog("F9");
+      return;
+    }
+    if (e.code === "KeyP" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (!e.repeat) this.setPaused(!this.paused);
+      return;
+    }
+    if (this.paused) {
+      e.preventDefault();
       return;
     }
     if (this.renderer.activeRngFrameImg && (e.key === "Escape" || e.key === " " || e.key === "Enter" || e.code === "NumpadEnter" || isStandaloneLeftCtrl)) {

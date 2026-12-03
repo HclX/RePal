@@ -251,6 +251,18 @@ impl ApplicationHandler for DesktopApp {
                 if self.pending_scene_load.is_some() {
                     return;
                 }
+                if code == KeyCode::KeyP {
+                    let ai_spectator = self.channel_server.is_some()
+                        || !self.replay_queue.is_empty()
+                        || self.agent_task_active();
+                    if !ai_spectator {
+                        self.toggle_game_paused();
+                    }
+                    return;
+                }
+                if self.is_game_paused() {
+                    return;
+                }
                 if self.rng_play.is_some()
                     && matches!(
                         code,
@@ -382,6 +394,8 @@ impl ApplicationHandler for DesktopApp {
                         }
                         if self.rng_play.is_some() {
                             self.finish_rng();
+                        } else if self.is_game_paused() {
+                            self.pointer_drag = false;
                         } else if self.agent_task_active() {
                             self.pointer_drag = false;
                             self.notify_agent_busy_hint();

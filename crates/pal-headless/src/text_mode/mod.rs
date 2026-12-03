@@ -159,6 +159,9 @@ pub trait TextHost {
     /// Distinct from user menu toggles: refreshes save slot labels/toast without overwriting `config.json`.
     fn on_lang_changed(&mut self, _lang: Language) {}
 
+    /// Lifecycle hook invoked when Text Mode pauses or resumes gameplay ticking (`pause` / `resume`).
+    fn on_pause_changed(&mut self, _paused: bool) {}
+
     /// Skip an active RNG cutscene animation if the host is currently playing one.
     /// Returns `true` if an active RNG animation was skipped.
     fn skip_rng_if_active(&mut self) -> bool {

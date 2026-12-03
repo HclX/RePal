@@ -335,6 +335,7 @@ pub struct UiState {
     /// True when `debug_mode` is active (live session or replaying a debug-mode `.repal`, #235).
     /// Renders an unmistakable `DEBUG ENABLED` watermark in both HD and Retro modes.
     pub debug_mode: bool,
+    pub paused: bool,
 }
 
 impl Default for UiState {
@@ -415,6 +416,7 @@ impl UiState {
             show_ai_thought: true,
             ai_thought_dimmed: false,
             debug_mode: false,
+            paused: false,
         }
     }
 

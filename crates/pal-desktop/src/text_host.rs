@@ -105,6 +105,10 @@ impl TextHost for DesktopApp {
         }
     }
 
+    fn on_pause_changed(&mut self, paused: bool) {
+        self.set_game_paused(paused);
+    }
+
     fn skip_rng_if_active(&mut self) -> bool {
         if self.rng_play.is_some() {
             self.finish_rng();

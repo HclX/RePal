@@ -124,6 +124,28 @@ impl TextEngine {
                 reply.bye = true;
                 ExecOutcome::Quit(reply)
             }
+            Command::Pause => {
+                host.runtime_mut().set_paused(true);
+                host.on_pause_changed(true);
+                ExecOutcome::Done(self.ok_reply(
+                    host,
+                    trimmed,
+                    false,
+                    serde_json::json!({ "paused": true }),
+                    vec!["[pause] game paused".to_string()],
+                ))
+            }
+            Command::Resume => {
+                host.runtime_mut().set_paused(false);
+                host.on_pause_changed(false);
+                ExecOutcome::Done(self.ok_reply(
+                    host,
+                    trimmed,
+                    false,
+                    serde_json::json!({ "paused": false }),
+                    vec!["[resume] game resumed".to_string()],
+                ))
+            }
             Command::Help(topic) => {
                 let lang = host.runtime().ui.lang;
                 let fair = self.effective_obs_mode().is_fair();

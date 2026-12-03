@@ -96,6 +96,17 @@ impl DesktopApp {
                 self.poll_channel_lifecycle();
                 continue;
             }
+            if self.is_game_paused() {
+                // While paused, still service instant channel commands (e.g. `resume`, `look`, `shot`)
+                // without advancing `ActiveTask` ticks or `rt.tick`.
+                if !self.agent_task_active() {
+                    let _ = self.step_text_engine();
+                }
+                self.pending_interact = false;
+                self.pending_click = None;
+                self.poll_channel_lifecycle();
+                continue;
+            }
             let agent_input = self.step_text_engine();
             // Interim #228 arbitration: while a TextEngine agent task is running, ignore human
             // directional/interact/click inputs (Esc cancels and hands control back to the human).

@@ -23,6 +23,7 @@ export class AudioManager {
     this.musicEnabled = true;
     this.sfxEnabled = true;
     this.muted = false;
+    this.paused = false;
     this.currentTrackId = 0;
     this.currentLoop = true;
     this.pendingTrack = null;
@@ -59,7 +60,7 @@ export class AudioManager {
     if (this.ctx) {
       if (this.ctx.state === "running") {
         this.unlocked = true;
-      } else if (this.ctx.state === "suspended") {
+      } else if (!this.paused && this.ctx.state === "suspended") {
         this.ctx
           .resume()
           .then(() => {
@@ -387,6 +388,23 @@ export class AudioManager {
     } catch (err) {
       if (this.currentTrackId === id) this.currentTrackId = 0;
       console.warn("[AudioManager] MIDI load skipped:", id, err);
+    }
+  }
+
+  setPaused(paused) {
+    this.paused = Boolean(paused);
+    if (!this.ctx) return;
+    if (this.paused) {
+      if (this.ctx.state === "running") {
+        this.ctx.suspend().catch(() => {});
+      }
+    } else if (this.ctx.state === "suspended") {
+      this.ctx.resume().then(() => {
+        if (this.ctx?.state === "running") {
+          this.unlocked = true;
+          this._flushPendingTrack();
+        }
+      }).catch(() => {});
     }
   }
 

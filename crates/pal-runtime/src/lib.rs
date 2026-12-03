@@ -384,6 +384,17 @@ impl PalRuntime {
         self.compositor.mark_ui_dirty();
     }
 
+    pub fn is_paused(&self) -> bool {
+        self.ui.paused
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.ui.paused != paused {
+            self.ui.paused = paused;
+            self.compositor.mark_ui_dirty();
+        }
+    }
+
     /// Update or clear the persistent HD-only AI thought/commentary subtitle (`think <text>`).
     pub fn set_ai_thought(&mut self, text: Option<String>) {
         let next = text.filter(|t| !t.is_empty());

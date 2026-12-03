@@ -38,6 +38,7 @@ pub struct AudioMixer {
     pub sample_rate: u32,
     pub music_enabled: bool,
     pub sfx_enabled: bool,
+    pub paused: bool,
     hd_bgm: Option<HdBgmStream>,
     voices: Vec<SfxVoice>,
     scratch_l: Vec<f32>,
@@ -54,6 +55,7 @@ impl AudioMixer {
             sample_rate,
             music_enabled: true,
             sfx_enabled: true,
+            paused: false,
             hd_bgm: None,
             voices: Vec::new(),
             scratch_l: vec![0.0f32; 2048],
@@ -63,6 +65,10 @@ impl AudioMixer {
 
     #[allow(dead_code)]
     pub fn render_interleaved_stereo(&mut self, out: &mut [f32]) {
+        if self.paused {
+            out.fill(0.0);
+            return;
+        }
         let frames = out.len() / 2;
         if frames == 0 {
             return;
@@ -199,6 +205,12 @@ impl NativeAudio {
                     m.synth.stop();
                 }
             }
+        }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.paused = paused;
         }
     }
 
@@ -752,6 +764,16 @@ mod tests {
         out.fill(0.0);
         mixer.render_interleaved_stereo(&mut out);
         assert_eq!(out[0], 0.0);
+
+        // Pausing silences all output without discarding active HD BGM position
+        mixer.synth.hd_mode = true;
+        mixer.paused = true;
+        out.fill(1.0);
+        mixer.render_interleaved_stereo(&mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
+        mixer.paused = false;
+        mixer.render_interleaved_stereo(&mut out);
+        assert!(out[0] > 0.4 && out[1] < -0.4);
     }
 
     #[test]

@@ -25,6 +25,8 @@ impl TargetRef {
 pub enum Command {
     Quit,
     Help(Option<String>),
+    Pause,
+    Resume,
     Look,
     Map,
 
@@ -318,6 +320,8 @@ pub fn parse_command(raw: &str) -> Result<Command, String> {
 
     match cmd.as_str() {
         "quit" | "exit" | "q" => Ok(Command::Quit),
+        "pause" => Ok(Command::Pause),
+        "resume" => Ok(Command::Resume),
         "help" | "?" => {
             let topic = if args.is_empty() {
                 None
