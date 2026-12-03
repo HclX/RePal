@@ -2384,13 +2384,14 @@ def bake_map_hd(
 
 
 def _split_oversized_strip(
-    strip: np.ndarray, info: dict, max_dim_4x: int = 2040
+    strip: np.ndarray, info: dict, max_dim_4x: int = 2040, scale: int = 4
 ) -> list[tuple[np.ndarray, dict]]:
-    """Split any occluder strip exceeding `max_dim_4x` on exact 4px boundaries so every page stays <= 2048x2048."""
+    """Split any occluder strip exceeding `max_dim_4x` on exact `scale`px boundaries so every page stays <= 2048x2048."""
     sh4, sw4 = strip.shape[:2]
     if sw4 <= max_dim_4x and sh4 <= max_dim_4x:
         return [(strip, info)]
-    max_1x = max(1, max_dim_4x // 4)
+    scale = max(1, int(scale))
+    max_1x = max(1, max_dim_4x // scale)
     dx, dy, dw, dh = int(info["dx"]), int(info["dy"]), int(info["dw"]), int(info["dh"])
     sort_y = int(info["sortY"])
     out: list[tuple[np.ndarray, dict]] = []
@@ -2398,7 +2399,7 @@ def _split_oversized_strip(
         sub_h = min(max_1x, dh - y0)
         for x0 in range(0, dw, max_1x):
             sub_w = min(max_1x, dw - x0)
-            sub_rgba = strip[y0 * 4:(y0 + sub_h) * 4, x0 * 4:(x0 + sub_w) * 4]
+            sub_rgba = strip[y0 * scale:(y0 + sub_h) * scale, x0 * scale:(x0 + sub_w) * scale]
             if not (sub_rgba[:, :, 3] > 0).any():
                 continue
             out.append((
@@ -2414,54 +2415,332 @@ def _split_oversized_strip(
     return out
 
 
+def _trim_strip_to_alpha(
+    strip: np.ndarray, info: dict, scale: int = 4
+) -> tuple[np.ndarray, dict] | None:
+    """Trim completely transparent outer margins on exact `scale`px boundaries."""
+    alpha_nz = strip[:, :, 3] > 0
+    ys = np.where(alpha_nz.any(axis=1))[0]
+    if len(ys) == 0:
+        return None
+    xs = np.where(alpha_nz.any(axis=0))[0]
+    scale = max(1, int(scale))
+    h, w = strip.shape[:2]
+    y0 = (int(ys[0]) // scale) * scale
+    y1 = min(h, ((int(ys[-1]) + scale) // scale) * scale)
+    x0 = (int(xs[0]) // scale) * scale
+    x1 = min(w, ((int(xs[-1]) + scale) // scale) * scale)
+    if x0 == 0 and y0 == 0 and x1 == w and y1 == h:
+        return (strip, info)
+    return (
+        strip[y0:y1, x0:x1],
+        {
+            "sortY": int(info["sortY"]),
+            "dx": int(info["dx"]) + x0 // scale,
+            "dy": int(info["dy"]) + y0 // scale,
+            "dw": (x1 - x0) // scale,
+            "dh": (y1 - y0) // scale,
+        },
+    )
+
+
+def _split_hollow_strip(
+    strip: np.ndarray,
+    info: dict,
+    scale: int = 4,
+    min_save_px: int = 12000,
+    min_save_ratio: float = 0.22,
+    depth: int = 0,
+    max_depth: int = 3,
+) -> list[tuple[np.ndarray, dict]]:
+    """Recursively split large hollow/L-shaped/diagonal strips on exact `scale`px boundaries
+    when splitting reclaims significant empty bounding-box interior."""
+    trimmed = _trim_strip_to_alpha(strip, info, scale=scale)
+    if trimmed is None:
+        return []
+    strip, info = trimmed
+    h, w = strip.shape[:2]
+    area = w * h
+    if depth >= max_depth or area < 24000:
+        return [(strip, info)]
+    alpha_nz = strip[:, :, 3] > 0
+    nz = int(alpha_nz.sum())
+    if nz == 0:
+        return []
+    if nz / area >= 0.42:
+        return [(strip, info)]
+
+    scale = max(1, int(scale))
+    dx, dy = int(info["dx"]), int(info["dy"])
+    sort_y = int(info["sortY"])
+
+    def _trim_box(sub_nz: np.ndarray) -> tuple[int, int, int, int] | None:
+        ys = np.where(sub_nz.any(axis=1))[0]
+        if len(ys) == 0:
+            return None
+        xs = np.where(sub_nz.any(axis=0))[0]
+        y0 = (int(ys[0]) // scale) * scale
+        y1 = min(sub_nz.shape[0], ((int(ys[-1]) + scale) // scale) * scale)
+        x0 = (int(xs[0]) // scale) * scale
+        x1 = min(sub_nz.shape[1], ((int(xs[-1]) + scale) // scale) * scale)
+        return (x0, y0, x1, y1)
+
+    def _split_area(sub_nz: np.ndarray) -> int:
+        # If `sub_nz` has a completely empty interior column/row gap (e.g. two legs of a U-shape),
+        # measure the sum of the two disconnected bounding boxes rather than one spanning box.
+        b = _trim_box(sub_nz)
+        if b is None:
+            return 0
+        x0, y0, x1, y1 = b
+        cropped = sub_nz[y0:y1, x0:x1]
+        col_any = cropped.any(axis=0)
+        empty_cols = np.where(~col_any)[0]
+        if len(empty_cols) >= scale:
+            c = (int(empty_cols[len(empty_cols) // 2]) // scale) * scale
+            if 0 < c < cropped.shape[1]:
+                bl, br = _trim_box(cropped[:, :c]), _trim_box(cropped[:, c:])
+                if bl is not None and br is not None:
+                    return (bl[2] - bl[0]) * (bl[3] - bl[1]) + (br[2] - br[0]) * (br[3] - br[1])
+        row_any = cropped.any(axis=1)
+        empty_rows = np.where(~row_any)[0]
+        if len(empty_rows) >= scale:
+            r = (int(empty_rows[len(empty_rows) // 2]) // scale) * scale
+            if 0 < r < cropped.shape[0]:
+                bt, bb2 = _trim_box(cropped[:r, :]), _trim_box(cropped[r:, :])
+                if bt is not None and bb2 is not None:
+                    return (bt[2] - bt[0]) * (bt[3] - bt[1]) + (bb2[2] - bb2[0]) * (bb2[3] - bb2[1])
+        return (x1 - x0) * (y1 - y0)
+
+    best = None
+    for axis in (1, 0):
+        dim = w if axis == 1 else h
+        if dim < scale * 8:
+            continue
+        # First check any completely empty interior column/row gap (instant win for disconnected pieces)
+        any_line = alpha_nz.any(axis=0) if axis == 1 else alpha_nz.any(axis=1)
+        empty_idx = np.where(~any_line)[0]
+        cand_cuts = set()
+        if len(empty_idx) >= scale:
+            c_mid = (int(empty_idx[len(empty_idx) // 2]) // scale) * scale
+            if 0 < c_mid < dim:
+                cand_cuts.add(c_mid)
+        for frac in (0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875):
+            cut = (int(dim * frac) // scale) * scale
+            if 0 < cut < dim:
+                cand_cuts.add(cut)
+        for cut in sorted(cand_cuts):
+            if axis == 1:
+                a_nz, b_nz = alpha_nz[:, :cut], alpha_nz[:, cut:]
+                ox_b, oy_b = cut, 0
+            else:
+                a_nz, b_nz = alpha_nz[:cut, :], alpha_nz[cut:, :]
+                ox_b, oy_b = 0, cut
+            ba = _trim_box(a_nz)
+            bb = _trim_box(b_nz)
+            if ba is None or bb is None:
+                continue
+            saved = area - (_split_area(a_nz) + _split_area(b_nz))
+            if saved >= min_save_px and saved / area >= min_save_ratio:
+                if best is None or saved > best[0]:
+                    best = (saved, axis, cut, ba, bb, ox_b, oy_b)
+
+    if best is None:
+        return [(strip, info)]
+
+    _, axis, cut, ba, bb, ox_b, oy_b = best
+    if axis == 1:
+        a_strip, b_strip = strip[:, :cut], strip[:, cut:]
+    else:
+        a_strip, b_strip = strip[:cut, :], strip[cut:, :]
+
+    out: list[tuple[np.ndarray, dict]] = []
+    for sub, (x0, y0, x1, y1), ox, oy in ((a_strip, ba, 0, 0), (b_strip, bb, ox_b, oy_b)):
+        sub_crop = sub[y0:y1, x0:x1]
+        sub_info = {
+            "sortY": sort_y,
+            "dx": dx + (ox + x0) // scale,
+            "dy": dy + (oy + y0) // scale,
+            "dw": (x1 - x0) // scale,
+            "dh": (y1 - y0) // scale,
+        }
+        out.extend(
+            _split_hollow_strip(
+                sub_crop,
+                sub_info,
+                scale=scale,
+                min_save_px=min_save_px,
+                min_save_ratio=min_save_ratio,
+                depth=depth + 1,
+                max_depth=max_depth,
+            )
+        )
+    return out
+
+
+def _maxrects_pack_page(
+    items: list[tuple[np.ndarray, dict]],
+    max_w: int,
+    max_h: int,
+    pad: int = 1,
+) -> tuple[list[tuple[int, int, int, int, np.ndarray, dict]], list[tuple[np.ndarray, dict]]]:
+    """MaxRects (Bottom-Left / Short-Side hybrid) 2D rectangle packer for a single `(max_w, max_h)` page.
+
+    Tracks all maximal free rectangles (including closed interior holes), enabling much tighter
+    packing than skyline/shelf heuristics.
+    """
+    free: list[tuple[int, int, int, int]] = [(pad, pad, max_w - pad, max_h - pad)]
+    placed: list[tuple[int, int, int, int, np.ndarray, dict]] = []
+    unplaced: list[tuple[np.ndarray, dict]] = []
+
+    for strip, info in items:
+        sh4, sw4 = strip.shape[:2]
+        wn, hn = sw4 + pad, sh4 + pad
+        best_score = (10**9, 10**9, 10**9)
+        best_rect = None
+        for fx, fy, fw, fh in free:
+            if fw >= wn and fh >= hn:
+                score = (fy + hn, min(fw - wn, fh - hn), fx)
+                if score < best_score:
+                    best_score = score
+                    best_rect = (fx, fy, wn, hn)
+        if best_rect is None:
+            unplaced.append((strip, info))
+            continue
+
+        bx, by, bw, bh = best_rect
+        placed.append((bx, by, sw4, sh4, strip, info))
+        bx1, by1 = bx + bw, by + bh
+
+        new_free: list[tuple[int, int, int, int]] = []
+        for fx, fy, fw, fh in free:
+            fx1, fy1 = fx + fw, fy + fh
+            if bx >= fx1 or bx1 <= fx or by >= fy1 or by1 <= fy:
+                new_free.append((fx, fy, fw, fh))
+                continue
+            if bx > fx:
+                new_free.append((fx, fy, bx - fx, fh))
+            if bx1 < fx1:
+                new_free.append((bx1, fy, fx1 - bx1, fh))
+            if by > fy:
+                new_free.append((fx, fy, fw, by - fy))
+            if by1 < fy1:
+                new_free.append((fx, by1, fw, fy1 - by1))
+
+        # Prune free rectangles strictly contained inside another free rectangle
+        pruned: list[tuple[int, int, int, int]] = []
+        n = len(new_free)
+        for i in range(n):
+            ax, ay, aw, ah = new_free[i]
+            ax1, ay1 = ax + aw, ay + ah
+            contained = False
+            for j in range(n):
+                if i != j:
+                    cx, cy, cw, ch = new_free[j]
+                    if ax >= cx and ay >= cy and ax1 <= cx + cw and ay1 <= cy + ch:
+                        contained = True
+                        break
+            if not contained:
+                pruned.append((ax, ay, aw, ah))
+        free = pruned
+
+    return placed, unplaced
+
+
+def _pack_bucket_maxrects(
+    bucket_items: list[tuple[np.ndarray, dict]],
+    max_page_dim: int = 2048,
+    pad: int = 1,
+) -> list[list[tuple[int, int, int, int, np.ndarray, dict]]]:
+    """Pack a spatial cell's strips into one or more `<= max_page_dim x max_page_dim` pages using
+    multi-order adaptive-width MaxRects, selecting the minimum total pixel-area layout."""
+    orders = [
+        sorted(bucket_items, key=lambda kv: (-kv[0].shape[0], -kv[0].shape[1])),
+        sorted(bucket_items, key=lambda kv: (-(kv[0].shape[0] * kv[0].shape[1]), -max(kv[0].shape[0], kv[0].shape[1]))),
+        sorted(bucket_items, key=lambda kv: (-kv[0].shape[1], -kv[0].shape[0])),
+    ]
+    tot_area = sum((st.shape[1] + pad) * (st.shape[0] + pad) for st, _ in bucket_items)
+    max_rw = max(st.shape[1] + 2 * pad for st, _ in bucket_items)
+
+    best_pages: list[list[tuple[int, int, int, int, np.ndarray, dict]]] | None = None
+    best_total_px: int | None = None
+
+    def _page_area(pl: list[tuple[int, int, int, int, np.ndarray, dict]]) -> int:
+        uw = max(x + w + pad for x, _, w, _, _, _ in pl)
+        uh = max(y + h + pad for _, y, _, h, _, _ in pl)
+        pw = min(max_page_dim, max(16, ((uw + 3) // 4) * 4))
+        ph = min(max_page_dim, max(16, ((uh + 3) // 4) * 4))
+        return pw * ph
+
+    for ordered in orders:
+        if tot_area < (max_page_dim - 2 * pad) ** 2 * 0.88:
+            cands = sorted({
+                max_page_dim,
+                max(max_rw, min(max_page_dim, int(math.ceil(math.sqrt(tot_area * 1.05))))),
+                max(max_rw, min(max_page_dim, int(math.ceil(math.sqrt(tot_area * 1.25))))),
+                max(max_rw, min(max_page_dim, int(math.ceil(math.sqrt(tot_area * 0.85))))),
+                max(max_rw, min(max_page_dim, int(math.ceil(tot_area / max(1, max_page_dim - 2 * pad) * 1.15)))),
+            })
+            for cw in cands:
+                pl, unp = _maxrects_pack_page(ordered, max_w=cw, max_h=max_page_dim, pad=pad)
+                if not unp and pl:
+                    px = _page_area(pl)
+                    if best_total_px is None or px < best_total_px:
+                        best_total_px = px
+                        best_pages = [pl]
+
+        # Multi-page packing (always evaluated when single-page didn't fit)
+        if best_pages is None or len(best_pages) > 1:
+            rem = list(ordered)
+            pages: list[list[tuple[int, int, int, int, np.ndarray, dict]]] = []
+            while rem:
+                pl, rem = _maxrects_pack_page(rem, max_w=max_page_dim, max_h=max_page_dim, pad=pad)
+                if not pl:
+                    st0, info0 = rem.pop(0)
+                    sh0, sw0 = st0.shape[:2]
+                    pl = [(pad, pad, sw0, sh0, st0, info0)]
+                pages.append(pl)
+            px = sum(_page_area(p) for p in pages)
+            if best_total_px is None or px < best_total_px:
+                best_total_px = px
+                best_pages = pages
+
+    return best_pages or []
+
+
 def pack_spatial_occluder_pages(
     occluder_strips_rgba: list[np.ndarray],
     occluder_strips_info: list[dict],
     out_dir: Path,
     max_page_dim: int = 2048,
-    pad: int = 4,
+    pad: int = 1,
+    scale: int = 4,
+    mask_only: bool = False,
 ) -> tuple[list[str], list[dict], list[tuple[int, int]]]:
-    """Shelf-pack foreground occluder strips into spatial 512x512-cell WebP pages strictly <= `max_page_dim`x`max_page_dim`.
+    """MaxRects-pack foreground occluder strips into spatial 512x512-cell WebP pages strictly <= `max_page_dim`x`max_page_dim`.
 
-    Spatial bucketing guarantees that any 320x200 viewport only streams 1..4 small <=16 MB RGBA pages
-    instead of decoding a monolithic 12288x5728 (281 MB RGBA) occluder atlas.
+    Trims empty strip borders, recursively splits hollow L/U-shaped strips, and runs multi-order
+    adaptive-width MaxRects packing per 512x512 spatial cell so any 320x200 viewport only streams
+    1..4 compact <=16 MB RGBA (or <=4 MB A8) pages.
     """
     max_strip_dim = max_page_dim - pad * 2
     buckets: dict[tuple[int, int], list[tuple[np.ndarray, dict]]] = {}
     for strip, info in zip(occluder_strips_rgba, occluder_strips_info):
-        for sub_strip, sub_info in _split_oversized_strip(strip, info, max_dim_4x=max_strip_dim):
-            cx = int(sub_info["dx"]) + int(sub_info["dw"]) // 2
-            cy = int(sub_info["dy"]) + int(sub_info["dh"]) // 2
-            cell_r = min(3, max(0, cy // 512))
-            cell_c = min(3, max(0, cx // 512))
-            buckets.setdefault((cell_r, cell_c), []).append((sub_strip, sub_info))
+        for hollow_strip, hollow_info in _split_hollow_strip(strip, info, scale=scale):
+            for sub_strip, sub_info in _split_oversized_strip(
+                hollow_strip, hollow_info, max_dim_4x=max_strip_dim, scale=scale
+            ):
+                cx = int(sub_info["dx"]) + int(sub_info["dw"]) // 2
+                cy = int(sub_info["dy"]) + int(sub_info["dh"]) // 2
+                cell_r = min(3, max(0, cy // 512))
+                cell_c = min(3, max(0, cx // 512))
+                buckets.setdefault((cell_r, cell_c), []).append((sub_strip, sub_info))
 
     page_files: list[str] = []
     page_dims: list[tuple[int, int]] = []
     strips_meta: list[dict] = []
 
     for (cell_r, cell_c) in sorted(buckets.keys()):
-        ordered = sorted(buckets[(cell_r, cell_c)], key=lambda kv: (-kv[0].shape[0], -kv[0].shape[1]))
-        sub_pages: list[list[tuple[int, int, int, int, np.ndarray, dict]]] = []
-        cur_placements: list[tuple[int, int, int, int, np.ndarray, dict]] = []
-        cur_x, cur_y, row_h = pad, pad, 0
-
-        for strip, info in ordered:
-            sh4, sw4 = strip.shape[:2]
-            if cur_x + sw4 + pad > max_page_dim:
-                cur_x = pad
-                cur_y += row_h + pad
-                row_h = 0
-            if cur_y + sh4 + pad > max_page_dim:
-                if cur_placements:
-                    sub_pages.append(cur_placements)
-                cur_placements = []
-                cur_x, cur_y, row_h = pad, pad, 0
-            cur_placements.append((cur_x, cur_y, sw4, sh4, strip, info))
-            cur_x += sw4 + pad
-            row_h = max(row_h, sh4)
-        if cur_placements:
-            sub_pages.append(cur_placements)
+        sub_pages = _pack_bucket_maxrects(buckets[(cell_r, cell_c)], max_page_dim=max_page_dim, pad=pad)
 
         for p_idx, placements in enumerate(sub_pages):
             used_w = max(sx + sw4 + pad for sx, _, sw4, _, _, _ in placements)
@@ -2472,7 +2751,10 @@ def pack_spatial_occluder_pages(
             page_global_idx = len(page_files)
             fname = f"occ_r{cell_r}_c{cell_c}_p{p_idx}_4x.webp"
             for sx, sy, sw4, sh4, strip, info in placements:
-                atlas[sy:sy + sh4, sx:sx + sw4] = strip
+                if mask_only:
+                    atlas[sy:sy + sh4, sx:sx + sw4, 3] = strip[:, :, 3]
+                else:
+                    atlas[sy:sy + sh4, sx:sx + sw4] = strip
                 strips_meta.append({
                     "page": page_global_idx,
                     "sortY": int(info["sortY"]),
@@ -2485,9 +2767,14 @@ def pack_spatial_occluder_pages(
                     "dw": int(info["dw"]),
                     "dh": int(info["dh"]),
                 })
-            Image.fromarray(atlas).save(
-                out_dir / fname, "WEBP", quality=92, alpha_quality=100, exact=True, method=4
-            )
+            if mask_only:
+                Image.fromarray(atlas).save(
+                    out_dir / fname, "WEBP", lossless=True, exact=True, method=6
+                )
+            else:
+                Image.fromarray(atlas).save(
+                    out_dir / fname, "WEBP", quality=92, alpha_quality=100, exact=True, method=4
+                )
             page_files.append(fname)
             page_dims.append((page_w, page_h))
 
@@ -3885,15 +4172,22 @@ def repack_map_occluders(
             "dh": int(st["dh"]),
         })
 
-    page_files, strips_meta, page_dims = pack_spatial_occluder_pages(strips_rgba, strips_info, out_dir)
+    map_scale = int(meta.get("scale", 4))
+    mask_only = bool(occ_info.get("maskOnly", False))
+    page_files, strips_meta, page_dims = pack_spatial_occluder_pages(
+        strips_rgba, strips_info, out_dir, scale=map_scale, mask_only=mask_only
+    )
+    occ_out: dict = {
+        "pages": page_files,
+        "strips": strips_meta,
+    }
+    if mask_only:
+        occ_out["maskOnly"] = True
     meta_out = {
         "mapId": int(meta.get("mapId", map_id)),
-        "scale": int(meta.get("scale", 4)),
+        "scale": map_scale,
         "rooms": meta.get("rooms", []),
-        "occluders": {
-            "pages": page_files,
-            "strips": strips_meta,
-        },
+        "occluders": occ_out,
     }
     meta_path.write_text(json.dumps(meta_out, separators=(",", ":")))
     max_dim = max((max(w, h) for w, h in page_dims), default=0)

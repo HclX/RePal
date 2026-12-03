@@ -248,6 +248,88 @@ def test_track_b_hd_maps_spatial_occluders_under_2048():
                 )
 
 
+def test_skyline_occluder_packing_roundtrip_and_mask_only(tmp_path):
+    import numpy as np
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import track_b_pipeline as tbp  # type: ignore
+
+    # Mix tall + wide + small strips in one spatial cell to exercise skyline backfilling
+    specs = [
+        (192, 276, 100),
+        (148, 84, 108),
+        (148, 84, 116),
+        (1552, 80, 124),
+        (1552, 80, 132),
+        (1424, 80, 140),
+        (320, 160, 148),
+        (240, 120, 156),
+        (84, 84, 164),
+        (84, 84, 172),
+    ]
+    strips_rgba = []
+    strips_info = []
+    for idx, (sw, sh, sy_val) in enumerate(specs):
+        arr = np.zeros((sh, sw, 4), dtype=np.uint8)
+        arr[:, :, 0] = 200  # non-zero RGB should be stripped when mask_only=True
+        arr[:, :, 3] = ((idx + 1) * 23) % 255 or 1
+        strips_rgba.append(arr)
+        strips_info.append({"sortY": sy_val, "dx": 32, "dy": 32, "dw": sw // 4, "dh": sh // 4})
+
+    pages, strips_meta, page_dims = tbp.pack_spatial_occluder_pages(
+        strips_rgba, strips_info, tmp_path, max_page_dim=2048, pad=4, scale=4, mask_only=True
+    )
+    assert len(pages) == 1
+    pw, ph = page_dims[0]
+    assert pw <= 2048 and ph <= 2048
+    assert len(strips_meta) == len(specs)
+
+    # Verify non-overlapping placements and exact lossless alpha round-trip + RGB==0
+    out_arr = np.array(Image.open(tmp_path / pages[0]).convert("RGBA"))
+    assert out_arr.shape[:2] == (ph, pw)
+    assert int(out_arr[:, :, :3].max()) == 0, "mask_only pages must zero RGB channels"
+
+    occupied = np.zeros((ph, pw), dtype=bool)
+    by_sort_y = {st["sortY"]: st for st in strips_meta}
+    for idx, (sw, sh, sy_val) in enumerate(specs):
+        st = by_sort_y[sy_val]
+        sx, sy = st["sx"], st["sy"]
+        assert st["sw"] == sw and st["sh"] == sh
+        assert not occupied[sy:sy + sh, sx:sx + sw].any(), "Overlapping strip placement!"
+        occupied[sy:sy + sh, sx:sx + sw] = True
+        expected_a = ((idx + 1) * 23) % 255 or 1
+        assert np.all(out_arr[sy:sy + sh, sx:sx + sw, 3] == expected_a)
+
+    # Verify hollow U-shaped strip splitting reconstructs pixel-exact world alpha
+    u_strip = np.zeros((320, 640, 4), dtype=np.uint8)
+    u_strip[:40, :, 3] = 220       # top bar
+    u_strip[:, :48, 3] = 220       # left leg
+    u_strip[:, -48:, 3] = 220      # right leg
+    u_dir = tmp_path / "u_split"
+    u_dir.mkdir()
+    u_pages, u_meta, u_dims = tbp.pack_spatial_occluder_pages(
+        [u_strip],
+        [{"sortY": 500, "dx": 100, "dy": 200, "dw": 160, "dh": 80}],
+        u_dir,
+        max_page_dim=2048,
+        pad=1,
+        scale=4,
+        mask_only=True,
+    )
+    assert len(u_meta) > 1, "Hollow U-shaped strip should be split to reclaim empty interior"
+    assert sum(st["sw"] * st["sh"] for st in u_meta) < 320 * 640 * 0.40
+    u_atlas = np.array(Image.open(u_dir / u_pages[0]).convert("RGBA"))
+    recon = np.zeros((320, 640), dtype=np.uint8)
+    for st in u_meta:
+        rx = (st["dx"] - 100) * 4
+        ry = (st["dy"] - 200) * 4
+        recon[ry:ry + st["sh"], rx:rx + st["sw"]] = np.maximum(
+            recon[ry:ry + st["sh"], rx:rx + st["sw"]],
+            u_atlas[st["sy"]:st["sy"] + st["sh"], st["sx"]:st["sx"] + st["sw"], 3],
+        )
+    assert np.array_equal(recon, u_strip[:, :, 3]), "Split strips must reconstruct pixel-identical alpha"
+
+
 def test_orig_dos_rpg_saves_exported():
     manifest_file = SITE / "assets" / "orig_saves" / "manifest.yaml"
     assert manifest_file.is_file()

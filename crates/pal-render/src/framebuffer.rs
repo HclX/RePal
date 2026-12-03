@@ -405,8 +405,9 @@ impl Framebuffer {
         }
     }
 
-    /// Composite Track-B `maskOnly` occluder strips: read alpha mask from `mask` (which has
-    /// `RGB = 0`) and blend the matching pre-sprite `ground` RGB pixels back over `self.pixels`.
+    /// Composite Track-B `maskOnly` occluder strips: read alpha mask from `mask` (either
+    /// 1-byte-per-pixel `A8` compacted in `AssetCache` or 4-byte-per-pixel `RGBA` with `RGB = 0`)
+    /// and blend the matching pre-sprite `ground` RGB pixels back over `self.pixels`.
     #[allow(clippy::too_many_arguments)]
     pub fn blit_masked_from_ground(
         &mut self,
@@ -435,6 +436,8 @@ impl Framebuffer {
         }
         let fb_w = self.width as usize;
         let mw_u = mask_w as usize;
+        let mh_u = mask_h as usize;
+        let is_a8 = mask.len() == mw_u.saturating_mul(mh_u);
         let max_u = (mask_w as i32) - 1;
         let max_v = (mask_h as i32) - 1;
 
@@ -452,11 +455,19 @@ impl Framebuffer {
                     if u < 0 || u > max_u {
                         continue;
                     }
-                    let mi = (m_row + u as usize) * 4;
-                    if mi + 3 >= mask.len() {
-                        continue;
-                    }
-                    let a = mask[mi + 3] as u32;
+                    let a = if is_a8 {
+                        let mi = m_row + u as usize;
+                        if mi >= mask.len() {
+                            continue;
+                        }
+                        mask[mi] as u32
+                    } else {
+                        let mi = (m_row + u as usize) * 4;
+                        if mi + 3 >= mask.len() {
+                            continue;
+                        }
+                        mask[mi + 3] as u32
+                    };
                     if a == 0 {
                         continue;
                     }
@@ -514,8 +525,12 @@ impl Framebuffer {
                     (u, u, 4u32, 0u32)
                 };
                 let sample_a = |u: i32, v: i32| -> u32 {
-                    let mi = ((v as usize) * mw_u + (u as usize)) * 4;
-                    mask.get(mi + 3).copied().unwrap_or(0) as u32
+                    let idx = (v as usize) * mw_u + (u as usize);
+                    if is_a8 {
+                        mask.get(idx).copied().unwrap_or(0) as u32
+                    } else {
+                        mask.get(idx * 4 + 3).copied().unwrap_or(0) as u32
+                    }
                 };
                 let a = (sample_a(u0, v0) * (wx0 * wy0)
                     + sample_a(u1, v0) * (wx1 * wy0)
@@ -1060,6 +1075,44 @@ mod upscale_cache_tests {
             a.blit_region_scaled(&tex, w, h, 0, 0, w as i32, h as i32, dx, dy, (w * 2) as i32, (h * 2) as i32, 255);
             b.blit_region_scaled(&up, w * 2, h * 2, 0, 0, (w * 2) as i32, (h * 2) as i32, dx, dy, (w * 2) as i32, (h * 2) as i32, 255);
             assert!(a.pixels == b.pixels, "mismatch at offset ({dx},{dy})");
+        }
+    }
+
+    #[test]
+    fn blit_masked_from_ground_a8_matches_rgba_byte_for_byte() {
+        let (mw, mh) = (16u32, 12u32);
+        let mut mask_rgba = vec![0u8; (mw * mh * 4) as usize];
+        let mut mask_a8 = vec![0u8; (mw * mh) as usize];
+        for i in 0..(mw * mh) as usize {
+            let a = match i % 5 {
+                0 => 0,
+                1 => 255,
+                _ => ((i * 37) % 256) as u8,
+            };
+            mask_rgba[i * 4 + 3] = a;
+            mask_a8[i] = a;
+        }
+
+        let mut ground = vec![0u8; (64 * 48 * 4) as usize];
+        let mut base = vec![0u8; (64 * 48 * 4) as usize];
+        for i in 0..(64 * 48) {
+            ground[i * 4] = (i * 3 % 251) as u8;
+            ground[i * 4 + 1] = (i * 5 % 251) as u8;
+            ground[i * 4 + 2] = (i * 11 % 251) as u8;
+            ground[i * 4 + 3] = 255;
+            base[i * 4] = (i * 13 % 251) as u8;
+            base[i * 4 + 1] = (i * 17 % 251) as u8;
+            base[i * 4 + 2] = (i * 19 % 251) as u8;
+            base[i * 4 + 3] = 255;
+        }
+
+        // Test both 1:1 fast path and 2x->4x bilinear scaled path
+        for (dw, dh) in [(mw as i32, mh as i32), (mw as i32 * 2, mh as i32 * 2)] {
+            let mut fb_rgba = Framebuffer { width: 64, height: 48, pixels: base.clone() };
+            let mut fb_a8 = Framebuffer { width: 64, height: 48, pixels: base.clone() };
+            fb_rgba.blit_masked_from_ground(&ground, &mask_rgba, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
+            fb_a8.blit_masked_from_ground(&ground, &mask_a8, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
+            assert_eq!(fb_rgba.pixels, fb_a8.pixels, "A8 vs RGBA mismatch for {dw}x{dh}");
         }
     }
 }

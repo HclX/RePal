@@ -24,9 +24,19 @@ pub struct AssetRequest {
 pub struct Texture {
     pub width: u32,
     pub height: u32,
+    /// Either 4-byte-per-pixel RGBA (`width * height * 4`) or 1-byte-per-pixel `A8` alpha mask
+    /// (`width * height`) for Track-B `maskOnly` occluder pages.
     pub pixels: Vec<u8>,
     pub last_used_tick: u64,
     pub pinned: bool,
+}
+
+impl Texture {
+    /// True when `pixels` stores 1-byte-per-pixel alpha (`A8`) instead of 4-byte `RGBA`.
+    pub fn is_alpha_only(&self) -> bool {
+        let px = (self.width as usize).saturating_mul(self.height as usize);
+        px > 0 && self.pixels.len() == px
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -401,6 +411,9 @@ pub struct AssetCache {
     atlases: HashMap<String, AtlasMeta>,
     maps: HashMap<String, Vec<u8>>,
     hd_maps: HashMap<String, HdMapMeta>,
+    /// Texture keys belonging to `maskOnly: true` Track-B occluder pages, compacted from
+    /// 4-byte RGBA to 1-byte `A8` on upload (75% RAM reduction).
+    mask_only_textures: HashSet<String>,
     total_texture_bytes: usize,
     pub max_texture_bytes: usize,
     pub tick: u64,
@@ -432,6 +445,7 @@ impl AssetCache {
             atlases: HashMap::new(),
             maps: HashMap::new(),
             hd_maps: HashMap::new(),
+            mask_only_textures: HashSet::new(),
             total_texture_bytes: 0,
             max_texture_bytes,
             tick: 0,
@@ -568,6 +582,9 @@ impl AssetCache {
     pub fn upscale_texture_in_place_2x(&mut self, key: &str) -> Option<&Texture> {
         let tick = self.tick;
         let tex = self.textures.get_mut(key)?;
+        if tex.is_alpha_only() {
+            return None;
+        }
         let pixels = crate::framebuffer::upscale_2x_bilinear(&tex.pixels, tex.width, tex.height);
         self.total_texture_bytes = self.total_texture_bytes - tex.pixels.len() + pixels.len();
         tex.width *= 2;
@@ -580,11 +597,27 @@ impl AssetCache {
 
     pub fn upload_texture(&mut self, key: String, width: u32, height: u32, pixels: Vec<u8>, pinned: bool) {
         self.generation = self.generation.wrapping_add(1);
-        let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
-        if width == 0 || height == 0 || pixels.len() < expected {
+        let px_count = (width as usize).saturating_mul(height as usize);
+        let expected_rgba = px_count.saturating_mul(4);
+        let is_mask_only = self.mask_only_textures.contains(&key);
+        let pixels = if width == 0 || height == 0 {
             self.mark_failed(AssetKind::Texture, &key);
             return;
-        }
+        } else if is_mask_only && pixels.len() == px_count {
+            pixels
+        } else if pixels.len() >= expected_rgba {
+            if is_mask_only {
+                pixels[..expected_rgba]
+                    .chunks_exact(4)
+                    .map(|p| p[3])
+                    .collect()
+            } else {
+                pixels
+            }
+        } else {
+            self.mark_failed(AssetKind::Texture, &key);
+            return;
+        };
         self.stats_uploads += 1;
         if self.evicted_keys.remove(&key) {
             self.stats_reuploads += 1;
@@ -635,6 +668,33 @@ impl AssetCache {
         if let Some(meta) = HdMapMeta::parse_json(json_text) {
             self.failed_until.remove(&(AssetKind::HdMapMeta, key.clone()));
             self.permanent_missing.remove(&(AssetKind::HdMapMeta, key.clone()));
+            if meta.mask_only {
+                let prefix = key.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                for pf in &meta.occluder_pages {
+                    let page_key = if prefix.is_empty() {
+                        pf.clone()
+                    } else {
+                        format!("{}/{}", prefix, pf)
+                    };
+                    self.mask_only_textures.insert(page_key.clone());
+                    // Compact any already-resident RGBA copy in place
+                    if let Some(tex) = self.textures.get_mut(&page_key) {
+                        let px_count = (tex.width as usize).saturating_mul(tex.height as usize);
+                        let expected_rgba = px_count.saturating_mul(4);
+                        if tex.pixels.len() >= expected_rgba && px_count > 0 {
+                            let old_len = tex.pixels.len();
+                            let a8: Vec<u8> = tex.pixels[..expected_rgba]
+                                .chunks_exact(4)
+                                .map(|p| p[3])
+                                .collect();
+                            let new_len = a8.len();
+                            tex.pixels = a8;
+                            self.total_texture_bytes =
+                                self.total_texture_bytes.saturating_sub(old_len) + new_len;
+                        }
+                    }
+                }
+            }
             self.hd_maps.insert(key, meta);
             true
         } else {
@@ -805,5 +865,50 @@ mod tests {
         assert_eq!(cache.total_texture_bytes(), 128);
         cache.advance_tick();
         assert!(cache.total_texture_bytes() <= 64, "advance_tick must evict stale over-budget textures");
+    }
+
+    #[test]
+    fn test_mask_only_occluders_compact_to_a8() {
+        let mut cache = AssetCache::new(64 * 1024 * 1024);
+        let meta_key = "graphics/maps_hd/map_052/meta.json".to_string();
+        let meta_json = r#"{"mapId":52,"scale":4,"rooms":[{"file":"r0.webp","x":0,"y":0,"w":64,"h":64}],"occluders":{"pages":["occ_r0_c0_p0_4x.webp","occ_r0_c0_p1_4x.webp"],"maskOnly":true,"strips":[]}}"#;
+
+        // Case 1: uploaded BEFORE meta.json -> compacted in-place when meta arrives
+        let page0 = "graphics/maps_hd/map_052/occ_r0_c0_p0_4x.webp".to_string();
+        let mut rgba0 = vec![0u8; 8 * 4 * 4];
+        for (i, px) in rgba0.chunks_exact_mut(4).enumerate() {
+            px[0] = 10;
+            px[1] = 20;
+            px[2] = 30;
+            px[3] = (i * 7) as u8;
+        }
+        cache.upload_texture(page0.clone(), 8, 4, rgba0, false);
+        assert_eq!(cache.total_texture_bytes(), 128);
+        assert!(!cache.get_texture(&page0).unwrap().is_alpha_only());
+
+        assert!(cache.upload_hd_map_json(meta_key, meta_json));
+        assert_eq!(cache.total_texture_bytes(), 32);
+        let t0 = cache.get_texture(&page0).unwrap();
+        assert!(t0.is_alpha_only());
+        assert_eq!(t0.pixels.len(), 32);
+        assert_eq!(t0.pixels[3], 21);
+
+        // Case 2: uploaded AFTER meta.json -> compacted directly on upload
+        let page1 = "graphics/maps_hd/map_052/occ_r0_c0_p1_4x.webp".to_string();
+        let mut rgba1 = vec![0u8; 4 * 4 * 4];
+        for (i, px) in rgba1.chunks_exact_mut(4).enumerate() {
+            px[3] = (i * 11) as u8;
+        }
+        cache.upload_texture(page1.clone(), 4, 4, rgba1, false);
+        assert_eq!(cache.total_texture_bytes(), 32 + 16);
+        let t1 = cache.get_texture(&page1).unwrap();
+        assert!(t1.is_alpha_only());
+        assert_eq!(t1.pixels[5], 55);
+
+        // Case 3: regular room chunk remains 4-byte RGBA
+        let room0 = "graphics/maps_hd/map_052/r0.webp".to_string();
+        cache.upload_texture(room0.clone(), 4, 4, vec![255u8; 64], false);
+        assert!(!cache.get_texture(&room0).unwrap().is_alpha_only());
+        assert_eq!(cache.total_texture_bytes(), 32 + 16 + 64);
     }
 }
