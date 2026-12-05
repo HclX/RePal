@@ -31,6 +31,7 @@ impl DesktopApp {
         let now = Instant::now();
         let dt = (now - self.last_frame).min(TICK_DURATION * 8);
         self.last_frame = now;
+        self.last_sim_step = now;
 
         if let Some(rng) = self.rng_play.as_mut() {
             let decay = (dt.as_millis() / 20).max(1) as u32;
@@ -97,11 +98,10 @@ impl DesktopApp {
                 continue;
             }
             if self.is_game_paused() {
-                // While paused, still service instant channel commands (e.g. `resume`, `look`, `shot`)
-                // without advancing `ActiveTask` ticks or `rt.tick`.
-                if !self.agent_task_active() {
-                    let _ = self.step_text_engine();
-                }
+                // While paused, service incoming channel commands without advancing `ActiveTask` ticks
+                // or `rt.tick`, and keep polling any in-flight chapter download (#53, #54).
+                let _ = self.poll_pending_scene_load();
+                self.poll_channel_while_paused();
                 self.pending_interact = false;
                 self.pending_click = None;
                 self.poll_channel_lifecycle();
@@ -197,6 +197,42 @@ impl DesktopApp {
                 "cannot execute mutating command while replay is active (stop replay first)",
             );
             let _ = req.reply_tx.send(reply);
+        }
+        self.text_engine = Some(engine);
+    }
+
+    /// Service incoming channel requests while gameplay is paused (#53, #54):
+    /// `TextEngine::submit_from` enforces the strict 4-command whitelist (`resume`, `save`,
+    /// `replay-export`, `think`) and rejects all other commands with `error_code: "paused"`.
+    /// Never steps `ActiveTask` ticks or leaves an orphaned pending task deadlocking the channel.
+    pub(crate) fn poll_channel_while_paused(&mut self) {
+        let Some(req) = self
+            .channel_server
+            .as_ref()
+            .and_then(|srv| srv.rx.try_recv().ok())
+        else {
+            return;
+        };
+        let Some(mut engine) = self.text_engine.take() else {
+            return;
+        };
+        self.untrusted_cmd_active = req.origin.is_remote() && !engine.allow_unsafe_remote;
+        match engine.submit_from(self, &req.raw, req.interactive_blank, req.origin) {
+            ExecOutcome::Done(reply) | ExecOutcome::Quit(reply) => {
+                self.untrusted_cmd_active = false;
+                let _ = req.reply_tx.send(reply);
+            }
+            ExecOutcome::Pending => {
+                // Defense-in-depth: paused submit must never leave a stuck ActiveTask.
+                engine.cancel_active_task();
+                self.untrusted_cmd_active = false;
+                let reply = engine.err_reply_public(
+                    self,
+                    &req.raw,
+                    "game is paused; only 'resume', 'save', 'replay-export', and 'think' are allowed while paused",
+                );
+                let _ = req.reply_tx.send(reply);
+            }
         }
         self.text_engine = Some(engine);
     }

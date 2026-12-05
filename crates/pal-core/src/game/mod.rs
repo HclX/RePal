@@ -315,6 +315,25 @@ impl Game {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }
+            // Scene #68 (鬼阴山·外山路): SW cliff rim 1-tile hole at (336, 1400) leaking 14,015 cliff/edge/void tiles (#57),
+            // and northern fenced-road NE open end (28,17,1)..(32,21,0) leaking the north pocket into exterior forest/void.
+            61 => {
+                for (tx, ty, h) in [
+                    // Gap 1: SW cliff rim 1-tile hole (#57)
+                    (10, 87, 1), // (336, 1400)
+                    // Gap 2: Northern fenced road NE cap between (28,17,0) and (32,21,1)
+                    (28, 17, 1),
+                    (29, 18, 0),
+                    (29, 18, 1),
+                    (30, 19, 0),
+                    (30, 19, 1),
+                    (31, 20, 0),
+                    (31, 20, 1),
+                    (32, 21, 0),
+                ] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
             // Scene #46 (隐龙窟·中层大厅): ev#764 corridor wall gap at (1504, 1520) leaking 14,051 void tiles (#45).
             70 => grid.set_blocked(47, 95, 1, true),
             // Scene #129 (京城·澡堂): SE counter-back floor edge missing wall boundary (#49).

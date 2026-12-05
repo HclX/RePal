@@ -169,6 +169,7 @@ pub(crate) struct DesktopApp {
     pointer_drag: bool,
     pointer_phys: (f64, f64),
     last_frame: Instant,
+    last_sim_step: Instant,
     /// Window focus / visibility, for background render throttling (the simulation keeps 50 Hz).
     pub(crate) window_focused: bool,
     pub(crate) window_occluded: bool,
@@ -296,6 +297,7 @@ impl DesktopApp {
             pointer_drag: false,
             pointer_phys: (0.0, 0.0),
             last_frame: Instant::now(),
+            last_sim_step: Instant::now(),
             window_focused: true,
             window_occluded: false,
             last_present: Instant::now(),

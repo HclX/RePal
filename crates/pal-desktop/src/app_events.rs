@@ -488,6 +488,14 @@ impl ApplicationHandler for DesktopApp {
         self.poll_file_picker();
         self.poll_updater(event_loop);
         self.poll_channel_lifecycle();
+        // Keep `--listen` / stdio channels responsive even if the compositor throttles or withholds
+        // `RedrawRequested` (e.g. minimized/occluded window, #54).
+        if self.channel_server.is_some()
+            && self.rt.is_some()
+            && self.last_sim_step.elapsed() >= TICK_DURATION * 3
+        {
+            self.step_simulation();
+        }
         if self.should_exit || crate::signal_exit_requested() {
             self.archive_active_replay_on_exit();
             event_loop.exit();

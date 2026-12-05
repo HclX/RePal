@@ -2870,3 +2870,287 @@ fn text_mode_poisons_yaml_round_end_scripts_and_cure_level_parity() {
     let hp_after = host.runtime().game.as_ref().unwrap().world.roles[0].hp;
     assert!(hp_after < 100, "Crimson Poison (551) must reduce hero HP at round end, got {hp_after}");
 }
+
+#[test]
+fn text_mode_issue_53_54_pause_strict_whitelist_and_tcp_resume() {
+    use pal_headless::text_mode::{ExecOutcome, ObsMode};
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("repal_issue53_54_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let cfg = TextModeConfig {
+        assets_root: assets.clone(),
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        out_dir: tmp.clone(),
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 1 1312 288", false);
+
+    // 1. Enter paused state.
+    let pause_res = dbg_engine.execute_sync(&mut host, "pause", false);
+    assert_unified_envelope(&pause_res.response);
+    assert_eq!(pause_res.response["ok"], true, "pause failed: {}", pause_res.response);
+    assert_eq!(pause_res.response["artifacts"]["paused"], true);
+    assert!(host.runtime().is_paused());
+    let tick_before = host.runtime().game.as_ref().unwrap().tick_count;
+
+    // 2. Every non-whitelisted command must fail immediately with error_code="paused",
+    //    never create an ActiveTask, and never advance ticks.
+    for cmd in [
+        "sw 1",
+        "goto 1312 288",
+        "look",
+        "status",
+        "bag",
+        "wait 5",
+        "next",
+        "pause",
+        "quit",
+        "shot",
+    ] {
+        let outcome = dbg_engine.submit(&mut host, cmd, false);
+        let reply = match outcome {
+            ExecOutcome::Done(r) => r,
+            ExecOutcome::Pending => panic!("command '{cmd}' must NOT spawn Pending task while paused"),
+            ExecOutcome::Quit(_) => panic!("command '{cmd}' must NOT quit while paused"),
+        };
+        assert_unified_envelope(&reply.response);
+        assert_eq!(
+            reply.response["ok"], false,
+            "disallowed paused command '{cmd}' unexpectedly succeeded: {}",
+            reply.response
+        );
+        assert_eq!(
+            reply.response["error_code"], "paused",
+            "disallowed paused command '{cmd}' wrong error_code: {}",
+            reply.response
+        );
+        assert!(!dbg_engine.has_active_task(), "active_task leaked for '{cmd}'");
+        assert_eq!(
+            host.runtime().game.as_ref().unwrap().tick_count,
+            tick_before,
+            "ticks advanced for '{cmd}' while paused"
+        );
+    }
+
+    // 3. The 4 whitelisted commands (`think`, `save`, `replay-export`, `resume`) must succeed.
+    let think_res = dbg_engine.execute_sync(&mut host, "think \"paused note\"", false);
+    assert_eq!(think_res.response["ok"], true, "think failed while paused: {}", think_res.response);
+    assert_eq!(host.runtime().game.as_ref().unwrap().tick_count, tick_before);
+
+    let save_res = dbg_engine.execute_sync(&mut host, "save paused_save.json", false);
+    assert_eq!(save_res.response["ok"], true, "save failed while paused: {}", save_res.response);
+    assert!(tmp.join("paused_save.json").is_file(), "paused_save.json must exist");
+    assert_eq!(host.runtime().game.as_ref().unwrap().tick_count, tick_before);
+
+    let rep_res = dbg_engine.execute_sync(&mut host, "replay-export paused_replay.repal.gz", false);
+    assert_eq!(rep_res.response["ok"], true, "replay-export failed while paused: {}", rep_res.response);
+    assert!(tmp.join("paused_replay.repal.gz").is_file(), "paused_replay.repal.gz must exist");
+    assert_eq!(host.runtime().game.as_ref().unwrap().tick_count, tick_before);
+
+    let resume_res = dbg_engine.execute_sync(&mut host, "resume", false);
+    assert_eq!(resume_res.response["ok"], true, "resume failed: {}", resume_res.response);
+    assert_eq!(resume_res.response["artifacts"]["paused"], false);
+    assert!(!host.runtime().is_paused());
+
+    // 4. Multi-connection TCP regression (#53, #54): pause on client 1, then reconnect on
+    //    client 2 while paused, attempt `sw 1` (rejected cleanly, no deadlock), then `resume`.
+    let server = ChannelServer::start_tcp("127.0.0.1:0", true, None).expect("bind ephemeral tcp");
+    let addr = server.local_addr().expect("local_addr");
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let srv_cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        out_dir: tmp.clone(),
+        ..Default::default()
+    };
+    let driver = thread::spawn(move || {
+        let mut h = HeadlessTextHost::from_config(&srv_cfg).expect("boot tcp host");
+        let mut dbg = TextEngine::with_obs(ObsMode::Debug, 0);
+        dbg.settle_sync(&mut h, 120);
+        let _ = dbg.execute_sync(&mut h, "/tp 1 1312 288", false);
+        let mut eng = TextEngine::with_obs(ObsMode::Fair, 0);
+        let mut handled = 0usize;
+        while handled < 8 {
+            match server.rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(req) => {
+                    let reply = eng.execute_sync_from(&mut h, &req.raw, req.interactive_blank, req.origin);
+                    let _ = req.reply_tx.send(reply);
+                    handled += 1;
+                }
+                Err(e) => panic!("TCP driver timed out after {handled} cmds: {e}"),
+            }
+        }
+        let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        drop(server);
+    });
+
+    // Client 1: hello -> look -> pause -> disconnect
+    {
+        let stream = TcpStream::connect(addr).expect("client 1 connect");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+
+        reader.read_line(&mut line).expect("c1 hello");
+        let v0: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v0["ok"], true);
+
+        line.clear();
+        writeln!(writer, "look").unwrap();
+        writer.flush().unwrap();
+        reader.read_line(&mut line).expect("c1 look");
+        let v1: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v1["ok"], true);
+
+        line.clear();
+        writeln!(writer, "pause").unwrap();
+        writer.flush().unwrap();
+        reader.read_line(&mut line).expect("c1 pause");
+        let v2: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v2["ok"], true);
+        assert_eq!(v2["artifacts"]["paused"], true);
+    }
+
+    // Client 2: reconnect while paused -> hello (paused) -> sw 1 (paused) -> resume -> look -> sw 1
+    {
+        let stream = TcpStream::connect(addr).expect("client 2 connect");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+
+        reader.read_line(&mut line).expect("c2 hello while paused must not hang");
+        let v_hello: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_unified_envelope(&v_hello);
+        assert_eq!(v_hello["ok"], false);
+        assert_eq!(v_hello["error_code"], "paused");
+
+        line.clear();
+        writeln!(writer, "sw 1").unwrap();
+        writer.flush().unwrap();
+        reader.read_line(&mut line).expect("c2 sw 1 while paused must reply immediately");
+        let v_sw_paused: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v_sw_paused["ok"], false);
+        assert_eq!(v_sw_paused["error_code"], "paused");
+
+        line.clear();
+        writeln!(writer, "resume").unwrap();
+        writer.flush().unwrap();
+        reader.read_line(&mut line).expect("c2 resume must not hang");
+        let v_res: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v_res["ok"], true);
+        assert_eq!(v_res["artifacts"]["paused"], false);
+
+        line.clear();
+        writeln!(writer, "look").unwrap();
+        writer.flush().unwrap();
+        reader.read_line(&mut line).expect("c2 look after resume");
+        let v_look: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v_look["ok"], true);
+
+        line.clear();
+        writeln!(writer, "sw 1").unwrap();
+        writer.flush().unwrap();
+        reader.read_line(&mut line).expect("c2 sw 1 after resume");
+        let v_sw_ok: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v_sw_ok["ok"], true, "sw 1 after resume failed: {v_sw_ok}");
+    }
+
+    let _ = done_tx.send(());
+    driver.join().expect("tcp driver join");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn text_mode_issue_57_map_61_cliff_and_north_fence_patches() {
+    use pal_core::isometric::step_half_tile;
+    use pal_headless::text_mode::ObsMode;
+    use std::collections::{HashSet, VecDeque};
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+
+    // Scene #68 (鬼阴山·外山路, Map 61): cave-exit landing at (1696, 1728) -> (53, 108, 0)
+    let tp = dbg_engine.execute_sync(&mut host, "/tp 68 1696 1728", false);
+    assert_eq!(tp.response["ok"], true, "/tp 68 failed: {}", tp.response);
+
+    let g = host.runtime().game.as_ref().unwrap();
+    let grid = g.base_grid();
+    for (tx, ty, h) in [
+        (10, 87, 1),
+        (28, 17, 1),
+        (29, 18, 0),
+        (29, 18, 1),
+        (30, 19, 0),
+        (30, 19, 1),
+        (31, 20, 0),
+        (31, 20, 1),
+        (32, 21, 0),
+    ] {
+        assert!(
+            grid.is_blocked(tx, ty, h),
+            "map_061 patch tile ({tx},{ty},{h}) must be blocked"
+        );
+    }
+
+    let bfs = |start: (i32, i32, i32)| -> HashSet<(i32, i32, i32)> {
+        let mut seen = HashSet::new();
+        let mut q = VecDeque::new();
+        assert!(!grid.is_blocked(start.0, start.1, start.2), "start {start:?} blocked");
+        seen.insert(start);
+        q.push_back(start);
+        while let Some((x, y, h)) = q.pop_front() {
+            for dir in 0..4u8 {
+                let (nx, ny, nh) = step_half_tile(x, y, h, dir);
+                if !grid.is_blocked(nx, ny, nh) && seen.insert((nx, ny, nh)) {
+                    q.push_back((nx, ny, nh));
+                }
+            }
+        }
+        seen
+    };
+
+    // South pocket from (53, 108, 0) = (1696, 1728) must stay confined to the 877-tile trail
+    // and never reach off-map (63,110,1)=(2032,1768), cliff (63,127,0)=(2016,2032), or cliff (19,96,1)=(624,1544).
+    let south_reach = bfs((53, 108, 0));
+    assert_eq!(south_reach.len(), 877, "south pocket size mismatch");
+    assert!(!south_reach.contains(&(63, 110, 1)), "off-map (2032,1768) must be unreachable");
+    assert!(!south_reach.contains(&(63, 127, 0)), "cliff (2016,2032) must be unreachable");
+    assert!(!south_reach.contains(&(19, 96, 1)), "cliff (624,1544) must be unreachable");
+
+    // North fenced pocket from s69 return tile (16, 34, 0) must stay confined to 352 tiles,
+    // connecting ev#1439 (10,50,0) and ev#1443 (17,32,1) while isolating exterior cliffs/void.
+    let north_reach = bfs((16, 34, 0));
+    assert_eq!(north_reach.len(), 352, "north pocket size mismatch");
+    assert!(north_reach.contains(&(10, 50, 0)), "ev#1439 (320,800) must remain reachable");
+    assert!(north_reach.contains(&(17, 32, 1)), "ev#1443 (560,520) must remain reachable");
+    assert!(!north_reach.contains(&(63, 110, 1)), "off-map (2032,1768) must be unreachable from north");
+}

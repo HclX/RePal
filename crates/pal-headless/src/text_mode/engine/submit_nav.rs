@@ -113,6 +113,26 @@ impl TextEngine {
             ));
         }
 
+        // Strict paused-state whitelist (#53, #54): while paused, only allow `resume`, `save`,
+        // `replay-export`, and `think`. Reject every other command immediately without creating
+        // an `ActiveTask` or advancing any ticks (consistent across Desktop GUI and Headless).
+        if host.runtime().is_paused()
+            && !matches!(
+                parsed,
+                Command::Resume
+                    | Command::Save(_)
+                    | Command::ExportReplay(_)
+                    | Command::Think(_)
+            )
+        {
+            return ExecOutcome::Done(self.err_reply_code(
+                host,
+                trimmed,
+                "paused",
+                "game is paused; only 'resume', 'save', 'replay-export', and 'think' are allowed while paused",
+            ));
+        }
+
         self.apply_god_mode(host);
 
         match parsed {
