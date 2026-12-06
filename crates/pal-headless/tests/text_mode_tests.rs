@@ -3154,3 +3154,199 @@ fn text_mode_issue_57_map_61_cliff_and_north_fence_patches() {
     assert!(north_reach.contains(&(17, 32, 1)), "ev#1443 (560,520) must remain reachable");
     assert!(!north_reach.contains(&(63, 110, 1)), "off-map (2032,1768) must be unreachable from north");
 }
+
+#[test]
+fn text_mode_portal_aware_10_map_wall_hole_patches() {
+    use pal_core::isometric::{half_tile_to_world, step_half_tile, CollisionGrid};
+    use pal_headless::text_mode::ObsMode;
+    use std::collections::{HashSet, VecDeque};
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    let mut fair_engine = TextEngine::with_obs(ObsMode::Fair, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+
+    let bfs_grid = |grid: &CollisionGrid,
+                    start: (i32, i32, i32),
+                    portals: &[(i32, i32, i32)]|
+     -> HashSet<(i32, i32, i32)> {
+        let in_portal = |tx: i32, ty: i32, h: i32| -> bool {
+            let (wx, wy) = half_tile_to_world(tx, ty, h);
+            portals
+                .iter()
+                .any(|&(ex, ey, radius)| (ex - wx).abs() + (ey - wy).abs() * 2 < radius)
+        };
+        assert!(
+            !grid.is_blocked(start.0, start.1, start.2),
+            "start {start:?} must be unblocked"
+        );
+        let mut seen = HashSet::new();
+        let mut q = VecDeque::new();
+        seen.insert(start);
+        q.push_back(start);
+        while let Some((x, y, h)) = q.pop_front() {
+            for dir in 0..4u8 {
+                let (nx, ny, nh) = step_half_tile(x, y, h, dir);
+                if !grid.is_blocked(nx, ny, nh)
+                    && !in_portal(nx, ny, nh)
+                    && seen.insert((nx, ny, nh))
+                {
+                    q.push_back((nx, ny, nh));
+                }
+            }
+        }
+        seen
+    };
+
+    // 1. S#54 map_059 (白河村东·岔路口): SW road-end 6-tile cap behind e926
+    let tp54 = dbg_engine.execute_sync(&mut host, "/tp 54 256 1264", false);
+    assert_eq!(tp54.response["ok"], true, "/tp 54 failed: {}", tp54.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        for t in [
+            (1, 83, 1),
+            (1, 84, 0),
+            (1, 84, 1),
+            (2, 85, 0),
+            (1, 85, 1),
+            (2, 86, 0),
+        ] {
+            assert!(grid.is_blocked(t.0, t.1, t.2), "map_059 {t:?} must be blocked");
+        }
+        assert!(!grid.is_blocked(2, 84, 0), "map_059 road (2,84,0) must stay open");
+        let reach = bfs_grid(
+            grid,
+            (8, 79, 0),
+            &[
+                (1104, 1816, 48),
+                (1488, 248, 80),
+                (192, 1296, 48),
+                (352, 512, 80),
+            ],
+        );
+        assert!(reach.len() <= 1800, "map_059 reach {} > 1800", reach.len());
+        assert!(!reach.contains(&(0, 86, 0)), "map_059 exterior (0,86,0) must be unreachable");
+    }
+
+    // 2. S#161 map_137 (锁妖塔外·铁链桥一): (36,66,0) sealed while snow/chain stay open
+    let tp161 = dbg_engine.execute_sync(&mut host, "/tp 161 1120 1056", false);
+    assert_eq!(tp161.response["ok"], true, "/tp 161 failed: {}", tp161.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(36, 66, 0), "map_137 (36,66,0) must be blocked");
+        assert!(!grid.is_blocked(35, 65, 1), "map_137 (35,65,1) must stay open");
+        assert!(!grid.is_blocked(28, 73, 0), "map_137 chain (28,73,0) must stay open");
+    }
+    let leak161 = fair_engine.execute_sync(&mut host, "goto 1568 944", false);
+    assert_eq!(leak161.response["ok"], false, "map_137 cloud (1568,944) must be unreachable");
+
+    // 3. S#162 map_138 (锁妖塔外·铁链桥二): (33,32,0) sealed while chain (33,31,1) stays open
+    let tp162 = dbg_engine.execute_sync(&mut host, "/tp 162 1072 504", false);
+    assert_eq!(tp162.response["ok"], true, "/tp 162 failed: {}", tp162.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(33, 32, 0), "map_138 (33,32,0) must be blocked");
+        assert!(!grid.is_blocked(33, 31, 1), "map_138 chain (33,31,1) must stay open");
+    }
+    let leak162 = fair_engine.execute_sync(&mut host, "goto 1024 520", false);
+    assert_eq!(leak162.response["ok"], false, "map_138 cloud (1024,520) must be unreachable");
+
+    // 4. S#168 map_148 (锁妖塔·八层): (40,48,0) sealed while chain (29,54,1) stays open
+    let tp168 = dbg_engine.execute_sync(&mut host, "/tp 168 1280 704", false);
+    assert_eq!(tp168.response["ok"], true, "/tp 168 failed: {}", tp168.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(40, 48, 0), "map_148 (40,48,0) must be blocked");
+        assert!(!grid.is_blocked(29, 54, 1), "map_148 chain (29,54,1) must stay open");
+        let reach = bfs_grid(grid, (14, 53, 0), &[]);
+        assert!(reach.len() <= 1200, "map_148 reach {} > 1200", reach.len());
+        assert!(!reach.contains(&(41, 48, 0)), "map_148 chasm (41,48,0) must be unreachable");
+    }
+
+    // 5. S#175 map_158 (桃源村): 3 forest border gaps sealed while path (23,78,1) stays open
+    let tp175 = dbg_engine.execute_sync(&mut host, "/tp 175 896 1040", false);
+    assert_eq!(tp175.response["ok"], true, "/tp 175 failed: {}", tp175.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        for t in [(22, 78, 1), (28, 64, 0), (44, 106, 0)] {
+            assert!(grid.is_blocked(t.0, t.1, t.2), "map_158 {t:?} must be blocked");
+        }
+        assert!(!grid.is_blocked(23, 78, 1), "map_158 path (23,78,1) must stay open");
+    }
+    let leak175 = fair_engine.execute_sync(&mut host, "goto 640 1256", false);
+    assert_eq!(leak175.response["ok"], false, "map_158 exterior (640,1256) must be unreachable");
+
+    // 6. S#209 map_169 (大理城·当铺与装备铺): both interior wall holes sealed
+    let tp209 = dbg_engine.execute_sync(&mut host, "/tp 209 912 1240", false);
+    assert_eq!(tp209.response["ok"], true, "/tp 209 failed: {}", tp209.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(29, 77, 0), "map_169 (29,77,0) must be blocked");
+        assert!(grid.is_blocked(29, 52, 1), "map_169 (29,52,1) must be blocked");
+        assert!(!grid.is_blocked(28, 77, 1), "map_169 armor floor (28,77,1) must stay open");
+        assert!(!grid.is_blocked(29, 53, 0), "map_169 pawn floor (29,53,0) must stay open");
+    }
+    let leak209 = fair_engine.execute_sync(&mut host, "goto 960 1200", false);
+    assert_eq!(leak209.response["ok"], false, "map_169 exterior void (960,1200) must be unreachable");
+
+    // 7. S#228 map_184 (十年前·王宫内殿): prison cell iron bar gap (31,60,1) sealed
+    let tp228 = dbg_engine.execute_sync(&mut host, "/tp 228 992 992", false);
+    assert_eq!(tp228.response["ok"], true, "/tp 228 failed: {}", tp228.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(31, 60, 1), "map_184 (31,60,1) must be blocked");
+        assert!(!grid.is_blocked(31, 61, 1), "map_184 hall floor (31,61,1) must stay open");
+    }
+    let leak228 = fair_engine.execute_sync(&mut host, "goto 992 960", false);
+    assert_eq!(leak228.response["ok"], false, "map_184 locked cell (992,960) must be unreachable");
+
+    // 8. S#231 map_188 (十年前·地下水道深处): east dead-end 3 tiles sealed while corridor stays open
+    let tp231 = dbg_engine.execute_sync(&mut host, "/tp 231 336 376", false);
+    assert_eq!(tp231.response["ok"], true, "/tp 231 failed: {}", tp231.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        for t in [(53, 75, 1), (54, 76, 0), (55, 78, 0)] {
+            assert!(grid.is_blocked(t.0, t.1, t.2), "map_188 {t:?} must be blocked");
+        }
+        assert!(!grid.is_blocked(53, 76, 0), "map_188 corridor (53,76,0) must stay open");
+        let reach = bfs_grid(grid, (10, 23, 1), &[(272, 344, 48)]);
+        assert!(reach.len() <= 2800, "map_188 reach {} > 2800", reach.len());
+        assert!(!reach.contains(&(56, 78, 1)), "map_188 abyss (56,78,1) must be unreachable");
+    }
+
+    // 9. S#292 map_191 (南诏王宫·海底通道二): SE cliff-wall (53,88,0) sealed
+    let tp292 = dbg_engine.execute_sync(&mut host, "/tp 292 192 1792", false);
+    assert_eq!(tp292.response["ok"], true, "/tp 292 failed: {}", tp292.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(53, 88, 0), "map_191 (53,88,0) must be blocked");
+        assert!(!grid.is_blocked(52, 88, 1), "map_191 walkway (52,88,1) must stay open");
+        let reach = bfs_grid(grid, (6, 112, 0), &[]);
+        assert!(reach.len() <= 3400, "map_191 reach {} > 3400", reach.len());
+        assert!(!reach.contains(&(54, 88, 0)), "map_191 exterior (54,88,0) must be unreachable");
+    }
+
+    // 10. S#219 map_217 (试炼窟·四层): SW cliff-rim (18,64,0) sealed while bridge (18,63,1) stays open
+    let tp219 = dbg_engine.execute_sync(&mut host, "/tp 219 768 320", false);
+    assert_eq!(tp219.response["ok"], true, "/tp 219 failed: {}", tp219.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(grid.is_blocked(18, 64, 0), "map_217 (18,64,0) must be blocked");
+        assert!(!grid.is_blocked(18, 63, 1), "map_217 bridge (18,63,1) must stay open");
+        let reach = bfs_grid(grid, (24, 20, 0), &[]);
+        assert!(reach.len() <= 1600, "map_217 reach {} > 1600", reach.len());
+        assert!(!reach.contains(&(17, 64, 1)), "map_217 exterior (17,64,1) must be unreachable");
+    }
+}

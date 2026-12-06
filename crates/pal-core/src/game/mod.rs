@@ -309,6 +309,20 @@ impl Game {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }
+            // Scene #54 (白河村东·岔路口): SW exit road far-west cap behind e926 (x=32..64)
+            // preventing north-edge bypass of e926 into exterior forest/void.
+            59 => {
+                for (tx, ty, h) in [
+                    (1, 83, 1),
+                    (1, 84, 0),
+                    (1, 84, 1),
+                    (2, 85, 0),
+                    (1, 85, 1),
+                    (2, 86, 0),
+                ] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
             // Scene #55 (鬼阴山·入口山道): cliff/bush corner gaps at (1504, 1536..1552) and east border (2016, 1392) (#49).
             60 => {
                 for (tx, ty, h) in [(47, 96, 0), (47, 97, 0), (63, 87, 0)] {
@@ -353,13 +367,43 @@ impl Game {
                 grid.set_blocked(59, 126, 0, true);
                 grid.set_blocked(59, 127, 0, true);
             }
-            // Scene #150 (锁妖塔外·剑圣与酒剑仙): NE snow-cliff edge leaking onto cloud void at (1184, 544..576) (#49).
+            // Scene #150/#161 (锁妖塔外·铁链桥一): NE snow-cliff edge leaking onto cloud void at (1184, 544..576) (#49)
+            // and 2nd snow-cliff 1-tile chasm gap at (36, 66, 0) = (1152, 1056).
             // Note: (21, 53, 1) = (688, 856) is the legitimate 1-tile iron chain bridge and must stay open.
             137 => {
-                for (tx, ty, h) in [(37, 34, 0), (37, 35, 0), (37, 36, 0)] {
+                for (tx, ty, h) in [(37, 34, 0), (37, 35, 0), (37, 36, 0), (36, 66, 0)] {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }
+            // Scene #162 (锁妖塔外·铁链桥二): main iron chain SW-side 1-tile cloud gap at (33, 32, 0) = (1056, 512).
+            // Chain tile (33, 31, 1) remains open.
+            138 => grid.set_blocked(33, 32, 0, true),
+            // Scene #168 (锁妖塔·八层): central temple courtyard SE cliff-edge 1-tile gap at (40, 48, 0) = (1280, 768).
+            // Chain tile (29, 54, 1) remains open.
+            148 => grid.set_blocked(40, 48, 0, true),
+            // Scene #175/#183 (桃源村): 3 peach-forest border 1-tile gaps at (720,1256), (896,1024), (1408,1696).
+            158 => {
+                for (tx, ty, h) in [(22, 78, 1), (28, 64, 0), (44, 106, 0)] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
+            // Scene #209/#270 (大理城·当铺与装备铺): armor-shop back wall (928,1232) & pawnshop jar-side wall base (944,840).
+            169 => {
+                grid.set_blocked(29, 77, 0, true);
+                grid.set_blocked(29, 52, 1, true);
+            }
+            // Scene #228/#234 (十年前·王宫内殿): locked prison cell iron-bar door 1-tile gap at (31, 60, 1) = (1008, 968).
+            184 => grid.set_blocked(31, 60, 1, true),
+            // Scene #231 (十年前·地下水道深处): east dead-end cliff-wall 3-tile gap at (1712,1208), (1728,1216), (1760,1248).
+            // Corridor tile (53, 76, 0) remains open.
+            188 => {
+                for (tx, ty, h) in [(53, 75, 1), (54, 76, 0), (55, 78, 0)] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
+            }
+            // Scene #292 (南诏王宫·海底通道二): SE cliff-wall 1-tile gap at (53, 88, 0) = (1696, 1408).
+            // Floor tile (52, 88, 1) remains open.
+            191 => grid.set_blocked(53, 88, 0, true),
             // Scene #235 (十年前·南诏水患城街): NW raised wall & roof-edge 1-tile void leaks (#49).
             193 => {
                 grid.set_blocked(0, 49, 1, true);
@@ -372,6 +416,9 @@ impl Game {
             }
             // Scene #214 (大理城外·郊野山路): cliff wall gap at (672, 624) leaking 2,212 exterior void tiles.
             212 => grid.set_blocked(21, 39, 0, true),
+            // Scene #219 (试炼窟·四层): west walkway SW cliff-rim 1-tile gap at (18, 64, 0) = (576, 1024).
+            // Bridge tile (18, 63, 1) remains open.
+            217 => grid.set_blocked(18, 64, 0, true),
             _ => {}
         }
     }
