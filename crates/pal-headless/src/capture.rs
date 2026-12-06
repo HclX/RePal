@@ -12,9 +12,11 @@
 
 use crate::offline_audio::{OfflineAudioMixer, OFFLINE_SAMPLE_RATE};
 use crate::{AudioEvent, HeadlessApp};
+use pal_core::game::{HostCmd, HostReply};
 use pal_render::framebuffer::Framebuffer;
 use pal_runtime::repal_archive::read_repal_file;
 use pal_runtime::replay_player::{ReplayPlayer, ReplayStepOutcome};
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -291,6 +293,11 @@ impl FrameRecorder {
         }
     }
 
+    /// Returns `true` when the next `push_tick*` call will write a video/PNG frame (honoring `stride`).
+    pub fn will_capture_next_tick(&self) -> bool {
+        self.ticks_seen % (self.stride as u64) == 0
+    }
+
     /// Record one simulation tick without new audio events (continuing any active BGM/SFX).
     pub fn push_tick(&mut self, fb: &Framebuffer) -> Result<(), String> {
         self.push_tick_with_audio(fb, &[], true, |_| None)
@@ -529,7 +536,7 @@ pub fn export_repal_video(
         return Err("failed to load initial segment of .repal archive".to_string());
     }
     app.pump_host_cmds();
-    app.render_frame();
+    app.render_settled_frame();
 
     let (w, h) = (app.rt.compositor.fb.width, app.rt.compositor.fb.height);
     let mut rec = FrameRecorder::open_with_audio(
@@ -549,14 +556,22 @@ pub fn export_repal_video(
         let audio_events = app.drain_audio_events();
         let cur_hd = app.rt.ui.hd_mode;
         if global_tick >= opts.start_tick && global_tick <= max_ticks {
-            app.render_frame();
-            if opts.with_thought && app.rt.has_visible_ai_thought_overlay() {
-                let mut fb_copy = app.rt.compositor.fb.clone();
-                app.rt.draw_ai_thought_overlay_onto(&mut fb_copy);
-                let vfs = &mut app.vfs;
-                rec.push_tick_with_audio(&fb_copy, &audio_events, cur_hd, |k| {
-                    vfs.read_bytes(k).ok()
-                })?;
+            if rec.will_capture_next_tick() {
+                app.render_settled_frame();
+                if opts.with_thought && app.rt.has_visible_ai_thought_overlay() {
+                    let mut fb_copy = app.rt.compositor.fb.clone();
+                    app.rt.draw_ai_thought_overlay_onto(&mut fb_copy);
+                    let vfs = &mut app.vfs;
+                    rec.push_tick_with_audio(&fb_copy, &audio_events, cur_hd, |k| {
+                        vfs.read_bytes(k).ok()
+                    })?;
+                } else {
+                    let fb = &app.rt.compositor.fb;
+                    let vfs = &mut app.vfs;
+                    rec.push_tick_with_audio(fb, &audio_events, cur_hd, |k| {
+                        vfs.read_bytes(k).ok()
+                    })?;
+                }
             } else {
                 let fb = &app.rt.compositor.fb;
                 let vfs = &mut app.vfs;
@@ -571,7 +586,37 @@ pub fn export_repal_video(
         if global_tick >= max_ticks {
             break;
         }
-        match player.step_one_tick(&mut app.rt, |_, _| {}, |_, _| {}) {
+        let outcome = {
+            let rt = &mut app.rt;
+            let vfs = &mut app.vfs;
+            player.step_one_tick(
+                rt,
+                |_, _| {},
+                |rt, _ev| {
+                    let mut deferred = VecDeque::new();
+                    while let Some(cmd) = rt.out_cmds.pop_front() {
+                        match cmd {
+                            HostCmd::LoadScene { map_id, .. } => {
+                                if let Some(g) = rt.game.as_mut() {
+                                    pal_runtime::disk::load_scene_assets_from_vfs(vfs, g, map_id);
+                                }
+                                rt.reply(HostReply::SceneLoaded);
+                            }
+                            HostCmd::LoadChapter(_) => {
+                                rt.reply(HostReply::Done);
+                            }
+                            HostCmd::PlayRng { id, .. } => {
+                                let _ = vfs.ensure_rng_pack(id.max(0) as u16);
+                                rt.reply(HostReply::Done);
+                            }
+                            other => deferred.push_back(other),
+                        }
+                    }
+                    rt.out_cmds.extend(deferred);
+                },
+            )
+        };
+        match outcome {
             ReplayStepOutcome::Stepped => {
                 app.pump_host_cmds();
                 global_tick += 1;

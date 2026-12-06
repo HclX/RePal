@@ -975,28 +975,47 @@ fn main() {
             opts,
             assets_dir,
             packs_dir,
+            user_dir,
+            assets_cache_dir,
         } => {
-            let mut app = if let Some(pdir) = packs_dir {
-                let key = std::env::var("REPAL_PACK_KEY")
-                    .ok()
-                    .and_then(|s| pal_runtime::crypto::parse_key_hex(&s).ok());
-                match pal_headless::HeadlessApp::from_packs_dir(
-                    &pdir,
-                    key,
-                    assets_dir,
-                    opts.hd_mode,
-                ) {
+            let open_packs = |pdir: &std::path::Path, overlay: Option<PathBuf>| -> pal_headless::HeadlessApp {
+                let key = match load_pack_key_for_packs(Some(&user_dir), pdir) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        eprintln!("[repal] failed to load pack key for {}: {e}", pdir.display());
+                        std::process::exit(1);
+                    }
+                };
+                match pal_headless::HeadlessApp::from_packs_dir(pdir, key, overlay, opts.hd_mode) {
                     Ok(a) => a,
                     Err(e) => {
                         eprintln!("[repal] failed to open packs dir {}: {e}", pdir.display());
                         std::process::exit(1);
                     }
                 }
-            } else {
-                let dir = pal_runtime::disk::resolve_assets_dir(
-                    assets_dir.as_deref().and_then(|p| p.to_str()),
-                );
+            };
+            let mut app = if let Some(pdir) = packs_dir {
+                open_packs(&pdir, assets_dir)
+            } else if let Some(dir) = try_resolve_local_assets(
+                assets_dir.as_deref().and_then(|p| p.to_str()),
+                &assets_cache_dir,
+            ) {
+                if !dir.join("data/scenes.yaml").is_file() {
+                    eprintln!(
+                        "[repal] assets not found at {} (expected data/scenes.yaml; pass --assets <DIR> or --packs-dir <DIR>)",
+                        dir.display()
+                    );
+                    std::process::exit(1);
+                }
                 pal_headless::HeadlessApp::new(dir, opts.hd_mode)
+            } else if let Some(pdir) = cli::resolve_cached_packs_dir(&assets_cache_dir) {
+                open_packs(&pdir, None)
+            } else {
+                eprintln!(
+                    "[repal] no game assets found (checked local site/assets, assets, and cached packs at {}; pass --assets <DIR>, --packs-dir <DIR>, or run 'repal' once to download assets)",
+                    assets_cache_dir.join("packs").display()
+                );
+                std::process::exit(1);
             };
             match pal_headless::capture::export_repal_video(&mut app, &input, &output, &opts) {
                 Ok(sum) => {

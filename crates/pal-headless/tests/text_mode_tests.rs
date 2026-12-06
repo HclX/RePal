@@ -3350,3 +3350,111 @@ fn text_mode_portal_aware_10_map_wall_hole_patches() {
         assert!(!reach.contains(&(17, 64, 1)), "map_217 exterior (17,64,1) must be unreachable");
     }
 }
+
+#[test]
+fn export_repal_video_renders_settled_world_and_sprites() {
+    use pal_headless::capture::{export_repal_video, VideoExportOpts};
+    use pal_headless::text_mode::ObsMode;
+    use pal_headless::HeadlessApp;
+
+    let assets = std::env::var("REPAL_ASSETS_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(assets_root);
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found at {}", assets.display());
+        return;
+    }
+
+    let tmp = std::env::temp_dir().join(format!("repal_issue63_export_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Record a short real gameplay slice (Scene 1 after intro dialogue) and export `.repal.gz`.
+    let cfg = TextModeConfig {
+        assets_root: assets.clone(),
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        out_dir: tmp.clone(),
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    engine.settle_sync(&mut host, 120);
+    let _ = engine.execute_sync(&mut host, "/tp 1 1312 288", false);
+    let _ = engine.execute_sync(&mut host, "think \"issue 63 export check\"", false);
+    let _ = engine.execute_sync(&mut host, "sw 3", false);
+    let rep_res = engine.execute_sync(&mut host, "replay-export clip.repal.gz", false);
+    assert_eq!(rep_res.response["ok"], true, "replay-export failed: {}", rep_res.response);
+    let repal_path = tmp.join("clip.repal.gz");
+    assert!(repal_path.is_file(), "clip.repal.gz must exist");
+
+    let assert_non_black_png = |path: &std::path::Path, w: u32, h: u32| {
+        let img = image::open(path)
+            .unwrap_or_else(|e| panic!("open {}: {e}", path.display()))
+            .to_rgba8();
+        assert_eq!(img.width(), w, "width mismatch on {}", path.display());
+        assert_eq!(img.height(), h, "height mismatch on {}", path.display());
+        let total = (w as usize) * (h as usize);
+        let non_black = img
+            .pixels()
+            .filter(|p| p.0[0] > 4 || p.0[1] > 4 || p.0[2] > 4)
+            .count();
+        let ratio = (non_black as f64) / (total as f64);
+        assert!(
+            ratio > 0.35,
+            "exported frame {} is blank/black (non_black_ratio={ratio:.4})",
+            path.display()
+        );
+    };
+
+    // 2. Export to PNG sequence in 4x HD mode and verify settled map/sprites are rendered (not black).
+    let hd_dir = tmp.join("frames_hd");
+    let mut hd_app = HeadlessApp::new(&assets, true);
+    let hd_sum = export_repal_video(
+        &mut hd_app,
+        &repal_path,
+        &hd_dir,
+        &VideoExportOpts {
+            hd_mode: true,
+            stride: 4,
+            with_thought: true,
+            with_audio: false,
+            start_tick: 0,
+            end_tick: Some(12),
+        },
+    )
+    .expect("export_repal_video HD");
+    assert!(hd_sum.frames >= 2, "expected >=2 HD frames, got {}", hd_sum.frames);
+    assert_eq!(hd_sum.width, 1280);
+    assert_eq!(hd_sum.height, 800);
+    assert_non_black_png(&hd_dir.join("frame_00000.png"), 1280, 800);
+    let last_hd = hd_dir.join(format!("frame_{:05}.png", hd_sum.frames - 1));
+    assert_non_black_png(&last_hd, 1280, 800);
+
+    // 3. Export to PNG sequence in 1x Retro mode and verify settled map/sprites are rendered.
+    let retro_dir = tmp.join("frames_retro");
+    let mut retro_app = HeadlessApp::new(&assets, false);
+    let retro_sum = export_repal_video(
+        &mut retro_app,
+        &repal_path,
+        &retro_dir,
+        &VideoExportOpts {
+            hd_mode: false,
+            stride: 8,
+            with_thought: false,
+            with_audio: false,
+            start_tick: 0,
+            end_tick: Some(8),
+        },
+    )
+    .expect("export_repal_video Retro");
+    assert!(retro_sum.frames >= 2, "expected >=2 Retro frames, got {}", retro_sum.frames);
+    assert_eq!(retro_sum.width, 320);
+    assert_eq!(retro_sum.height, 200);
+    assert_non_black_png(&retro_dir.join("frame_00000.png"), 320, 200);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -33,33 +33,60 @@ pub fn resolve_assets_dir(explicit: Option<&str>) -> PathBuf {
     PathBuf::from("site/assets")
 }
 
+const OS_CJK_FONT_PATHS: &[&str] = &[
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+];
+
+const OS_LATIN_FONT_PATHS: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+];
+
+fn load_os_fallback_fonts(
+    compositor: &mut PalCompositor,
+    need_primary: bool,
+    need_fallback: bool,
+) {
+    if need_primary {
+        for p in OS_CJK_FONT_PATHS {
+            if let Ok(bytes) = fs::read(p) {
+                if compositor.fonts.load_primary_ttf(&bytes) {
+                    break;
+                }
+            }
+        }
+    }
+    if need_fallback {
+        for p in OS_LATIN_FONT_PATHS {
+            if let Ok(bytes) = fs::read(p) {
+                if compositor.fonts.load_fallback_ttf(&bytes) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Load bundled CJK/Latin TTF fonts and `WOR16.ASC` bitmap fallback from `assets_root` (or OS paths).
 pub fn load_fonts_from_dir(assets_root: &Path, compositor: &mut PalCompositor) {
-    let cjk_candidates = [
+    let mut loaded_primary = false;
+    for p in [
         assets_root.join("fonts/pal-cjk.ttf"),
         assets_root.join("fonts/NotoSansTC-Regular.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"),
-        PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-    ];
-    for p in &cjk_candidates {
+    ] {
         if let Ok(bytes) = fs::read(p) {
             if compositor.fonts.load_primary_ttf(&bytes) {
+                loaded_primary = true;
                 break;
             }
         }
     }
-    let latin_candidates = [
-        assets_root.join("fonts/pal-latin.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
-    ];
-    for p in &latin_candidates {
-        if let Ok(bytes) = fs::read(p) {
-            if compositor.fonts.load_fallback_ttf(&bytes) {
-                break;
-            }
-        }
+    let mut loaded_fallback = false;
+    if let Ok(bytes) = fs::read(assets_root.join("fonts/pal-latin.ttf")) {
+        loaded_fallback = compositor.fonts.load_fallback_ttf(&bytes);
     }
+    load_os_fallback_fonts(compositor, !loaded_primary, !loaded_fallback);
     let wor16_candidates = [
         assets_root.join("fonts/WOR16.ASC"),
         PathBuf::from("raw_data/WOR16.ASC"),
@@ -700,16 +727,20 @@ pub fn refresh_save_slots_from_vfs(
 
 /// Load bundled TTF / `WOR16.ASC` fonts via [`crate::pack_vfs::OverlayVfs`] (with OS fallbacks).
 pub fn load_fonts_from_vfs(vfs: &mut crate::pack_vfs::OverlayVfs, compositor: &mut PalCompositor) {
+    let mut loaded_primary = false;
     for key in ["fonts/pal-cjk.ttf", "fonts/NotoSansTC-Regular.ttf"] {
         if let Ok(bytes) = vfs.read_bytes(key) {
             if compositor.fonts.load_primary_ttf(&bytes) {
+                loaded_primary = true;
                 break;
             }
         }
     }
+    let mut loaded_fallback = false;
     if let Ok(bytes) = vfs.read_bytes("fonts/pal-latin.ttf") {
-        let _ = compositor.fonts.load_fallback_ttf(&bytes);
+        loaded_fallback = compositor.fonts.load_fallback_ttf(&bytes);
     }
+    load_os_fallback_fonts(compositor, !loaded_primary, !loaded_fallback);
     if let Ok(asc) = vfs.read_bytes("fonts/WOR16.ASC") {
         compositor.fonts.load_wor16_asc(asc);
     }
@@ -808,7 +839,12 @@ pub fn load_scene_assets_from_vfs(
     game: &mut Game,
     map_id: u16,
 ) {
-    let _ = vfs.ensure_scene_packs(game.world.scene_id, (map_id > 0).then_some(map_id));
+    if let Err(e) = vfs.ensure_scene_packs(game.world.scene_id, (map_id > 0).then_some(map_id)) {
+        eprintln!(
+            "[repal] warning: failed to mount packs for scene {} (map {}): {e}",
+            game.world.scene_id, map_id
+        );
+    }
     if map_id > 0 {
         let key = format!("maps/map_{map_id:03}.bin");
         if let Ok(bytes) = vfs.read_bytes(&key) {

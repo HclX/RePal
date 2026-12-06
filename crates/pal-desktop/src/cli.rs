@@ -4,7 +4,7 @@
 use crate::assets_bootstrap::try_resolve_local_assets;
 use pal_headless::text_mode::{MinimapMode, ObsMode, TextModeConfig};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_AGENT_PORT: u16 = 9999;
 pub const DEFAULT_PACE_MS: u32 = 160;
@@ -54,6 +54,8 @@ pub(crate) enum LaunchMode {
         opts: pal_headless::capture::VideoExportOpts,
         assets_dir: Option<PathBuf>,
         packs_dir: Option<PathBuf>,
+        user_dir: PathBuf,
+        assets_cache_dir: PathBuf,
     },
 }
 
@@ -128,6 +130,13 @@ pub(crate) fn default_user_data_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
+/// Auto-detect desktop-cached `.rpk` packs at `<assets_cache_dir>/packs` when neither explicit
+/// `--packs-dir` nor loose assets are present.
+pub(crate) fn resolve_cached_packs_dir(assets_cache_dir: &Path) -> Option<PathBuf> {
+    let pdir = assets_cache_dir.join("packs");
+    pdir.join("pack-manifest.json").is_file().then_some(pdir)
+}
+
 fn next_arg<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, CliExit> {
     if *i + 1 >= args.len() {
         return Err(CliExit::Error(format!(
@@ -173,7 +182,7 @@ fn help_text() -> String {
            --replay <FILE>        Auto-play a recorded .cmd/.repal.gz replay file\n\
            --replay-export-srt <IN.repal.gz> <OUT.srt>  Export AI thought subtitles to SubRip (.srt)\n\
            --replay-export-video <IN.repal.gz> <OUT.mp4|OUT.gif|DIR>  Render .repal.gz to video/PNG sequence\n\
-             [--hd|--retro] [--stride N] [--with-thought] [--start-tick N] [--end-tick M]\n\
+             [--hd|--retro] [--stride N] [--with-thought] [--no-audio] [--start-tick N] [--end-tick M] [--assets DIR] [--packs-dir DIR]\n\
            --scene <ID>           Jump to a scene ID after loading\n\
            --hd / --retro         Start in 4x HD (1280x800) or 1x Retro (320x200)\n\
            --lang <hans|hant|en>  Initial UI & script language\n\
@@ -354,7 +363,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
             "--replay-export-video" => {
                 if i + 2 >= args.len() {
                     return Err(CliExit::Error(
-                        "[repal] usage: --replay-export-video <in.repal.gz> <out.mp4|out.gif|dir> [--hd|--retro] [--stride N] [--with-thought] [--start-tick N] [--end-tick M]".to_string(),
+                        "[repal] usage: --replay-export-video <in.repal.gz> <out.mp4|out.gif|dir> [--hd|--retro] [--stride N] [--with-thought] [--no-audio] [--start-tick N] [--end-tick M] [--assets dir] [--packs-dir dir]".to_string(),
                     ));
                 }
                 let input = PathBuf::from(&args[i + 1]);
@@ -364,7 +373,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                     ..Default::default()
                 };
                 let mut export_assets: Option<PathBuf> = assets_arg.as_ref().map(PathBuf::from);
-                let mut export_packs: Option<PathBuf> = None;
+                let mut export_packs: Option<PathBuf> = packs_dir_arg.clone();
                 let mut j = i + 3;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -424,6 +433,8 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                     opts,
                     assets_dir: export_assets,
                     packs_dir: export_packs,
+                    user_dir,
+                    assets_cache_dir,
                 });
             }
             "--scene" => {
@@ -514,13 +525,19 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
 
     // Pure headless Text Mode (`--text` without `--gui`)
     if want_text && !want_gui {
-        let resolved_assets = try_resolve_local_assets(assets_arg.as_deref(), &assets_cache_dir)
-            .unwrap_or_else(|| {
-                assets_arg
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| PathBuf::from("site/assets"))
-            });
+        let local_assets = try_resolve_local_assets(assets_arg.as_deref(), &assets_cache_dir);
+        let auto_packs = if packs_dir_arg.is_none() && assets_arg.is_none() && local_assets.is_none() {
+            resolve_cached_packs_dir(&assets_cache_dir)
+        } else {
+            None
+        };
+        let packs_dir = packs_dir_arg.or(auto_packs);
+        let resolved_assets = local_assets.unwrap_or_else(|| {
+            assets_arg
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("site/assets"))
+        });
         // When serving sockets (`--listen`), default out_dir to a dedicated `<user_dir>/agent_out`
         // directory rather than CWD `.` so desktop/daemon launches never expose `$HOME` (#236).
         let out_dir = out_dir_opt.unwrap_or_else(|| {
@@ -533,7 +550,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
         let loose_overlay = assets_arg.as_deref().map(PathBuf::from);
         return Ok(LaunchMode::Text(TextModeConfig {
             assets_root: resolved_assets,
-            packs_dir: packs_dir_arg,
+            packs_dir,
             loose_overlay,
             user_dir: Some(user_dir),
             json_mode,
@@ -732,5 +749,46 @@ mod tests {
             parse_cli_from(&argv(&["repal", "--replay-export-srt", "only_one.repal"])),
             Err(CliExit::Error(_))
         ));
+
+        // #63: `--replay-export-video` inherits pre-flag `--packs-dir` and lets trailing `--packs-dir` override.
+        match parse_cli_from(&argv(&[
+            "repal",
+            "--packs-dir",
+            "/tmp/p1",
+            "--replay-export-video",
+            "in.repal.gz",
+            "out.mp4",
+        ])) {
+            Ok(LaunchMode::ExportVideo { packs_dir, .. }) => {
+                assert_eq!(packs_dir, Some(PathBuf::from("/tmp/p1")));
+            }
+            _ => panic!("expected ExportVideo inheriting --packs-dir"),
+        }
+        match parse_cli_from(&argv(&[
+            "repal",
+            "--packs-dir",
+            "/tmp/p1",
+            "--replay-export-video",
+            "in.repal.gz",
+            "out.mp4",
+            "--packs-dir",
+            "/tmp/p2",
+        ])) {
+            Ok(LaunchMode::ExportVideo { packs_dir, .. }) => {
+                assert_eq!(packs_dir, Some(PathBuf::from("/tmp/p2")));
+            }
+            _ => panic!("expected trailing --packs-dir to override"),
+        }
+    }
+
+    #[test]
+    fn resolve_cached_packs_dir_requires_manifest() {
+        let tmp = std::env::temp_dir().join(format!("repal_cli_packs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("packs")).unwrap();
+        assert_eq!(resolve_cached_packs_dir(&tmp), None);
+        std::fs::write(tmp.join("packs/pack-manifest.json"), "{}").unwrap();
+        assert_eq!(resolve_cached_packs_dir(&tmp), Some(tmp.join("packs")));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -44,6 +44,9 @@ Both Text Mode live capture (`capture start <out.mp4|out.gif|dir> [--stride N] [
   - Up to 16 concurrent PCM WAV SFX voices (`audio/sfx/sfx_XXX.wav`).
 - **Deadlock-free fast mux**: Audio PCM writes to a sibling temp `.f32le` file during capture; `finish()` runs a millisecond `-c:v copy -c:a aac/libopus -movflags +faststart -shortest` mux (no video re-encode) and cleans up temp files (also guarded in `Drop`).
 - **Pre-roll & opt-out**: `--start-tick N` pre-rolls audio events during `0..N` so BGM is already playing at frame 0; `--no-audio` produces a silent video; `.gif` and PNG directories automatically skip audio muxing.
+- **Asset settling & cached-pack auto-detection (`#63`)**:
+  - `export_repal_video` synchronously settles render assets via `HeadlessApp::render_settled_frame()` on captured ticks (guarded by `FrameRecorder::will_capture_next_tick()` so high `--stride` exports skip rendering discarded frames) and services same-tick `LoadScene`/`LoadChapter`/`PlayRng` host commands inside `step_one_tick`'s `on_after_event` callback.
+  - Both `--replay-export-video` and `--text` fall back to `<user_dir>/assets_cache/packs` (`pack-manifest.json` + `<user_dir>/pack.key` via `load_pack_key_for_packs` / `REPAL_PACK_KEY`) when no explicit `--packs-dir` or loose `--assets` directory is supplied, and `--replay-export-video` fails fast if no valid assets or packs are found.
 
 ### Example Commands
 ```bash
