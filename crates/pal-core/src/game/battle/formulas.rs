@@ -219,6 +219,24 @@ pub(super) fn sdlpal_flee_check(
     player_flee_rate >= roll && can_flee && !has_boss
 }
 
+/// Verbatim SDLPAL enemy physical attack damage after auto-defend/cover fails (`fight.c:5056-5072`).
+pub(super) fn sdlpal_enemy_physical_damage(
+    enemy_atk: i32,
+    hero_def: i32,
+    defending: bool,
+    protect: bool,
+    rng: &mut GameRng,
+) -> i32 {
+    let def = if defending { hero_def * 2 } else { hero_def };
+    let atk_roll = enemy_atk + rng.random_long(0, 2);
+    let mut dmg = sdlpal_calc_physical_damage(atk_roll, def, 2);
+    dmg += rng.random_long(0, 1);
+    if protect {
+        dmg /= 2;
+    }
+    dmg.max(1)
+}
+
 /// Verbatim SDLPAL enemy physical attack (`fight.c:4924-5072`).
 ///
 /// - `defending` doubles hero DEF before calc; `protect` does NOT double DEF.
@@ -226,6 +244,7 @@ pub(super) fn sdlpal_flee_check(
 ///   auto-defend (complete physical evade -> `None`).
 /// - Otherwise draws `RandomLong(0, 2)` added to `enemy_atk`, divides base damage by `2`,
 ///   adds `RandomLong(0, 1)`, halves after calc if `protect`, and clamps to `>= 1`.
+#[allow(dead_code)]
 pub(super) fn sdlpal_enemy_physical_hit(
     enemy_atk: i32,
     hero_def: i32,
@@ -234,7 +253,6 @@ pub(super) fn sdlpal_enemy_physical_hit(
     hero_incapacitated: bool,
     rng: &mut GameRng,
 ) -> Option<i32> {
-    let def = if defending { hero_def * 2 } else { hero_def };
     let mut auto_defend = rng.random_long(0, 16) >= 10;
     if hero_incapacitated {
         auto_defend = false;
@@ -242,13 +260,9 @@ pub(super) fn sdlpal_enemy_physical_hit(
     if auto_defend {
         return None;
     }
-    let atk_roll = enemy_atk + rng.random_long(0, 2);
-    let mut dmg = sdlpal_calc_physical_damage(atk_roll, def, 2);
-    dmg += rng.random_long(0, 1);
-    if protect {
-        dmg /= 2;
-    }
-    Some(dmg.max(1))
+    Some(sdlpal_enemy_physical_damage(
+        enemy_atk, hero_def, defending, protect, rng,
+    ))
 }
 
 /// Verbatim SDLPAL enemy magic attack against one hero (`fight.c:4790-4844`):

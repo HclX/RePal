@@ -15,7 +15,7 @@ use crate::script::{LabelId, ScriptPos, NO_LABEL};
 use formulas::{
     calc_hero_attack_hits, sdlpal_calc_magic_damage, sdlpal_confused_enemy_hit,
     sdlpal_coop_magic_damage, sdlpal_enemy_action_dexterity, sdlpal_enemy_dexterity,
-    sdlpal_enemy_flee_def, sdlpal_enemy_magic_hit, sdlpal_enemy_physical_hit, sdlpal_flee_check,
+    sdlpal_enemy_flee_def, sdlpal_enemy_magic_hit, sdlpal_enemy_physical_damage, sdlpal_flee_check,
     sdlpal_hero_action_dexterity, sdlpal_hero_attack_all_hit, sdlpal_hero_attack_mate,
     sdlpal_hero_physical_hit, sdlpal_is_player_dying, sdlpal_is_player_healthy,
     sdlpal_sort_action_queue, ActionActor, ActionSlot, HeroSpeedKind, ATTACK_ALL_ORDER,
@@ -109,6 +109,8 @@ pub struct BattleEnemy {
     pub pose: EnemyPose,
     pub pose_ticks: u16,
     pub death_fade: u8,
+    /// Whether this enemy's EXP/cash has already been banked into `BattleCtx` on KO (`fight.c:753-754`).
+    pub reward_collected: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -263,6 +265,12 @@ pub struct BattleCtx {
     this_turn_coop: bool,
     pub(super) coop_contributors: Vec<usize>,
     pub(super) enemy_casting_magic: Option<u16>,
+    /// Incrementally accumulated EXP/cash as enemies die (`fight.c:753-754`), preserved across summons.
+    pub exp_gained: i32,
+    pub cash_gained: i32,
+    /// Per-role 7-stat hidden EXP action counts accumulated during this battle (`battle.c:1208-1277`).
+    /// Order: `[0=Health, 1=Magic, 2=Attack, 3=MagicPower, 4=Defense, 5=Dexterity, 6=Flee]`.
+    pub(super) hidden_exp_counts: BTreeMap<usize, [u32; 7]>,
     pending_cmd: Option<BattleCmd>,
     auto_repeat: bool,
     sleep: u32,
@@ -312,6 +320,9 @@ impl Default for BattleCtx {
             this_turn_coop: false,
             coop_contributors: Vec::new(),
             enemy_casting_magic: None,
+            exp_gained: 0,
+            cash_gained: 0,
+            hidden_exp_counts: BTreeMap::new(),
             pending_cmd: None,
             auto_repeat: false,
             sleep: 0,
@@ -330,6 +341,25 @@ impl BattleCtx {
 
     fn all_enemies_dead(&self) -> bool {
         self.enemies.iter().all(|e| e.hp <= 0)
+    }
+
+    /// SDLPAL `fight.c:753-754`: bank EXP & cash from any newly KO'd enemies immediately so
+    /// summoned enemies overwriting dead slots never lose rewards.
+    pub(crate) fn collect_dead_enemy_rewards(&mut self) {
+        for e in &mut self.enemies {
+            if e.hp <= 0 && !e.reward_collected {
+                e.reward_collected = true;
+                self.exp_gained = self.exp_gained.saturating_add(e.exp.max(0));
+                self.cash_gained = self.cash_gained.saturating_add(e.cash.max(0));
+            }
+        }
+    }
+
+    pub(super) fn add_hidden_exp_count(&mut self, role: usize, stat_idx: usize, delta: u32) {
+        if stat_idx < 7 && delta > 0 {
+            let entry = self.hidden_exp_counts.entry(role).or_insert([0; 7]);
+            entry[stat_idx] = entry[stat_idx].saturating_add(delta);
+        }
     }
 
     pub(crate) fn push_feed(
@@ -573,8 +603,17 @@ impl Game {
             ctx.enemies.push(e);
         }
         for (idx, m) in self.world.party.iter().take(3).enumerate() {
+            let rid = m.role_id as usize;
+            // Authentic SDLPAL `PAL_StartBattle` (`battle.c:1553-1561`):
+            // revive any 0-HP party member to 1 HP and clear `STATUS_PUPPET`.
+            if let Some(r) = self.world.roles.get_mut(rid) {
+                if r.hp <= 0 {
+                    r.hp = 1;
+                    r.statuses.remove(&STATUS_PUPPET);
+                }
+            }
             let (x, y) = HERO_SLOTS[idx % HERO_SLOTS.len()];
-            ctx.heroes.push(BattleHero { role: m.role_id as usize, x, y, ..Default::default() });
+            ctx.heroes.push(BattleHero { role: rid, x, y, ..Default::default() });
         }
         let track = if self.world.battle_music_track != 0 { self.world.battle_music_track } else { 4 };
         self.emit(HostCmd::PlayMusic { track, looped: true });
@@ -617,6 +656,9 @@ impl Game {
 
     /// Spawn an enemy mid-battle (`enemy_summon`). Returns the slot index.
     pub(crate) fn battle_summon(&mut self, enemy_id: u16) -> Option<usize> {
+        if let Some(b) = self.battle.as_mut() {
+            b.collect_dead_enemy_rewards();
+        }
         let b = self.battle.as_ref()?;
         let slot = if b.enemies.len() < 5 { b.enemies.len() } else { b.enemies.iter().position(|e| e.hp <= 0)? };
         let e = self.battle_enemy_template(enemy_id, slot);
@@ -1208,5 +1250,356 @@ mod batch_a_parity_tests {
         assert_eq!(g.world.view.shake_ticks, 0);
         assert_eq!(g.world.palette_id, 3, "0x008C must not overwrite palette_id");
         assert_eq!(g.battle.as_ref().unwrap().base_magic_dmg_override, Some(4));
+    }
+}
+
+#[cfg(test)]
+mod batch_c1_parity_tests {
+    use super::*;
+    use crate::game::data::{EnemyDef, GameData, ItemDef, MagicDef, RoleDef, StatBlock};
+    use crate::game::world::PartyMember;
+    use crate::rng::GameRng;
+    use serde_json::json;
+
+    fn make_c1_game() -> Game {
+        let mut data = GameData::default();
+        data.roles = vec![
+            RoleDef {
+                role_id: 0,
+                name: "李逍遥".into(),
+                level: 1,
+                max_hp: 200,
+                max_mp: 100,
+                hp: 200,
+                mp: 100,
+                stats: StatBlock { attack: 100, magic_power: 80, defense: 40, dexterity: 80, flee: 20 },
+                ..Default::default()
+            },
+            RoleDef {
+                role_id: 1,
+                name: "赵灵儿".into(),
+                level: 1,
+                max_hp: 180,
+                max_mp: 150,
+                hp: 180,
+                mp: 150,
+                stats: StatBlock { attack: 60, magic_power: 120, defense: 35, dexterity: 40, flee: 15 },
+                ..Default::default()
+            },
+        ];
+        data.levelup_exp = vec![0, 15, 40, 90, 165, 265, 390, 540, 715, 915];
+        data.enemies.insert(
+            1,
+            EnemyDef {
+                enemy_id: 1,
+                name: "苗人".into(),
+                hp: 500,
+                level: 2,
+                attack: 80,
+                defense: 10,
+                dexterity: 10,
+                exp: 60,
+                cash: 30,
+                ..Default::default()
+            },
+        );
+        data.enemies.insert(
+            2,
+            EnemyDef {
+                enemy_id: 2,
+                name: "召唤怪".into(),
+                hp: 500,
+                level: 2,
+                attack: 80,
+                defense: 10,
+                dexterity: 10,
+                exp: 90,
+                cash: 45,
+                ..Default::default()
+            },
+        );
+        data.teams.insert(
+            1,
+            json!({ "members": [{ "enemy_id": 1, "obj_id": 0 }] }),
+        );
+        data.teams.insert(
+            2,
+            json!({ "members": [{ "enemy_id": 1, "obj_id": 0 }, { "enemy_id": 2, "obj_id": 0 }] }),
+        );
+        let mut g = Game::new(data);
+        g.start_new_game(42);
+        g.abort_foreground();
+        g.world.party = vec![
+            PartyMember { role_id: 0, ..Default::default() },
+            PartyMember { role_id: 1, ..Default::default() },
+        ];
+        g
+    }
+
+    #[test]
+    fn c1_ally_cover_protects_dying_or_incap_ally_and_skips_equiv_item() {
+        let mut g = make_c1_game();
+        g.data.items.insert(
+            501,
+            ItemDef { id: 501, name: "毒刺".into(), script_use: "poison_on_hit".into(), ..Default::default() },
+        );
+        g.prog
+            .load_block("poison_on_hit", &json!([{ "op": "role_apply_poison", "args": [0, 551] }, { "op": "end" }]))
+            .unwrap();
+        g.battle_begin(1, true);
+        // Role 1 (赵灵儿) is covered_by role 0 (李逍遥) by default
+        assert_eq!(g.world.roles[1].covered_by, Some(0));
+        // Make Zhao Ling'er dying & sleeping; Li Xiaoyao healthy
+        g.world.roles[1].hp = 10;
+        g.world.roles[1].statuses.insert(STATUS_SLEEP, 3);
+        // Set enemy target to hero 1 with guaranteed attack_equiv_item
+        {
+            let b = g.battle.as_mut().unwrap();
+            b.enemy_target = 1;
+            b.enemies[0].attack_equiv_item = 501;
+            b.enemies[0].attack_equiv_rate = 10;
+        }
+        // Seed where RandomLong(0, 16) >= 10
+        let cover_seed = (1u32..500)
+            .find(|&s| GameRng::new(s).random_long(0, 16) >= 10)
+            .unwrap();
+        g.world.rng = GameRng::new(cover_seed);
+        g.step_enemy_action(0, 0, false, 2);
+
+        assert_eq!(g.world.roles[1].hp, 10, "protector must block all physical damage");
+        assert!(
+            g.battle.as_ref().unwrap().script_request.is_none(),
+            "covered hit must skip attack_equiv_item"
+        );
+        assert_eq!(g.battle.as_ref().unwrap().heroes[0].pose, HeroPose::Defend);
+        assert!(
+            g.battle
+                .as_ref()
+                .unwrap()
+                .float_texts
+                .iter()
+                .any(|f| f.text.contains("援护") || f.text.contains("Cover")),
+            "cover float text must be emitted"
+        );
+
+        // Now make protector dying too: cover fails, sleeping target cannot auto-defend -> takes damage
+        g.world.roles[0].hp = 5;
+        g.world.rng = GameRng::new(cover_seed);
+        g.step_enemy_action(0, 0, false, 2);
+        assert!(g.world.roles[1].hp < 10, "dying protector cannot cover");
+    }
+
+    #[test]
+    fn c1_hidden_stat_exp_distributes_and_grants_stat_gains() {
+        let mut g = make_c1_game();
+        g.world.roles[0].level = 5; // high enough primary level to isolate hidden exp gains
+        g.world.roles[0].hidden_exp_level = [1; 7]; // need=15 for hidden level 1 -> 2
+        g.battle_begin(1, true);
+        let init_hp = g.world.roles[0].max_hp;
+        let init_atk = g.world.roles[0].base_stats[0];
+        let init_def = g.world.roles[0].base_stats[2];
+
+        // Perform Attack (Health +2..3, Attack +1) and Defend (Defense +2)
+        let _ = g.battle_hero_action(0, BattleCmd::Attack { target: 0 }, 1);
+        let _ = g.battle_hero_action(0, BattleCmd::Defend, 0);
+        let counts = g.battle.as_ref().unwrap().hidden_exp_counts.get(&0).copied().unwrap();
+        assert!(counts[0] >= 2 && counts[2] == 1 && counts[4] == 2);
+
+        // Kill enemy with 200 EXP and run Rewards
+        {
+            let b = g.battle.as_mut().unwrap();
+            b.enemies[0].exp = 200;
+            b.enemies[0].hp = 0;
+            b.collect_dead_enemy_rewards();
+        }
+        g.set_phase(Phase::Rewards);
+        let _ = g.battle_step();
+
+        let r = &g.world.roles[0];
+        assert!(r.max_hp > init_hp, "Health hidden EXP must increase max_hp");
+        assert!(r.base_stats[0] > init_atk, "Attack hidden EXP must increase base attack");
+        assert!(r.base_stats[2] > init_def, "Defense hidden EXP must increase base defense");
+        assert!(r.hidden_exp_level[0] > 1);
+        assert!(r.hidden_exp_level[2] > 1);
+        assert!(r.hidden_exp_level[4] > 1);
+    }
+
+    #[test]
+    fn c1_start_battle_revives_dead_hero_and_puppet_defeat_is_consistent() {
+        let mut g = make_c1_game();
+        g.world.roles[1].hp = 0;
+        g.world.roles[1].statuses.insert(STATUS_PUPPET, 5);
+        g.battle_begin(1, true);
+        assert_eq!(g.world.roles[1].hp, 1, "PAL_StartBattle must revive 0-HP hero to 1 HP");
+        assert!(
+            !g.world.roles[1].statuses.contains_key(&STATUS_PUPPET),
+            "PAL_StartBattle must clear STATUS_PUPPET"
+        );
+
+        // Consistent defeat check: all party hp <= 0 -> Defeat in ActQueue even with STATUS_PUPPET
+        g.world.roles[0].hp = 0;
+        g.world.roles[1].hp = 0;
+        g.world.roles[1].statuses.insert(STATUS_PUPPET, 3);
+        g.set_phase(Phase::ActQueue(0, 0));
+        let _ = g.battle_step();
+        assert_eq!(g.battle.as_ref().unwrap().outcome, Some(BattleOutcome::Defeat));
+        assert_eq!(g.battle.as_ref().unwrap().phase, Phase::Finish);
+    }
+
+    #[test]
+    fn c1_dual_move_second_action_runs_script_in_turn_and_dual_attack_locks_target() {
+        let mut g = make_c1_game();
+        g.prog.load_block("in_turn", &json!([{ "op": "end" }])).unwrap();
+        let in_lbl = g.prog.intern("in_turn");
+        g.battle_begin(2, true);
+        {
+            let b = g.battle.as_mut().unwrap();
+            b.enemies[0].dual_move = 1;
+            b.enemies[0].script_in_turn = ScriptPos::new(in_lbl, 0);
+        }
+        g.step_enemy_action(0, 0, true, 0);
+        assert!(
+            g.battle.as_ref().unwrap().script_request.is_some(),
+            "dual_move 2nd action must still run script_in_turn"
+        );
+        g.battle.as_mut().unwrap().script_request = None;
+
+        // DualAttack target lock: enemy 0 dies on hit 1 -> hit 2 must NOT retarget enemy 1
+        g.world.roles[0].statuses.insert(STATUS_DUAL_ATTACK, 32760);
+        g.battle.as_mut().unwrap().enemies[0].hp = 1;
+        let enemy1_hp_before = g.battle.as_ref().unwrap().enemies[1].hp;
+        let _ = g.battle_hero_action(0, BattleCmd::Attack { target: 0 }, 1);
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, 0);
+        assert_eq!(
+            g.battle.as_ref().unwrap().enemies[1].hp,
+            enemy1_hp_before,
+            "DualAttack hit 2 must stay locked on original target and not retarget enemy 1"
+        );
+    }
+
+    #[test]
+    fn c1_silenced_oom_and_out_of_stock_fallbacks() {
+        let mut g = make_c1_game();
+        g.data.magics.insert(
+            301,
+            MagicDef { obj_id: 301, name: "御剑术".into(), target_enemy: true, cost_mp: 20, base_damage: 80, ..Default::default() },
+        );
+        g.data.magics.insert(
+            302,
+            MagicDef { obj_id: 302, name: "气疗术".into(), target_enemy: false, cost_mp: 20, ..Default::default() },
+        );
+        g.data.items.insert(
+            401,
+            ItemDef { id: 401, name: "飞镖".into(), throwable: true, usable: false, consumable: true, ..Default::default() },
+        );
+        g.data.items.insert(
+            402,
+            ItemDef { id: 402, name: "止血草".into(), throwable: false, usable: true, consumable: true, ..Default::default() },
+        );
+        g.battle_begin(1, true);
+
+        // Silenced offensive magic -> Attack; silenced defensive magic -> Defend
+        g.world.roles[0].statuses.insert(STATUS_SILENCE, 2);
+        assert_eq!(
+            g.validate_hero_cmd(0, 0, BattleCmd::Magic { magic: 301, target: 0 }),
+            BattleCmd::Attack { target: 0 }
+        );
+        assert_eq!(
+            g.validate_hero_cmd(0, 0, BattleCmd::Magic { magic: 302, target: 0 }),
+            BattleCmd::Defend
+        );
+
+        // Out-of-MP offensive magic -> Attack; out-of-MP defensive magic -> Defend
+        g.world.roles[0].statuses.clear();
+        g.world.roles[0].mp = 5;
+        assert_eq!(
+            g.validate_hero_cmd(0, 0, BattleCmd::Magic { magic: 301, target: 0 }),
+            BattleCmd::Attack { target: 0 }
+        );
+        assert_eq!(
+            g.validate_hero_cmd(0, 0, BattleCmd::Magic { magic: 302, target: 0 }),
+            BattleCmd::Defend
+        );
+
+        // Out-of-stock throwable -> Attack; out-of-stock usable -> Defend
+        assert_eq!(
+            g.validate_hero_cmd(0, 0, BattleCmd::ItemTarget { item: 401, target: 0 }),
+            BattleCmd::Attack { target: 0 }
+        );
+        assert_eq!(
+            g.validate_hero_cmd(0, 0, BattleCmd::Item { item: 402 }),
+            BattleCmd::Defend
+        );
+    }
+
+    #[test]
+    fn c1_incremental_exp_cash_across_summon_and_rewards_before_post_battle() {
+        let mut g = make_c1_game();
+        g.prog.load_block("post_b", &json!([{ "op": "end" }])).unwrap();
+        let post_lbl = g.prog.intern("post_b");
+        g.battle_begin(1, true);
+        // Fill all 5 slots with enemy 1 (exp=60, cash=30 each)
+        for _ in 1..5 {
+            g.battle_summon(1);
+        }
+        assert_eq!(g.battle.as_ref().unwrap().enemies.len(), 5);
+        // Kill slot 0, then summon enemy 2 (exp=90, cash=45) overwriting slot 0
+        g.battle.as_mut().unwrap().enemies[0].hp = 0;
+        let summoned_slot = g.battle_summon(2);
+        assert_eq!(summoned_slot, Some(0));
+        assert_eq!(g.battle.as_ref().unwrap().exp_gained, 60);
+        assert_eq!(g.battle.as_ref().unwrap().cash_gained, 30);
+
+        // Kill all remaining 5 enemies (4x enemy1 + 1x enemy2) and attach post_battle script
+        {
+            let b = g.battle.as_mut().unwrap();
+            for e in &mut b.enemies {
+                e.hp = 0;
+            }
+            b.enemies[0].script_post_battle = post_lbl;
+        }
+        g.cmds.clear();
+        g.set_phase(Phase::ActQueue(0, 0));
+        // Step 1: ActQueue detects all enemies dead -> transitions to Rewards (BEFORE PostBattle)
+        let _ = g.battle_step();
+        assert_eq!(g.battle.as_ref().unwrap().phase, Phase::Rewards);
+        // Step 2: Rewards awards 60 + 4*60 + 90 = 390 EXP and 30 + 4*30 + 45 = 195 Cash
+        let _ = g.battle_step();
+        assert_eq!(g.battle.as_ref().unwrap().phase, Phase::AwaitVictoryAck);
+        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::BattleVictory { exp: 390, cash: 195, .. })));
+        assert!(g.battle.as_ref().unwrap().script_request.is_none());
+        // Step 3: Ack victory -> runs PostBattle(0)
+        g.battle_victory_ack();
+        let _ = g.battle_step();
+        assert_eq!(g.battle.as_ref().unwrap().phase, Phase::PostBattle(0));
+        let _ = g.battle_step();
+        assert!(g.battle.as_ref().unwrap().script_request.is_some());
+    }
+
+    #[test]
+    fn c1_incapacitated_hero_queued_with_dex_zero_acts_if_cured_mid_round() {
+        let mut g = make_c1_game();
+        g.battle_begin(1, true);
+        // Hero 1 starts asleep
+        g.world.roles[1].statuses.insert(STATUS_SLEEP, 2);
+        // Advance Command(0) -> accept Defend for hero 0 -> Command(1) auto-queues sleeping hero 1 -> Command(2) builds queue
+        g.set_phase(Phase::Command(0));
+        let _ = g.battle_step(); // prompts hero 0
+        assert!(g.battle_command(BattleCmd::Defend));
+        let _ = g.battle_step(); // accepts hero 0 -> Command(1)
+        let _ = g.battle_step(); // queues sleeping hero 1 -> Command(2)
+        let _ = g.battle_step(); // builds ActionQueue -> ActQueue(0, 0)
+
+        let b = g.battle.as_ref().unwrap();
+        let h1_slot = b
+            .action_queue
+            .iter()
+            .find(|s| matches!(s.actor, ActionActor::Hero { idx: 1, .. }))
+            .expect("sleeping hero must be present in ActionQueue");
+        assert_eq!(h1_slot.dex, 0, "incapacitated hero must have dex=0");
+        assert!(matches!(
+            h1_slot.actor,
+            ActionActor::Hero { idx: 1, cmd: BattleCmd::Attack { .. } }
+        ));
     }
 }

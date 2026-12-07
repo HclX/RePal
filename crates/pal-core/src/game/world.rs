@@ -68,9 +68,29 @@ pub struct Role {
     pub poisons: Vec<u16>,
     /// `role_set_attr_equip` effects: `(slot, attribute) -> value`.
     pub equip_effects: BTreeMap<(i32, i32), i32>,
+    /// SDLPAL `rgwCoveredBy`: role ID of the ally who covers this hero when dying/incapacitated.
+    pub covered_by: Option<u8>,
+    /// SDLPAL 7-stat hidden EXP accumulators:
+    /// `[0=Health(MaxHP), 1=Magic(MaxMP), 2=Attack, 3=MagicPower, 4=Defense, 5=Dexterity, 6=Flee]`.
+    pub hidden_exp: [u32; 7],
+    /// SDLPAL 7-stat hidden EXP levels (indexed into `levelup_exp`).
+    pub hidden_exp_level: [u16; 7],
 }
 
 impl Role {
+    /// Classic 1995 DOS PAL1 `rgwCoveredBy` defaults (`DATA.MKF` `PlayerRoles` row 31).
+    pub fn default_covered_by(role_id: u16) -> Option<u8> {
+        match role_id {
+            0 => Some(2), // 李逍遥 <- 林月如
+            1 => Some(0), // 赵灵儿 <- 李逍遥
+            2 => Some(0), // 林月如 <- 李逍遥
+            3 => Some(0), // 巫后 <- 李逍遥
+            4 => Some(0), // 阿奴 <- 李逍遥
+            5 => Some(4), // 盖罗娇 <- 阿奴
+            _ => None,
+        }
+    }
+
     fn clamp16(v: i32) -> i32 {
         v.clamp(0, u16::MAX as i32)
     }
@@ -470,6 +490,9 @@ impl World {
                 base_coop_magic: r.coop_magic,
                 equip_coop_override: None,
                 sfx: r.sfx.clone(),
+                covered_by: Role::default_covered_by(r.role_id),
+                hidden_exp: [0; 7],
+                hidden_exp_level: [r.level.clamp(1, 99) as u16; 7],
                 ..Default::default()
             })
             .collect();
@@ -608,27 +631,56 @@ impl World {
         }
     }
 
-    /// Move the leader one step and let followers trail behind (legacy `stepPartyTo`).
+    /// Move the leader one step and let followers trail behind (SDLPAL `scene.c:669-749, 829-836`).
     pub fn step_party_to(&mut self, nx: i32, ny: i32, dir: u8) {
         let lead = self.party[0].clone();
-        self.trail.push_front((lead.x, lead.y, lead.dir));
+        let new_dir = dir & 3;
+        // SDLPAL `scene.c:834-836`: store the NEW movement direction in `rgTrail[0]`.
+        self.trail.push_front((lead.x, lead.y, new_dir));
         if self.trail.len() > 24 {
             self.trail.pop_back();
         }
-        // Authentic SDLPAL PAL_UpdatePartyGestures (`scene.c:669-679`):
-        // 4-phase walk cycle (0->1->0->2 for leader, opposite foot 0->2->0->1 for followers).
+        // Authentic SDLPAL PAL_UpdatePartyGestures (`scene.c:669-735`):
+        // 4-phase walk cycle (0->1->0->2) in unison across all party heroes.
         self.party_step_phase = (self.party_step_phase + 1) % 4;
-        let (leader_frame, follower_frame) = if self.party_step_phase & 1 != 0 {
-            let lf = (self.party_step_phase + 1) / 2;
-            (lf, 3 - lf)
+        let leader_frame = if self.party_step_phase & 1 != 0 {
+            (self.party_step_phase + 1) / 2
         } else {
-            (0, 0)
+            0
         };
         let l = &mut self.party[0];
         l.x = nx;
         l.y = ny;
-        l.dir = dir & 3;
+        l.dir = new_dir;
         l.frame = leader_frame;
+
+        let use_v_formation = self.party.len() >= 3
+            && self.trail.len() >= 2
+            && (self.trail[0].0 != self.trail[1].0 || self.trail[0].1 != self.trail[1].1);
+
+        if use_v_formation {
+            // Classic SDLPAL 3-hero V-formation (`scene.c:696-735`):
+            // position members 1 & 2 at symmetric offsets from `rgTrail[1]`, facing `rgTrail[2]`.
+            let (base_x, base_y, t1_dir) = self.trail[1];
+            let face_dir = self.trail.get(2).map(|t| t.2).unwrap_or(t1_dir);
+            for i in 1..self.party.len() {
+                let (dx, dy) = if i == 2 {
+                    let ox = if t1_dir == 3 || t1_dir == 1 { -16 } else { 16 };
+                    (ox, 8)
+                } else {
+                    let ox = if t1_dir == 1 || t1_dir == 0 { 16 } else { -16 };
+                    let oy = if t1_dir == 1 || t1_dir == 2 { 8 } else { -8 };
+                    (ox, oy)
+                };
+                let m = &mut self.party[i];
+                m.x = base_x + dx;
+                m.y = base_y + dy;
+                m.dir = face_dir;
+                m.frame = leader_frame;
+            }
+            return;
+        }
+
         for i in 1..self.party.len() {
             let target_k = (i * 2 - 1).min(self.trail.len().saturating_sub(1));
             // If a follower loaded from a DOS `.rpg` save starts further back along `rgTrail`
@@ -650,7 +702,7 @@ impl World {
                 m.x = x;
                 m.y = y;
                 m.dir = d;
-                m.frame = follower_frame;
+                m.frame = leader_frame;
             }
         }
     }
@@ -851,6 +903,30 @@ mod tests {
             follower_seq.push(w.party[1].frame);
         }
         assert_eq!(leader_seq, vec![1, 0, 2, 0, 1, 0, 2, 0]);
-        assert_eq!(follower_seq, vec![2, 0, 1, 0, 2, 0, 1, 0]);
+        assert_eq!(follower_seq, vec![1, 0, 2, 0, 1, 0, 2, 0]);
+    }
+
+    #[test]
+    fn sdlpal_3_hero_v_formation_and_trail_new_dir() {
+        let mut w = World::empty();
+        w.party = vec![
+            PartyMember { role_id: 0, x: 320, y: 200, dir: 0, frame: 0 },
+            PartyMember { role_id: 1, x: 320, y: 200, dir: 0, frame: 0 },
+            PartyMember { role_id: 2, x: 320, y: 200, dir: 0, frame: 0 },
+        ];
+        // Step 1 North (dir=2, +16, -8): trail[0] stores NEW dir=2
+        w.step_party_to(336, 192, 2);
+        assert_eq!(w.trail[0], (320, 200, 2));
+        // Step 2 North: trail = [(336, 192, 2), (320, 200, 2)]
+        // V-formation around trail[1]=(320, 200) facing dir=2:
+        // member 1: (-16, +8) -> (304, 208)
+        // member 2: (+16, +8) -> (336, 208)
+        w.step_party_to(352, 184, 2);
+        assert_eq!((w.party[1].x, w.party[1].y), (304, 208));
+        assert_eq!((w.party[2].x, w.party[2].y), (336, 208));
+        assert_eq!(w.party[1].dir, 2);
+        assert_eq!(w.party[2].dir, 2);
+        assert_eq!(w.party[1].frame, w.party[0].frame);
+        assert_eq!(w.party[2].frame, w.party[0].frame);
     }
 }

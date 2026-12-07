@@ -381,6 +381,7 @@ impl Game {
         }
 
         let b = self.battle.as_mut().unwrap();
+        b.collect_dead_enemy_rewards();
         if b.party_hidden_turns > 0 {
             b.party_hidden_turns -= 1;
         }
@@ -390,7 +391,7 @@ impl Game {
         let b = self.battle.as_mut().unwrap();
         if all_enemies_dead {
             b.outcome = Some(BattleOutcome::Victory);
-            self.set_phase(Phase::PostBattle(0));
+            self.set_phase(Phase::Rewards);
         } else if all_heroes_dead {
             b.outcome = Some(BattleOutcome::Defeat);
             self.set_phase(Phase::Finish);
@@ -407,13 +408,14 @@ impl Game {
                 {
                     let b = self.battle.as_mut().unwrap();
                     b.is_enemy_turn = false;
+                    b.collect_dead_enemy_rewards();
                 }
                 let b = self.battle.as_ref().unwrap();
                 if !b.active {
                     self.set_phase(Phase::Finish);
                 } else if b.all_enemies_dead() {
                     self.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Victory);
-                    self.set_phase(Phase::PostBattle(0));
+                    self.set_phase(Phase::Rewards);
                 } else if b.heroes.iter().all(|h| !self.role_alive(h.role)) {
                     self.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Defeat);
                     self.set_phase(Phase::Finish);
@@ -471,9 +473,11 @@ impl Game {
                         )
                     })
                     .unwrap_or((0, false, false, false));
-                if hp <= 0 && !has_puppet {
-                    self.set_phase(Phase::Command(h + 1));
-                } else if incapacitated {
+                if (hp <= 0 && !has_puppet) || incapacitated {
+                    // Authentic SDLPAL (`fight.c:1505-1517`): queue incapacitated/dead heroes
+                    // with dex=0 and Attack so they can act if revived/cured earlier in the round.
+                    let t = b.first_alive_enemy().unwrap_or(0);
+                    b.actions.push((h, BattleCmd::Attack { target: t }));
                     self.set_phase(Phase::Command(h + 1));
                 } else if (hp <= 0 && has_puppet) || confused || b.auto_repeat || b.auto_next {
                     let t = b.first_alive_enemy().unwrap_or(0);
@@ -485,6 +489,7 @@ impl Game {
                 }
             }
             Phase::ActQueue(qi, stage) => {
+                self.battle.as_mut().unwrap().collect_dead_enemy_rewards();
                 let b = self.battle.as_ref().unwrap();
                 if !b.active {
                     self.set_phase(Phase::Finish);
@@ -492,18 +497,12 @@ impl Game {
                 }
                 if b.all_enemies_dead() {
                     self.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Victory);
-                    self.set_phase(Phase::PostBattle(0));
+                    self.set_phase(Phase::Rewards);
                     return None;
                 }
-                if b.heroes.iter().all(|h| {
-                    let r = self.world.roles.get(h.role);
-                    let hp = r.map(|x| x.hp).unwrap_or(0);
-                    let puppet = r
-                        .and_then(|x| x.statuses.get(&STATUS_PUPPET).copied())
-                        .unwrap_or(0)
-                        > 0;
-                    hp <= 0 && !puppet
-                }) {
+                // Authentic SDLPAL (`fight.c:1129-1152`): battle is Lost whenever all party
+                // members have `hp <= 0`, consistent across ActQueue, finish_round, and RoundStart.
+                if b.heroes.iter().all(|h| !self.role_alive(h.role)) {
                     self.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Defeat);
                     self.set_phase(Phase::Finish);
                     return None;
@@ -522,7 +521,7 @@ impl Game {
                             return None;
                         }
                         let role = self.battle.as_ref().unwrap().heroes[h].role;
-                        if stage == 0 {
+                        let cmd = if stage == 0 {
                             let (alive, puppet, incap) = self
                                 .world
                                 .roles
@@ -540,7 +539,12 @@ impl Game {
                                 self.set_phase(Phase::ActQueue(qi + 1, 0));
                                 return None;
                             }
-                            if matches!(cmd, BattleCmd::Flee) {
+                            let validated = self.validate_hero_cmd(h, role, cmd);
+                            if validated != cmd {
+                                self.battle.as_mut().unwrap().action_queue[qi].actor =
+                                    ActionActor::Hero { idx: h, cmd: validated };
+                            }
+                            if matches!(validated, BattleCmd::Flee) {
                                 self.emit(HostCmd::PlaySfx(45));
                                 let flee_rate = self.world.roles.get(role).map(|r| r.stats[4]).unwrap_or(0);
                                 let (can_flee, enemy_flee_defs) = {
@@ -570,12 +574,17 @@ impl Game {
                                     self.set_phase(Phase::Finish);
                                     return None;
                                 }
+                                // SDLPAL `fight.c:4170`: failed flee increments Flee hidden EXP count by 2.
+                                self.battle.as_mut().unwrap().add_hidden_exp_count(role, 6, 2);
                                 self.toast("逃跑失败！", "逃跑失敗！", "Couldn't escape!");
                                 self.sleep_ms(400);
                                 self.set_phase(Phase::ActQueue(qi + 1, 0));
                                 return None;
                             }
-                        }
+                            validated
+                        } else {
+                            cmd
+                        };
                         let next = self.battle_hero_action(h, cmd, stage);
                         self.set_phase(match next {
                             Some(s) => Phase::ActQueue(qi, s),
@@ -590,7 +599,7 @@ impl Game {
             Phase::PostBattle(i) => {
                 let b = self.battle.as_ref().unwrap();
                 if i >= b.enemies.len() {
-                    self.set_phase(Phase::Rewards);
+                    self.set_phase(Phase::Finish);
                 } else {
                     let l = b.enemies[i].script_post_battle;
                     self.set_phase(Phase::PostBattle(i + 1));
@@ -598,10 +607,19 @@ impl Game {
                 }
             }
             Phase::Rewards => {
-                let b = self.battle.as_ref().unwrap();
-                let total_exp: i32 = b.enemies.iter().map(|e| e.exp.max(0)).sum();
-                let total_cash: i32 = b.enemies.iter().map(|e| e.cash.max(0)).sum();
-                let heroes: Vec<usize> = b.heroes.iter().map(|h| h.role).collect();
+                // Authentic SDLPAL `PAL_BattleWon` (`battle.c:1050-1321`):
+                // Award incrementally-banked EXP/cash, level-ups, and 7-stat hidden EXP BEFORE
+                // running `PostBattle` (`wScriptOnBattleEnd`).
+                let (total_exp, total_cash, heroes, hidden_counts) = {
+                    let b = self.battle.as_mut().unwrap();
+                    b.collect_dead_enemy_rewards();
+                    (
+                        b.exp_gained,
+                        b.cash_gained,
+                        b.heroes.iter().map(|h| h.role).collect::<Vec<usize>>(),
+                        b.hidden_exp_counts.clone(),
+                    )
+                };
                 self.world.cash = self.world.cash.saturating_add(total_cash.max(0) as u32);
                 let mut level_ups = Vec::new();
                 for role in heroes {
@@ -628,6 +646,63 @@ impl Game {
                         learned.extend(self.world.apply_level_up(&self.data, role, 1, true));
                         gained += 1;
                     }
+                    // Authentic SDLPAL 7-stat Hidden EXP (`battle.c:1208-1277`):
+                    // Order: 0=Health(MaxHP), 1=Magic(MaxMP), 2=Attack, 3=MagicPower, 4=Defense, 5=Dexterity, 6=Flee.
+                    let counts = hidden_counts.get(&role).copied().unwrap_or([0; 7]);
+                    let total_count: u32 = counts.iter().sum();
+                    if total_count > 0 && total_exp > 0 {
+                        let mut any_stat_gain = false;
+                        for k in 0..7 {
+                            let mut dw_exp = ((total_exp as u64 * counts[k] as u64
+                                / total_count as u64)
+                                * 2) as u32;
+                            dw_exp = dw_exp.saturating_add(self.world.roles[role].hidden_exp[k]);
+                            if self.world.roles[role].hidden_exp_level[k] > 99 {
+                                self.world.roles[role].hidden_exp_level[k] = 99;
+                            }
+                            loop {
+                                let hlv = self.world.roles[role].hidden_exp_level[k]
+                                    .clamp(1, 99) as usize;
+                                let need = self
+                                    .data
+                                    .levelup_exp
+                                    .get(hlv)
+                                    .copied()
+                                    .filter(|&v| v > 0)
+                                    .unwrap_or((hlv as i32) * 45 + 25)
+                                    as u32;
+                                if dw_exp < need {
+                                    break;
+                                }
+                                dw_exp -= need;
+                                let inc = self.world.rng.random_long(1, 2);
+                                let r = &mut self.world.roles[role];
+                                match k {
+                                    0 => r.max_hp = (r.max_hp + inc).min(999),
+                                    1 => r.max_mp = (r.max_mp + inc).min(999),
+                                    2 => r.base_stats[0] = (r.base_stats[0] + inc).min(999),
+                                    3 => r.base_stats[1] = (r.base_stats[1] + inc).min(999),
+                                    4 => r.base_stats[2] = (r.base_stats[2] + inc).min(999),
+                                    5 => r.base_stats[3] = (r.base_stats[3] + inc).min(999),
+                                    6 => r.base_stats[4] = (r.base_stats[4] + inc).min(999),
+                                    _ => {}
+                                }
+                                if r.hidden_exp_level[k] < 99 {
+                                    r.hidden_exp_level[k] += 1;
+                                }
+                                any_stat_gain = true;
+                            }
+                            self.world.roles[role].hidden_exp[k] = dw_exp;
+                        }
+                        if any_stat_gain {
+                            self.world.roles[role].recompute_effective_stats();
+                        }
+                        if gained > 0 {
+                            let r = &mut self.world.roles[role];
+                            r.hp = r.max_hp;
+                            r.mp = r.max_mp;
+                        }
+                    }
                     if gained > 0 {
                         let _ = &learned;
                         let nm = self.role_display_name(role);
@@ -653,7 +728,7 @@ impl Game {
             }
             Phase::AwaitVictoryAck => {
                 if std::mem::take(&mut self.battle.as_mut().unwrap().victory_ack) {
-                    self.set_phase(Phase::Finish);
+                    self.set_phase(Phase::PostBattle(0));
                 } else {
                     self.battle.as_mut().unwrap().sleep = 1;
                 }
@@ -716,7 +791,10 @@ impl Game {
                 let pos = b.enemies[i].script_in_turn;
                 self.battle.as_mut().unwrap().current_target_enemy = i;
                 self.set_phase(Phase::ActQueue(qi, 1));
-                if !is_second && !pos.is_none() {
+                // Authentic SDLPAL (`fight.c:1719-1724`): run `wScriptOnReady` (`script_in_turn`)
+                // before EVERY enemy action slot, including `dual_move` 2nd actions.
+                let _ = is_second;
+                if !pos.is_none() {
                     self.request_script_pos(pos, super::super::vm::Caller::EnemyInTurn(i));
                 }
             }
@@ -873,12 +951,12 @@ impl Game {
                         }
                     }
                     // Verbatim SDLPAL enemy physical attack (`fight.c:4917-5147`):
-                    // Defend doubles DEF; Protect halves post-calc damage; auto-defend evades.
+                    // Ally cover (`rgwCoveredBy`), Defend doubles DEF, Protect halves post-calc damage, auto-defend evades.
                     let (role, hx, hy, defending) = {
                         let hh = &self.battle.as_ref().unwrap().heroes[pick];
                         (hh.role, hh.x, hh.y, hh.defending)
                     };
-                    let (hero_def, protect, incap) = {
+                    let (hero_def, protect, incap, dying, covered_by) = {
                         let r = &self.world.roles[role];
                         (
                             r.stats[2],
@@ -886,63 +964,100 @@ impl Game {
                             r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
                                 || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
                                 || r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0,
+                            sdlpal_is_player_dying(r.hp, r.max_hp),
+                            r.covered_by,
                         )
                     };
-                    let hit = sdlpal_enemy_physical_hit(
-                        atk,
-                        hero_def,
-                        defending,
-                        protect,
-                        incap,
-                        &mut self.world.rng,
-                    );
-                    match hit {
-                        None => {
-                            let label = self.world.t3("格挡", "格擋", "Block").to_string();
-                            let b = self.battle.as_mut().unwrap();
-                            b.heroes[pick].pose = HeroPose::Defend;
-                            b.heroes[pick].pose_ticks = 10;
-                            b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
-                            b.cur_action = "attack".to_string();
-                            b.cur_skill.clear();
-                            b.float(hx, hy - 30, label, CYAN);
-                        }
-                        Some(dmg) => {
-                            let p_res = {
-                                let r = &mut self.world.roles[role];
-                                r.hp = (r.hp - dmg).max(0);
-                                r.poison_resist()
-                            };
-                            // Verbatim SDLPAL `fight.c:5140-5141`:
-                            // `wAttackEquivItemRate >= RandomLong(1, 10) && poison_resist < RandomLong(1, 100)`
-                            // -> `PAL_AddPoisonForObj`: run `items[equiv_item].script_use` on `role`.
-                            if equiv_item > 0
-                                && equiv_rate > 0
-                                && equiv_rate >= self.world.rng.random_long(1, 10)
-                                && p_res < self.world.rng.random_long(1, 100)
-                            {
-                                let lbl = self
-                                    .data
-                                    .items
-                                    .get(&equiv_item)
-                                    .filter(|it| !it.script_use.is_empty())
-                                    .map(|it| self.prog.intern(&it.script_use))
-                                    .unwrap_or(NO_LABEL);
-                                if lbl != NO_LABEL {
-                                    self.vmc.current_target_role = role;
-                                    self.vmc.target_item_all = false;
-                                    self.request_script(lbl);
+                    let mut auto_defend = self.world.rng.random_long(0, 16) >= 10;
+                    let mut cover_idx: Option<usize> = None;
+                    if (dying || incap) && auto_defend {
+                        if let Some(cover_role) = covered_by {
+                            let cr = cover_role as usize;
+                            if cr != role {
+                                let found = self
+                                    .battle
+                                    .as_ref()
+                                    .unwrap()
+                                    .heroes
+                                    .iter()
+                                    .position(|hh| hh.role == cr);
+                                if let Some(ci) = found {
+                                    if let Some(pr) = self.world.roles.get(cr) {
+                                        let p_bad = pr.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0
+                                            || pr.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
+                                            || pr.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
+                                            || pr.statuses.get(&STATUS_PUPPET).copied().unwrap_or(0) > 0;
+                                        if pr.hp > 0 && !sdlpal_is_player_dying(pr.hp, pr.max_hp) && !p_bad {
+                                            cover_idx = Some(ci);
+                                        }
+                                    }
                                 }
                             }
-                            let b = self.battle.as_mut().unwrap();
-                            b.heroes[pick].flash = 6;
-                            b.heroes[pick].pose = HeroPose::Hurt;
-                            b.heroes[pick].pose_ticks = 10;
-                            b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
-                            b.cur_action = "attack".to_string();
-                            b.cur_skill.clear();
-                            b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
                         }
+                    }
+                    if cover_idx.is_none() && incap {
+                        auto_defend = false;
+                    }
+                    if let Some(ci) = cover_idx {
+                        let label = self.world.t3("援护", "援護", "Cover").to_string();
+                        let b = self.battle.as_mut().unwrap();
+                        b.heroes[ci].pose = HeroPose::Defend;
+                        b.heroes[ci].pose_ticks = 10;
+                        b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
+                        b.cur_action = "attack".to_string();
+                        b.cur_skill.clear();
+                        b.float(hx, hy - 30, label, GOLD);
+                    } else if auto_defend {
+                        let label = self.world.t3("格挡", "格擋", "Block").to_string();
+                        let b = self.battle.as_mut().unwrap();
+                        b.heroes[pick].pose = HeroPose::Defend;
+                        b.heroes[pick].pose_ticks = 10;
+                        b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
+                        b.cur_action = "attack".to_string();
+                        b.cur_skill.clear();
+                        b.float(hx, hy - 30, label, CYAN);
+                    } else {
+                        let dmg = sdlpal_enemy_physical_damage(
+                            atk,
+                            hero_def,
+                            defending,
+                            protect,
+                            &mut self.world.rng,
+                        );
+                        let p_res = {
+                            let r = &mut self.world.roles[role];
+                            r.hp = (r.hp - dmg).max(0);
+                            r.poison_resist()
+                        };
+                        // Verbatim SDLPAL `fight.c:5140-5141`:
+                        // `wAttackEquivItemRate >= RandomLong(1, 10) && poison_resist < RandomLong(1, 100)`
+                        // -> `PAL_AddPoisonForObj`: run `items[equiv_item].script_use` on `role`.
+                        if equiv_item > 0
+                            && equiv_rate > 0
+                            && equiv_rate >= self.world.rng.random_long(1, 10)
+                            && p_res < self.world.rng.random_long(1, 100)
+                        {
+                            let lbl = self
+                                .data
+                                .items
+                                .get(&equiv_item)
+                                .filter(|it| !it.script_use.is_empty())
+                                .map(|it| self.prog.intern(&it.script_use))
+                                .unwrap_or(NO_LABEL);
+                            if lbl != NO_LABEL {
+                                self.vmc.current_target_role = role;
+                                self.vmc.target_item_all = false;
+                                self.request_script(lbl);
+                            }
+                        }
+                        let b = self.battle.as_mut().unwrap();
+                        b.heroes[pick].flash = 6;
+                        b.heroes[pick].pose = HeroPose::Hurt;
+                        b.heroes[pick].pose_ticks = 10;
+                        b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
+                        b.cur_action = "attack".to_string();
+                        b.cur_skill.clear();
+                        b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
                     }
                 }
                 self.sleep_ms(260);

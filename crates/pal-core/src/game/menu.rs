@@ -28,14 +28,14 @@ impl Game {
         })
     }
 
-    /// Role equip permission from item flag bits 6..11 (legacy `canRoleEquipItem`).
+    /// Role equip permission from item flag bits 6..11 (SDLPAL `uigame.c:1931`).
     pub fn can_role_equip(&self, role: usize, item_id: u16) -> bool {
         if role >= 6 {
             return false;
         }
         let Some(it) = self.data.items.get(&item_id).filter(|i| i.equipable) else { return false };
         let mask = (it.flags >> 6) & 0x3f;
-        mask == 0 || mask & (1 << role) != 0
+        mask & (1 << role) != 0
     }
 
     /// Stat bonuses `[attack, magic_power, defense, dexterity, flee]` granted by an item.
@@ -570,12 +570,12 @@ impl Game {
         Ok((if m.sfx_id != 0 { m.sfx_id as i32 } else { 138 }, text))
     }
 
-    /// Shop purchase (legacy HUD `BuyItem`), always charging canonical item price (#268).
+    /// Shop purchase (SDLPAL `uigame.c:1683-1693`), charging exact canonical `it.price` (#268).
     pub fn buy_item(&mut self, item_id: u16, _price: u32) -> bool {
         let Some(it) = self.data.items.get(&item_id) else {
             return false;
         };
-        let canonical = if it.price != 0 { it.price } else { 100 }.max(10) as u32;
+        let canonical = it.price.max(0) as u32;
         if self.world.cash >= canonical {
             self.recorder
                 .push(self.tick_count, super::ReplayEvent::BuyItem { item_id, price: canonical });
@@ -589,7 +589,7 @@ impl Game {
         }
     }
 
-    /// Pawnshop sale (legacy HUD `SellItem`), validating sellable flag and always paying canonical price (#268).
+    /// Pawnshop sale (SDLPAL `uigame.c:1787`), validating sellable flag and paying exact `it.price / 2` (#268).
     pub fn sell_item(&mut self, item_id: u16, _price: u32) -> bool {
         let Some(it) = self.data.items.get(&item_id) else {
             return false;
@@ -597,7 +597,7 @@ impl Game {
         if !it.sellable || it.price <= 0 {
             return false;
         }
-        let canonical = (it.price / 2).max(1) as u32;
+        let canonical = (it.price / 2) as u32;
         if self.world.remove_item(item_id, 1) {
             self.recorder
                 .push(self.tick_count, super::ReplayEvent::SellItem { item_id, price: canonical });
@@ -616,5 +616,67 @@ impl Game {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_c2_menu_tests {
+    use super::super::data::{GameData, ItemDef};
+    use super::Game;
+
+    fn test_game_with_items() -> Game {
+        let mut data = GameData::default();
+        // Item with price 0 (exact 0 Wen in SDLPAL, no fabricated 100/10 floor)
+        data.items.insert(
+            1,
+            ItemDef { id: 1, price: 0, sellable: true, ..Default::default() },
+        );
+        // Item with price 5 (exact 5 Wen buy, 5/2 = 2 Wen sell)
+        data.items.insert(
+            2,
+            ItemDef { id: 2, price: 5, sellable: true, ..Default::default() },
+        );
+        // Item with price 1 (1/2 = 0 Wen sell, no fabricated .max(1))
+        data.items.insert(
+            3,
+            ItemDef { id: 3, price: 1, sellable: true, ..Default::default() },
+        );
+        // Equipable item with role-mask bits 6..11 == 0 -> forbidden for all roles
+        data.items.insert(
+            4,
+            ItemDef { id: 4, equipable: true, flags: 0x0002, ..Default::default() },
+        );
+        // Equipable item with role 0 bit (bit 6) set
+        data.items.insert(
+            5,
+            ItemDef { id: 5, equipable: true, flags: 0x0042, ..Default::default() },
+        );
+        Game::new(data)
+    }
+
+    #[test]
+    fn buy_and_sell_use_exact_sdlpal_prices() {
+        let mut g = test_game_with_items();
+        g.world.cash = 10;
+        assert!(g.buy_item(1, 999));
+        assert_eq!(g.world.cash, 10, "price-0 item must cost 0 Wen");
+        assert!(g.buy_item(2, 0));
+        assert_eq!(g.world.cash, 5, "price-5 item must cost exact 5 Wen (no .max(10) floor)");
+
+        g.world.add_item(3, 1);
+        assert!(g.sell_item(3, 999));
+        assert_eq!(g.world.cash, 5, "price-1 item must sell for 1/2 = 0 Wen (no .max(1) floor)");
+        assert!(g.sell_item(2, 999));
+        assert_eq!(g.world.cash, 7, "price-5 item must sell for 5/2 = 2 Wen");
+    }
+
+    #[test]
+    fn can_role_equip_forbids_zero_role_mask() {
+        let g = test_game_with_items();
+        for role in 0..6 {
+            assert!(!g.can_role_equip(role, 4), "zero role mask must forbid role {role}");
+        }
+        assert!(g.can_role_equip(0, 5));
+        assert!(!g.can_role_equip(1, 5));
     }
 }

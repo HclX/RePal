@@ -3,6 +3,88 @@
 use super::*;
 
 impl Game {
+    /// SDLPAL `PAL_BattlePlayerValidateAction` (`fight.c:3305-3446`):
+    /// validates a queued hero command right before execution and applies authentic fallbacks:
+    /// - Silenced / out-of-MP offensive magic -> Attack; defensive/healing magic -> Defend
+    /// - Out-of-stock throwable item -> Attack; out-of-stock usable item -> Defend
+    /// - Invalid/unhealthy Coop -> Attack
+    pub(super) fn validate_hero_cmd(&self, h: usize, role: usize, cmd: BattleCmd) -> BattleCmd {
+        match cmd {
+            BattleCmd::Magic { magic, target } => {
+                let Some(m) = self.data.magics.get(&magic) else {
+                    return BattleCmd::Defend;
+                };
+                let Some(r) = self.world.roles.get(role) else {
+                    return BattleCmd::Defend;
+                };
+                let silenced = r.statuses.get(&STATUS_SILENCE).copied().unwrap_or(0) > 0;
+                if silenced || r.mp < m.cost_mp {
+                    if m.target_enemy {
+                        BattleCmd::Attack { target }
+                    } else {
+                        BattleCmd::Defend
+                    }
+                } else {
+                    cmd
+                }
+            }
+            BattleCmd::Item { item } => {
+                let Some(it) = self.data.items.get(&item) else {
+                    return BattleCmd::Defend;
+                };
+                let in_stock = if it.consumable {
+                    self.world.inventory.get(&item).copied().unwrap_or(0) > 0
+                } else {
+                    self.world.item_count(item) > 0
+                };
+                if !in_stock {
+                    let is_throw = it.throwable && !it.usable;
+                    if is_throw {
+                        BattleCmd::Attack { target: 0 }
+                    } else {
+                        BattleCmd::Defend
+                    }
+                } else {
+                    cmd
+                }
+            }
+            BattleCmd::ItemTarget { item, target } => {
+                let Some(it) = self.data.items.get(&item) else {
+                    return BattleCmd::Defend;
+                };
+                let in_stock = if it.consumable {
+                    self.world.inventory.get(&item).copied().unwrap_or(0) > 0
+                } else {
+                    self.world.item_count(item) > 0
+                };
+                if !in_stock {
+                    let is_throw = it.throwable && !it.usable;
+                    if is_throw {
+                        BattleCmd::Attack { target }
+                    } else {
+                        BattleCmd::Defend
+                    }
+                } else {
+                    cmd
+                }
+            }
+            BattleCmd::Coop { target } => {
+                let coop_id = self.world.roles.get(role).map(|r| r.coop_magic).unwrap_or(0);
+                let contributors = self.battle_coop_contributors();
+                if contributors.len() < 2
+                    || !contributors.contains(&h)
+                    || coop_id == 0
+                    || !self.data.magics.contains_key(&coop_id)
+                {
+                    BattleCmd::Attack { target }
+                } else {
+                    cmd
+                }
+            }
+            _ => cmd,
+        }
+    }
+
     /// Execute one stage of a hero action; returns the next stage or `None` when finished.
     pub(super) fn battle_hero_action(&mut self, h: usize, cmd: BattleCmd, stage: u8) -> Option<u8> {
         let role = self.battle.as_ref().unwrap().heroes[h].role;
@@ -15,6 +97,8 @@ impl Game {
                 let b = self.battle.as_mut().unwrap();
                 b.heroes[h].defending = true;
                 b.heroes[h].pose = HeroPose::Defend;
+                // SDLPAL `fight.c:4116`: Defend increments Defense hidden EXP count by 2.
+                b.add_hidden_exp_count(role, 4, 2);
                 let t = self.world.t3("防御", "防禦", "Defend").to_string();
                 self.battle.as_mut().unwrap().float(hx, hy - 28, t, CYAN);
                 self.sleep_ms(250);
@@ -141,19 +225,21 @@ impl Game {
                         }
                     }
                 } else {
-                    for hit_i in 0..hits {
-                        let idx = {
-                            let b = self.battle.as_mut().unwrap();
-                            b.heroes[h].lunge = (0, 0);
-                            b.heroes[h].pose = HeroPose::AttackSlash;
-                            b.heroes[h].pose_ticks = 7;
-                            if b.enemies.get(target).map(|e| e.hp > 0).unwrap_or(false) {
-                                Some(target)
-                            } else {
-                                b.first_alive_enemy()
-                            }
-                        };
-                        if let Some(t) = idx {
+                    // Authentic SDLPAL `fight.c:3611, 3628-3674`: validate/lock `sTarget` ONCE
+                    // before the DualAttack 2-hit loop so hit 2 never retargets another enemy.
+                    let idx = {
+                        let b = self.battle.as_mut().unwrap();
+                        b.heroes[h].lunge = (0, 0);
+                        b.heroes[h].pose = HeroPose::AttackSlash;
+                        b.heroes[h].pose_ticks = 7;
+                        if b.enemies.get(target).map(|e| e.hp > 0).unwrap_or(false) {
+                            Some(target)
+                        } else {
+                            b.first_alive_enemy()
+                        }
+                    };
+                    if let Some(t) = idx {
+                        for hit_i in 0..hits {
                             let (e_def, e_res_phys) = {
                                 let e = &self.battle.as_ref().unwrap().enemies[t];
                                 (e.defense, e.resist_phys)
@@ -189,6 +275,12 @@ impl Game {
                             b.float(ex, ey - 30 - hit_i * 12, format!("-{dmg}"), color);
                         }
                     }
+                }
+                // SDLPAL `fight.c:3756-3757`: Attack +1, Health +RandomLong(2, 3).
+                let health_inc = self.world.rng.random_long(2, 3) as u32;
+                if let Some(b) = self.battle.as_mut() {
+                    b.add_hidden_exp_count(role, 2, 1);
+                    b.add_hidden_exp_count(role, 0, health_inc);
                 }
                 if death_sfx > 0 {
                     self.emit(HostCmd::PlaySfx(death_sfx));
@@ -710,6 +802,12 @@ impl Game {
                 }
                 if death_sfx > 0 {
                     self.emit(HostCmd::PlaySfx(death_sfx));
+                }
+                // SDLPAL `fight.c:4328-4329`: Magic +RandomLong(2, 3), MagicPower +1.
+                let magic_inc = self.world.rng.random_long(2, 3) as u32;
+                if let Some(b) = self.battle.as_mut() {
+                    b.add_hidden_exp_count(role, 1, magic_inc);
+                    b.add_hidden_exp_count(role, 3, 1);
                 }
                 if !m.target_enemy {
                     // Ensure ally-targeted heal/buff scripts (e.g. 观音咒/气疗术/金刚咒) target the chosen ally (#157).

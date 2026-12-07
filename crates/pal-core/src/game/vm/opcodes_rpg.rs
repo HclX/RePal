@@ -14,8 +14,12 @@ impl Game {
 
         match name {
             "item_add" => {
+                // SDLPAL 0x001F (`script.c:970-975`, `global.c:1094-1097`): `a[1] == 0` defaults
+                // to 1, and `a[1]` is sign-extended as `i16` so negative counts remove items.
                 if a[0] > 0 {
-                    self.world.add_item(a[0] as u16, ins.arg_or(1, 1));
+                    let raw = if ins.has & 2 != 0 { ins.s16(1) } else { 1 };
+                    let count = if raw == 0 { 1 } else { raw };
+                    self.world.add_item(a[0] as u16, count);
                 }
                 Flow::Next
             }
@@ -44,7 +48,9 @@ impl Game {
                 Flow::Next
             }
             "branch_if_item_less" => {
-                if self.world.item_count(a[0] as u16) < ins.arg_or(1, 1) && ins.lbl[2] != NO_LABEL {
+                // SDLPAL 0x0058 (`script.c:1859-1868`, `global.c:1174-1209`): counts inventory only (not equipped).
+                let count = self.world.inventory.get(&(a[0] as u16)).copied().unwrap_or(0);
+                if count < ins.arg_or(1, 1) && ins.lbl[2] != NO_LABEL {
                     return goto(ins.lbl[2]);
                 }
                 Flow::Next
@@ -55,6 +61,8 @@ impl Game {
                     if ins.lbl[1] != NO_LABEL {
                         return goto(ins.lbl[1]);
                     }
+                    // SDLPAL 0x001E (`script.c:956-963`): `rgwOperand[1] == 0` jumps to 0 and ends the script.
+                    return Flow::End(false);
                 } else {
                     self.world.add_cash(amt);
                     if amt > 0 && !auto && self.battle.is_none() {
@@ -132,12 +140,14 @@ impl Game {
                 Flow::Next
             }
             "role_learn_magic" => {
+                // SDLPAL 0x0055 (`global.c:2126`): enforce `MAX_PLAYER_MAGICS` (32) cap.
+                const MAX_PLAYER_MAGICS: usize = 32;
                 let (mag, raw) = if a[0] >= 61 { (a[0], a[1]) } else { (a[1], a[0]) };
                 let rid = self.role_from_raw(raw);
                 let mag = mag as u16;
                 let mut learned_name = None;
                 if let Some(r) = self.world.roles.get_mut(rid) {
-                    if mag > 0 && !r.magics.contains(&mag) {
+                    if mag > 0 && r.magics.len() < MAX_PLAYER_MAGICS && !r.magics.contains(&mag) {
                         r.magics.push(mag);
                         if let Some(m) = self.data.magics.get(&mag) {
                             if !auto && a[2] <= 0 {
@@ -164,8 +174,15 @@ impl Game {
                     self.item_or_leader_role()
                 };
                 let gain = if ins.argc >= 2 { ins.arg_nz(1, 1) } else { ins.arg_nz(0, 1) }.max(1);
-                // Same rules as battle level-ups, including `levelup_magic` learning (review B4).
+                // SDLPAL 0x008D (`script.c:2593-2598`, `global.c:2347-2409`): `PAL_PlayerLevelUp`
+                // does NOT refill HP/MP (unlike battle level-ups) and resets `exp = 0`.
+                let saved_hp_mp = self.world.roles.get(rid).map(|r| (r.hp, r.mp));
                 self.world.apply_level_up(&self.data, rid, gain, true);
+                if let (Some(r), Some((hp, mp))) = (self.world.roles.get_mut(rid), saved_hp_mp) {
+                    r.hp = hp;
+                    r.mp = mp;
+                    r.exp = 0;
+                }
                 Flow::Next
             }
             "screen_wave" => {
@@ -389,12 +406,13 @@ impl Game {
                 if present && ins.lbl[1] != NO_LABEL { goto(ins.lbl[1]) } else { Flow::Next }
             }
             "branch_if_not_full_hp" => {
-                let ids = if self.vmc.using_item && !self.vmc.target_item_all {
-                    vec![self.vmc.current_target_role]
-                } else {
-                    self.world.party_role_ids()
-                };
-                let not_full = ids.iter().filter_map(|&i| self.world.roles.get(i)).any(|r| r.hp < r.max_hp);
+                // SDLPAL 0x0074 (`script.c:2149-2162`): always checks the entire active party.
+                let not_full = self
+                    .world
+                    .party_role_ids()
+                    .into_iter()
+                    .filter_map(|i| self.world.roles.get(i))
+                    .any(|r| r.hp < r.max_hp);
                 if not_full && ins.lbl[0] != NO_LABEL { goto(ins.lbl[0]) } else { Flow::Next }
             }
             "place_item_at_player" => {
@@ -538,7 +556,8 @@ impl Game {
                 Flow::Next
             }
             "role_forget_magic" => {
-                for rid in self.target_roles(false, 0) {
+                // SDLPAL 0x0056 (`script.c:1832-1846`): honor `a[1]` role operand (0 = target/leader, >0 = 1-based role).
+                for rid in self.target_roles(false, a[1]) {
                     self.world.roles[rid].magics.retain(|&m| m as i32 != a[0]);
                 }
                 Flow::Next
@@ -599,7 +618,19 @@ impl Game {
                 if !has && ins.lbl[1] != NO_LABEL { goto(ins.lbl[1]) } else { Flow::Next }
             }
             "branch_if_no_poison_any" => {
-                let has = self.target_roles(false, 0).iter().any(|&r| !self.world.roles[r].poisons.is_empty());
+                // SDLPAL 0x0061 (`script.c:1957-1965`, `global.c:1669-1675`): ignore level >= 99
+                // beneficial equipment poisons (e.g. 寿葫芦 563/564).
+                let has = self.target_roles(false, 0).iter().any(|&r| {
+                    self.world.roles[r].poisons.iter().any(|&pid| {
+                        let lv = self
+                            .data
+                            .poisons
+                            .get(&pid)
+                            .map(|p| p.poison_level)
+                            .unwrap_or_else(|| if matches!(pid, 563 | 564) { 99 } else { 1 });
+                        lv < 99
+                    })
+                });
                 if !has && ins.lbl[0] != NO_LABEL { goto(ins.lbl[0]) } else { Flow::Next }
             }
             "role_set_status" => {
@@ -656,18 +687,17 @@ impl Game {
                 Flow::Next
             }
             "drain_hp_from_enemy" => {
+                // SDLPAL 0x0039 (`script.c:1573-1586`): deduct `dmg` from target enemy and heal
+                // caster by the full `dmg` amount (not capped by enemy's remaining HP).
                 let dmg = ins.s16(0).max(0);
                 let t = self.target_enemies(false);
-                let mut total = 0;
                 if let Some(b) = &mut self.battle {
                     for i in t {
-                        let take = b.enemies[i].hp.min(dmg);
-                        b.enemies[i].hp -= take;
-                        total += take;
+                        b.enemies[i].hp = (b.enemies[i].hp - dmg).max(0);
                     }
                 }
-                if total > 0 {
-                    self.apply_role_heal(false, total, 0);
+                if dmg > 0 {
+                    self.apply_role_heal(false, dmg, 0);
                 }
                 Flow::Next
             }
@@ -1385,5 +1415,278 @@ impl Game {
         if death_sfx > 0 {
             self.emit(HostCmd::PlaySfx(death_sfx));
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_c2_tests {
+    use super::super::super::battle::{BattleCtx, BattleEnemy};
+    use super::super::super::data::{GameData, PoisonDef};
+    use super::super::super::world::{PartyMember, Role};
+    use super::super::super::{Game, TickInput};
+    use serde_json::json;
+
+    fn test_game() -> Game {
+        let mut g = Game::new(GameData::default());
+        g.in_title = false;
+        g.world.roles = vec![
+            Role {
+                role_id: 0,
+                level: 5,
+                exp: 123,
+                hp: 40,
+                max_hp: 100,
+                mp: 15,
+                max_mp: 60,
+                ..Default::default()
+            },
+            Role {
+                role_id: 1,
+                level: 5,
+                exp: 50,
+                hp: 80,
+                max_hp: 100,
+                mp: 30,
+                max_mp: 60,
+                ..Default::default()
+            },
+        ];
+        g.world.party = vec![
+            PartyMember { role_id: 0, x: 320, y: 160, dir: 2, frame: 0 },
+            PartyMember { role_id: 1, x: 304, y: 168, dir: 2, frame: 0 },
+        ];
+        g
+    }
+
+    fn run_script(g: &mut Game, name: &str) {
+        assert!(g.run_script(name, 0), "failed to start script {name}");
+        for _ in 0..100 {
+            if g.fg.is_none() {
+                break;
+            }
+            g.tick(&TickInput::IDLE);
+        }
+        assert!(g.fg.is_none(), "script {name} did not settle");
+    }
+
+    #[test]
+    fn role_level_up_preserves_hp_mp_and_resets_exp() {
+        let mut g = test_game();
+        g.world.roles[0].hp = 0; // dead role must NOT be revived by 金蚕王
+        g.world.roles[0].mp = 7;
+        g.world.roles[0].exp = 456;
+        g.prog
+            .load_block(
+                "lvlup",
+                &json!([
+                    {"op": "role_level_up", "args": [1]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "lvlup");
+        let r = &g.world.roles[0];
+        assert_eq!(r.level, 6);
+        assert!(r.max_hp > 100);
+        assert!(r.max_mp > 60);
+        assert_eq!(r.hp, 0, "0x008D must not refill/revive HP");
+        assert_eq!(r.mp, 7, "0x008D must not refill MP");
+        assert_eq!(r.exp, 0, "0x008D must reset exp to 0");
+    }
+
+    #[test]
+    fn role_forget_magic_honors_role_operand() {
+        let mut g = test_game();
+        g.world.roles[0].magics = vec![301, 302];
+        g.world.roles[1].magics = vec![301, 303];
+        g.prog
+            .load_block(
+                "forget",
+                &json!([
+                    {"op": "role_forget_magic", "args": [301, 2]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "forget");
+        assert_eq!(g.world.roles[0].magics, vec![301, 302], "role 0 should keep 301");
+        assert_eq!(g.world.roles[1].magics, vec![303], "role 1 (1-based arg 2) should forget 301");
+    }
+
+    #[test]
+    fn branch_if_item_less_counts_inventory_only() {
+        let mut g = test_game();
+        // Item 170 is equipped on role 0, NOT in inventory.
+        g.world.roles[0].equipment[3] = 170;
+        g.prog
+            .load_block(
+                "jumped",
+                &json!([
+                    {"op": "cash_add", "args": [77]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        g.prog
+            .load_block(
+                "check",
+                &json!([
+                    {"op": "branch_if_item_less", "args": [170, 1, "jumped"]},
+                    {"op": "cash_add", "args": [999]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "check");
+        assert_eq!(g.world.cash, 77, "equipped copy must not count toward 0x0058 inventory check");
+    }
+
+    #[test]
+    fn branch_if_no_poison_any_ignores_lv99_equip_poisons() {
+        let mut g = test_game();
+        g.data.poisons.insert(
+            563,
+            PoisonDef { id: 563, poison_level: 99, ..Default::default() },
+        );
+        g.world.roles[0].poisons.push(563);
+        g.prog
+            .load_block(
+                "clean",
+                &json!([
+                    {"op": "cash_add", "args": [42]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        g.prog
+            .load_block(
+                "check",
+                &json!([
+                    {"op": "branch_if_no_poison_any", "args": ["clean"]},
+                    {"op": "cash_add", "args": [999]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "check");
+        assert_eq!(g.world.cash, 42, "level-99 beneficial poison must be ignored by 0x0061");
+    }
+
+    #[test]
+    fn item_add_zero_defaults_to_one_and_negative_removes() {
+        let mut g = test_game();
+        g.prog
+            .load_block(
+                "items",
+                &json!([
+                    {"op": "item_add", "args": [62, 0]},
+                    {"op": "item_add", "args": [62, 3]},
+                    {"op": "item_add", "args": [62, 65534]}, // i16 = -2
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "items");
+        assert_eq!(g.world.inventory.get(&62).copied().unwrap_or(0), 2);
+    }
+
+    #[test]
+    fn cash_add_insufficient_without_label_ends_script() {
+        let mut g = test_game();
+        g.world.cash = 10;
+        g.prog
+            .load_block(
+                "pay",
+                &json!([
+                    {"op": "cash_add", "args": [65486]}, // -50, no label
+                    {"op": "item_add", "args": [62, 1]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "pay");
+        assert_eq!(g.world.cash, 10);
+        assert_eq!(g.world.inventory.get(&62).copied().unwrap_or(0), 0, "script must end when cash_add fails with NO_LABEL");
+    }
+
+    #[test]
+    fn drain_hp_from_enemy_heals_full_amount() {
+        let mut g = test_game();
+        g.world.roles[0].hp = 10;
+        g.world.roles[0].max_hp = 100;
+        g.vmc.current_target_role = 0;
+        let mut bs = BattleCtx::default();
+        bs.active = true;
+        bs.enemies.push(BattleEnemy {
+            hp: 15,
+            max_hp: 50,
+            ..Default::default()
+        });
+        g.battle = Some(bs);
+        g.prog
+            .load_block(
+                "drain",
+                &json!([
+                    {"op": "drain_hp_from_enemy", "args": [60]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "drain");
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, 0);
+        assert_eq!(g.world.roles[0].hp, 70, "0x0039 heals full operand amount even if enemy had less HP");
+    }
+
+    #[test]
+    fn role_learn_magic_enforces_32_cap() {
+        let mut g = test_game();
+        g.world.roles[0].magics = (100..132).collect();
+        assert_eq!(g.world.roles[0].magics.len(), 32);
+        g.prog
+            .load_block(
+                "learn",
+                &json!([
+                    {"op": "role_learn_magic", "args": [200, 1]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "learn");
+        assert_eq!(g.world.roles[0].magics.len(), 32);
+        assert!(!g.world.roles[0].magics.contains(&200));
+    }
+
+    #[test]
+    fn branch_if_not_full_hp_always_checks_whole_party() {
+        let mut g = test_game();
+        g.world.roles[0].hp = 100;
+        g.world.roles[0].max_hp = 100;
+        g.world.roles[1].hp = 50;
+        g.world.roles[1].max_hp = 100;
+        // Even while using a single-target item on full-HP role 0, 0x0074 checks the whole party.
+        g.vmc.using_item = true;
+        g.vmc.target_item_all = false;
+        g.vmc.current_target_role = 0;
+        g.prog
+            .load_block(
+                "injured",
+                &json!([
+                    {"op": "cash_add", "args": [88]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        g.prog
+            .load_block(
+                "check",
+                &json!([
+                    {"op": "branch_if_not_full_hp", "args": ["injured"]},
+                    {"op": "cash_add", "args": [999]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        run_script(&mut g, "check");
+        assert_eq!(g.world.cash, 88, "0x0074 must inspect all active party members");
     }
 }

@@ -428,7 +428,6 @@ fn issue191_flee_revives_ko_party_member_to_1_hp() {
         pal_core::game::world::PartyMember { role_id: 0, x: 100, y: 100, dir: 0, frame: 0 },
         pal_core::game::world::PartyMember { role_id: 1, x: 116, y: 108, dir: 0, frame: 0 },
     ];
-    h.game.world.roles[0].hp = 0; // Leader KO'd
     h.game.world.roles[1].hp = 200;
     h.game.world.roles[1].max_hp = 200;
     h.game.world.roles[1].mp = 100;
@@ -436,6 +435,11 @@ fn issue191_flee_revives_ko_party_member_to_1_hp() {
     h.game.world.roles[1].magics.push(392); // 金蝉脱壳 (guaranteed non-boss flee)
 
     assert!(h.game.start_test_battle(1));
+    // Simulate leader getting KO'd during battle (PAL_StartBattle revives pre-battle 0-HP heroes to 1 HP).
+    h.game.world.roles[0].hp = 0;
+    if let Some(b) = h.game.battle.as_mut() {
+        b.prompting = None;
+    }
     h.game.battle.as_mut().unwrap().enemies[0].script_pre_turn = ScriptPos::NONE;
     h.game.battle.as_mut().unwrap().enemies[0].is_boss = false;
 
