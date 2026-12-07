@@ -912,4 +912,90 @@ mod tests {
         ui.set_view(UiView::None);
         assert!(ui.prev_dialog.is_none());
     }
+
+    #[test]
+    fn test_d1_battle_cancel_prev_force_magic_and_dual_flag_throw() {
+        let mut state = GameState::new();
+        state.party = vec![
+            pal_core::state::PartyMember { role_id: 0, x: 0, y: 0, dir: 0, frame: 0 },
+            pal_core::state::PartyMember { role_id: 1, x: 0, y: 0, dir: 0, frame: 0 },
+        ];
+        state.roles[0].mp = 20;
+        state.roles[0].magics = vec![297, 301, 305, 399];
+        state.inventory.insert(450, 2);
+
+        let mut ui = UiState::new();
+        ui.catalog.magic_target_enemy.insert(297, false); // ally heal (cost 15)
+        ui.catalog.magic_mp_cost.insert(297, 15);
+        ui.catalog.magic_target_enemy.insert(301, true); // weak offensive (cost 5)
+        ui.catalog.magic_mp_cost.insert(301, 5);
+        ui.catalog.magic_target_enemy.insert(305, true); // stronger affordable offensive (cost 18)
+        ui.catalog.magic_mp_cost.insert(305, 18);
+        ui.catalog.magic_target_enemy.insert(399, true); // unaffordable offensive (cost 50)
+        ui.catalog.magic_mp_cost.insert(399, 50);
+
+        ui.catalog.item_usable.insert(450, true);
+        ui.catalog.item_throwable.insert(450, true);
+
+        let mut battle = BattleVisuals {
+            active: true,
+            prompting: true,
+            active_hero: 0,
+            heroes: vec![
+                pal_render::world::BattleHeroVisual {
+                    role_id: 0, hp: 100, max_hp: 100, name: "李逍遥".into(), ..Default::default()
+                },
+                pal_render::world::BattleHeroVisual {
+                    role_id: 1, hp: 100, max_hp: 100, name: "赵灵儿".into(), ..Default::default()
+                },
+            ],
+            enemies: vec![
+                BattleEnemyVisual { slot: 0, alive: true, name: "苗人A".into(), ..Default::default() },
+                BattleEnemyVisual { slot: 1, alive: true, name: "苗人B".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+
+        // 1. Force ('F') picks strongest affordable offensive magic (#305, cost 18)
+        ui.open_battle_for_role(0);
+        assert_eq!(
+            ui.on_key(UiKey::BattleForce, &state, Some(&mut battle)),
+            UiAction::BattleCastMagic { magic_id: 305, enemy_idx: 0 }
+        );
+        // When silenced, Force falls back to physical Attack
+        state.roles[0].statuses.insert(3, 2);
+        assert_eq!(
+            ui.on_key(UiKey::BattleForce, &state, Some(&mut battle)),
+            UiAction::BattleAttack { enemy_idx: 0 }
+        );
+        state.roles[0].statuses.clear();
+
+        // 2. Cancel on hero 0 opens MiscMenu; Cancel on hero 1 emits undo (BattleCancelAuto)
+        battle.active_hero = 0;
+        ui.open_battle_for_role(0);
+        assert_eq!(ui.on_key(UiKey::Cancel, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::MiscMenu));
+
+        battle.active_hero = 1;
+        ui.open_battle_for_role(1);
+        assert_eq!(
+            ui.on_key(UiKey::Cancel, &state, Some(&mut battle)),
+            UiAction::BattleCancelAuto
+        );
+
+        // 3. Throw menu ('W') with dual-flag item (#450) picks enemy target and sets THROW_TARGET_FLAG
+        battle.active_hero = 0;
+        ui.open_battle_for_role(0);
+        assert_eq!(ui.on_key(UiKey::BattleThrowItem, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectItem));
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectEnemyForItem(450)));
+        assert_eq!(
+            ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
+            UiAction::BattleUseItemTarget {
+                item_id: 450,
+                target: pal_core::game::battle::encode_throw_target(0),
+            }
+        );
+    }
 }

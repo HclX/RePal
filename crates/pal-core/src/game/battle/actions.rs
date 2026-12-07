@@ -32,13 +32,13 @@ impl Game {
                 let Some(it) = self.data.items.get(&item) else {
                     return BattleCmd::Defend;
                 };
-                let in_stock = if it.consumable {
+                let is_throw = it.throwable && !it.usable;
+                let in_stock = if it.consumable || is_throw {
                     self.world.inventory.get(&item).copied().unwrap_or(0) > 0
                 } else {
                     self.world.item_count(item) > 0
                 };
                 if !in_stock {
-                    let is_throw = it.throwable && !it.usable;
                     if is_throw {
                         BattleCmd::Attack { target: 0 }
                     } else {
@@ -52,15 +52,16 @@ impl Game {
                 let Some(it) = self.data.items.get(&item) else {
                     return BattleCmd::Defend;
                 };
-                let in_stock = if it.consumable {
+                let (force_throw, real_target) = decode_throw_target(target);
+                let is_throw = it.throwable && (force_throw || !it.usable);
+                let in_stock = if it.consumable || is_throw {
                     self.world.inventory.get(&item).copied().unwrap_or(0) > 0
                 } else {
                     self.world.item_count(item) > 0
                 };
                 if !in_stock {
-                    let is_throw = it.throwable && !it.usable;
                     if is_throw {
-                        BattleCmd::Attack { target }
+                        BattleCmd::Attack { target: real_target }
                     } else {
                         BattleCmd::Defend
                     }
@@ -303,14 +304,23 @@ impl Game {
         if !it.usable && !it.throwable {
             return None;
         }
+        let (force_throw, target) = match target {
+            Some(t) => {
+                let (ft, rt) = decode_throw_target(t);
+                (ft, Some(rt))
+            }
+            None => (false, None),
+        };
+        let is_throw = it.throwable && (force_throw || !it.usable);
         if self.world.item_count(item) <= 0 {
             return None;
         }
-        // Only consume stackable consumables; protect reusable key items (e.g. 紫金葫芦 #270).
-        if it.consumable && !self.world.remove_item(item, 1) {
+        // Authentic SDLPAL (`fight.c:4390-4400`): throwing ALWAYS consumes 1 from inventory
+        // regardless of `it.consumable`; using only consumes when `it.consumable` is true
+        // (protecting reusable key items like 紫金葫芦 #270).
+        if (is_throw || it.consumable) && !self.world.remove_item(item, 1) {
             return None;
         }
-        let is_throw = it.throwable && !it.usable;
         self.emit(HostCmd::PlaySfx(if is_throw { 10 } else { 19 }));
         let item_name = self.item_display_name(item);
         let actor_name = self.role_display_name(role);
@@ -620,6 +630,8 @@ impl Game {
                 if silenced || self.world.roles[role].mp < m.cost_mp {
                     return None;
                 }
+                // Authentic SDLPAL (`fight.c:4187-4194`): deduct MP BEFORE running `script_use`.
+                self.world.roles[role].mp = (self.world.roles[role].mp - m.cost_mp).max(0);
                 self.vmc.current_target_role = role;
                 self.vmc.item_script_failed = false;
                 if let Some(b) = self.battle.as_mut() {
@@ -705,22 +717,16 @@ impl Game {
                 let b = self.battle.as_mut().unwrap();
                 b.fire = None;
                 b.dim_bg = false;
-                let elem = if (1..=5).contains(&m.elemental) { Some((m.elemental - 1) as usize) } else { None };
-                let dmg_override = b.base_magic_dmg_override.take();
-                let base = dmg_override.unwrap_or_else(|| if m.base_damage != 0 { m.base_damage } else { 35 });
-                let r = &self.world.roles[role];
-                if r.hp <= 0 || (dmg_override.is_none() && r.mp < m.cost_mp) {
+                if self.world.roles[role].hp <= 0 {
                     return None;
                 }
-                let mag_pow = r.stats[1];
-                self.world.roles[role].mp = (self.world.roles[role].mp - m.cost_mp).max(0);
-                let mut death_sfx = 0;
                 if !m.target_enemy {
                     // Authentic SDLPAL (`fight.c:4196-4244`): defensive/healing/revive spells
                     // execute exclusively via `script_use` / `script_success`. Only fall back when
                     // a synthetic spell has neither script attached.
+                    let dmg_override = b.base_magic_dmg_override.take();
                     if use_l == NO_LABEL && succ_l == NO_LABEL && m.base_damage != 0 {
-                        let heal = base.abs().max(1);
+                        let heal = dmg_override.unwrap_or(m.base_damage).abs().max(1);
                         let b = self.battle.as_ref().unwrap();
                         let heroes: Vec<(usize, i32, i32)> = if m.target_all {
                             b.heroes.iter().map(|x| (x.role, x.x, x.y)).collect()
@@ -737,7 +743,79 @@ impl Game {
                             self.battle.as_mut().unwrap().float(x, y - 30, format!("+{heal}"), GREEN);
                         }
                     }
+                    // SDLPAL `fight.c:4328-4329`: Magic +RandomLong(2, 3), MagicPower +1.
+                    let magic_inc = self.world.rng.random_long(2, 3) as u32;
+                    if let Some(b) = self.battle.as_mut() {
+                        b.add_hidden_exp_count(role, 1, magic_inc);
+                        b.add_hidden_exp_count(role, 3, 1);
+                    }
+                    // Ensure ally-targeted heal/buff scripts (e.g. 观音咒/气疗术/金刚咒) target the chosen ally (#157).
+                    let target_role = self
+                        .battle
+                        .as_ref()
+                        .and_then(|b| b.heroes.get(target))
+                        .map(|x| x.role)
+                        .unwrap_or(role);
+                    self.vmc.current_target_role = target_role;
+                    self.sleep_ms(300);
+                    if succ_l != NO_LABEL {
+                        let pos = self
+                            .world
+                            .magic_script_pos
+                            .get(&magic_id)
+                            .copied()
+                            .unwrap_or_else(|| ScriptPos::new(succ_l, 0));
+                        self.request_script_pos(pos, super::super::vm::Caller::MagicSuccess(magic_id));
+                    }
+                    return None;
+                }
+                // Authentic SDLPAL (`fight.c:4264-4318`): for offensive magic, run `script_success`
+                // BEFORE dealing `base_damage > 0` (Stage 17), with caster as `current_target_role`
+                // (e.g. 酒神 `role_forget_magic`) and target enemy set in `current_target_enemy`.
+                {
+                    let b = self.battle.as_mut().unwrap();
+                    let first_t = if m.target_all {
+                        b.first_alive_enemy()
+                    } else {
+                        b.enemies
+                            .get(target)
+                            .filter(|e| e.hp > 0)
+                            .map(|_| target)
+                            .or_else(|| b.first_alive_enemy())
+                    };
+                    if let Some(first) = first_t {
+                        b.current_target_enemy = first;
+                    }
+                }
+                self.vmc.current_target_role = role;
+                if succ_l != NO_LABEL {
+                    let pos = self
+                        .world
+                        .magic_script_pos
+                        .get(&magic_id)
+                        .copied()
+                        .unwrap_or_else(|| ScriptPos::new(succ_l, 0));
+                    self.request_script_pos(pos, super::super::vm::Caller::MagicSuccess(magic_id));
+                }
+                Some(17)
+            }
+            17 => {
+                // Offensive magic damage resolution after `script_success` (`fight.c:4276-4329`).
+                if !self.battle.as_ref().map(|b| b.active).unwrap_or(false)
+                    || self.world.roles[role].hp <= 0
+                {
+                    return None;
+                }
+                let elem = if (1..=5).contains(&m.elemental) {
+                    Some((m.elemental - 1) as usize)
                 } else {
+                    None
+                };
+                let dmg_override = self.battle.as_mut().unwrap().base_magic_dmg_override.take();
+                let base = dmg_override.unwrap_or(m.base_damage);
+                let mag_pow = self.world.roles[role].stats[1];
+                let mut death_sfx = 0;
+                if base > 0 {
                     let (field_eff, targets): (i32, Vec<usize>) = {
                         let b = self.battle.as_mut().unwrap();
                         let fe = elem.map(|e| b.field_elem[e]).unwrap_or(0);
@@ -755,49 +833,45 @@ impl Game {
                         if let Some(&first) = targets.first() {
                             b.current_target_enemy = first;
                         }
-                        if m.base_damage != 0 || dmg_override.is_some() || (use_l == NO_LABEL && succ_l == NO_LABEL) {
-                            b.shake_ticks = if m.magic_type == 9 { 14 } else { 9 };
-                            b.shake_level = if m.magic_type == 9 {
-                                4
-                            } else if m.target_all {
-                                3
-                            } else {
-                                2
-                            };
-                        }
+                        b.shake_ticks = if m.magic_type == 9 { 14 } else { 9 };
+                        b.shake_level = if m.magic_type == 9 {
+                            4
+                        } else if m.target_all {
+                            3
+                        } else {
+                            2
+                        };
                         (fe, targets)
                     };
-                    if m.base_damage != 0 || dmg_override.is_some() || (use_l == NO_LABEL && succ_l == NO_LABEL) {
-                        for i in targets {
-                            let (e_def, resist, poison_res) = {
-                                let e = &self.battle.as_ref().unwrap().enemies[i];
-                                (e.defense, elem.map(|x| e.resist_elem[x]).unwrap_or(0), e.resist_poison)
-                            };
-                            let dmg = sdlpal_calc_magic_damage(
-                                base,
-                                mag_pow,
-                                e_def,
-                                m.elemental,
-                                resist,
-                                poison_res,
-                                1,
-                                field_eff,
-                                &mut self.world.rng,
-                            )
-                            .max(1);
-                            let b = self.battle.as_mut().unwrap();
-                            let e = &mut b.enemies[i];
-                            let was_alive = e.hp > 0;
-                            e.hp = (e.hp - dmg).max(0);
-                            e.flash = 6;
-                            e.pose = EnemyPose::Hurt;
-                            e.pose_ticks = 8;
-                            if was_alive && e.hp == 0 && e.sfx_death > 0 {
-                                death_sfx = e.sfx_death;
-                            }
-                            let (x, y) = (e.x, e.y);
-                            b.float(x, y - 30, format!("-{dmg}"), GOLD);
+                    for i in targets {
+                        let (e_def, resist, poison_res) = {
+                            let e = &self.battle.as_ref().unwrap().enemies[i];
+                            (e.defense, elem.map(|x| e.resist_elem[x]).unwrap_or(0), e.resist_poison)
+                        };
+                        let dmg = sdlpal_calc_magic_damage(
+                            base,
+                            mag_pow,
+                            e_def,
+                            m.elemental,
+                            resist,
+                            poison_res,
+                            1,
+                            field_eff,
+                            &mut self.world.rng,
+                        )
+                        .max(1);
+                        let b = self.battle.as_mut().unwrap();
+                        let e = &mut b.enemies[i];
+                        let was_alive = e.hp > 0;
+                        e.hp = (e.hp - dmg).max(0);
+                        e.flash = 6;
+                        e.pose = EnemyPose::Hurt;
+                        e.pose_ticks = 8;
+                        if was_alive && e.hp == 0 && e.sfx_death > 0 {
+                            death_sfx = e.sfx_death;
                         }
+                        let (x, y) = (e.x, e.y);
+                        b.float(x, y - 30, format!("-{dmg}"), GOLD);
                     }
                 }
                 if death_sfx > 0 {
@@ -809,29 +883,7 @@ impl Game {
                     b.add_hidden_exp_count(role, 1, magic_inc);
                     b.add_hidden_exp_count(role, 3, 1);
                 }
-                if !m.target_enemy {
-                    // Ensure ally-targeted heal/buff scripts (e.g. 观音咒/气疗术/金刚咒) target the chosen ally (#157).
-                    let target_role = self
-                        .battle
-                        .as_ref()
-                        .and_then(|b| b.heroes.get(target))
-                        .map(|x| x.role)
-                        .unwrap_or(role);
-                    self.vmc.current_target_role = target_role;
-                } else {
-                    // Enemy-targeted spells run `script_success` with caster as target role (e.g. 酒神 `role_forget_magic`).
-                    self.vmc.current_target_role = role;
-                }
                 self.sleep_ms(300);
-                if succ_l != NO_LABEL {
-                    let pos = self
-                        .world
-                        .magic_script_pos
-                        .get(&magic_id)
-                        .copied()
-                        .unwrap_or_else(|| ScriptPos::new(succ_l, 0));
-                    self.request_script_pos(pos, super::super::vm::Caller::MagicSuccess(magic_id));
-                }
                 None
             }
             _ => None,

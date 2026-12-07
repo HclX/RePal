@@ -92,9 +92,9 @@ impl Game {
                 Flow::Call(Frame::new(ScriptPos::new(ins.lbl[0], 0), sub_ev, Caller::None, auto))
             }
             "branch_random" => {
-                let pct = ins.arg_or(0, 50) as f64;
-                let rnd = self.world.rng.next_f64();
-                if rnd * 100.0 > pct {
+                // SDLPAL 0x0006 (`script.c:3298-3306`): jump if `RandomLong(1, 100) >= rgwOperand[0]`.
+                let threshold = ins.arg_or(0, 0);
+                if self.world.rng.random_long(1, 100) >= threshold {
                     if ins.lbl[1] != NO_LABEL {
                         goto(ins.lbl[1])
                     } else {
@@ -261,7 +261,11 @@ impl Game {
                 if auto {
                     return Flow::Next;
                 }
-                let ms = (ins.arg_nz(0, 1) * 100).clamp(40, 2000) as u32;
+                // SDLPAL 0x0085 (`script.c:2511-2516`): `rgwOperand[0] * 80` ms (`0 -> 0` ms).
+                let ms = (a[0].max(0) as u32).saturating_mul(80).min(30_000);
+                if ms == 0 {
+                    return Flow::Next;
+                }
                 Flow::Wait(Wait::Timeline(VecDeque::from([Tl::Sleep(ms_to_ticks(ms))])))
             }
             "wait_ticks" => {
@@ -415,23 +419,26 @@ impl Game {
                 Flow::Next
             }
             "scene_set_scripts" => {
-                // Exact SDLPAL 0x006D semantics:
+                // Exact SDLPAL 0x006D (`script.c:2065-2089`):
+                // - `a[0] == 0` is a no-op.
                 // - If a[1] != 0: update enter script.
                 // - If a[2] != 0: update teleport script.
                 // - If both == 0: clear both enter and teleport scripts.
-                let sid = ins.arg_nz(0, self.world.scene_id as i32) as u16;
-                if let Some(sc) = self.world.scenes.get_mut(&sid) {
-                    let has_enter = ins.lbl[1] != NO_LABEL;
-                    let has_tele = ins.lbl[2] != NO_LABEL;
-                    if !has_enter && !has_tele {
-                        sc.enter = ScriptPos::new(NO_LABEL, 0);
-                        sc.teleport = NO_LABEL;
-                    } else {
-                        if has_enter {
-                            sc.enter = ScriptPos::new(ins.lbl[1], 0);
-                        }
-                        if has_tele {
-                            sc.teleport = ins.lbl[2];
+                if a[0] > 0 {
+                    let sid = a[0] as u16;
+                    if let Some(sc) = self.world.scenes.get_mut(&sid) {
+                        let has_enter = ins.lbl[1] != NO_LABEL;
+                        let has_tele = ins.lbl[2] != NO_LABEL;
+                        if !has_enter && !has_tele {
+                            sc.enter = ScriptPos::new(NO_LABEL, 0);
+                            sc.teleport = NO_LABEL;
+                        } else {
+                            if has_enter {
+                                sc.enter = ScriptPos::new(ins.lbl[1], 0);
+                            }
+                            if has_tele {
+                                sc.teleport = ins.lbl[2];
+                            }
                         }
                     }
                 }
@@ -598,10 +605,9 @@ impl Game {
                 Flow::Next
             }
             "event_set_layer" => {
-                if ins.has & 0b10 != 0 {
-                    if let Some(e) = self.resolve_event(a[0], ev_id).and_then(|id| self.world.event_mut(id)) {
-                        e.layer = ins.s16(1);
-                    }
+                // SDLPAL 0x007E: unconditionally set `sLayer = rgwOperand[1]` (including 0).
+                if let Some(e) = self.resolve_event(a[0], ev_id).and_then(|id| self.world.event_mut(id)) {
+                    e.layer = ins.s16(1);
                 }
                 Flow::Next
             }
@@ -740,5 +746,144 @@ impl Game {
             }
             _ => self.step_rpg_opcode(fr, ins, name),
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_d2_core_tests {
+    use super::*;
+    use crate::game::data::{EventDef, GameData, RoleDef, SceneDef};
+    use serde_json::json;
+
+    fn test_game() -> Game {
+        let mut data = GameData::default();
+        data.roles.push(RoleDef {
+            role_id: 0,
+            name: "李逍遥".into(),
+            level: 1,
+            max_hp: 150,
+            max_mp: 100,
+            hp: 150,
+            mp: 100,
+            ..Default::default()
+        });
+        data.scenes.insert(
+            1,
+            SceneDef {
+                id: 1,
+                name: "S1".into(),
+                map_id: 1,
+                script_enter: "s_keep_enter".into(),
+                script_teleport: "s_keep_tele".into(),
+                event_start: 1,
+                event_end: 1,
+            },
+        );
+        data.events.insert(
+            1,
+            EventDef {
+                id: 1,
+                layer: 5,
+                state: 1,
+                ..Default::default()
+            },
+        );
+        let mut g = Game::new(data);
+        g.world = crate::game::World::new_game(&g.data, &mut g.prog, 12345);
+        g
+    }
+
+    #[test]
+    fn d2_delay_uses_80ms_per_unit_and_zero_is_immediate() {
+        let mut g = test_game();
+        let lbl = g.prog.intern("test_delay");
+        let mut fr = Frame::new(ScriptPos::new(lbl, 0), 0, Caller::None, false);
+
+        // a[0] = 0 -> immediate Flow::Next (0 ms)
+        let ins0 = Instr { op: 0x0085, a: [0, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0 };
+        assert!(matches!(g.step(&mut fr, &ins0), Flow::Next));
+
+        // a[0] = 5 -> 5 * 80 = 400 ms
+        let ins5 = Instr { op: 0x0085, a: [5, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0 };
+        match g.step(&mut fr, &ins5) {
+            Flow::Wait(Wait::Timeline(q)) => {
+                assert_eq!(q.len(), 1);
+                assert!(matches!(q[0], Tl::Sleep(t) if t == ms_to_ticks(400)));
+            }
+            _ => panic!("expected Timeline sleep(400ms)"),
+        }
+
+        // a[0] = 1000 -> capped at 30_000 ms
+        let ins_big = Instr { op: 0x0085, a: [1000, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0 };
+        match g.step(&mut fr, &ins_big) {
+            Flow::Wait(Wait::Timeline(q)) => {
+                assert!(matches!(q[0], Tl::Sleep(t) if t == ms_to_ticks(30_000)));
+            }
+            _ => panic!("expected capped Timeline sleep(30000ms)"),
+        }
+    }
+
+    #[test]
+    fn d2_branch_random_matches_sdlpal_1_to_100_ge_boundary() {
+        let mut g = test_game();
+        let tgt = g.prog.intern("jump_target");
+        let lbl = g.prog.intern("test_rnd");
+        let mut fr = Frame::new(ScriptPos::new(lbl, 0), 0, Caller::None, false);
+
+        // a[0] = 0 (or omitted): RandomLong(1, 100) >= 0 is always true -> always jumps.
+        let ins_zero = Instr { op: 0x0006, a: [0, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 0, argc: 2, text: 0 };
+        for _ in 0..50 {
+            assert!(matches!(g.step(&mut fr, &ins_zero), Flow::Goto(p) if p.label == tgt));
+        }
+
+        // a[0] = 1: RandomLong(1, 100) >= 1 is always true -> always jumps.
+        let ins_one = Instr { op: 0x0006, a: [1, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0 };
+        for _ in 0..50 {
+            assert!(matches!(g.step(&mut fr, &ins_one), Flow::Goto(p) if p.label == tgt));
+        }
+
+        // a[0] = 101: RandomLong(1, 100) >= 101 is always false -> never jumps.
+        let ins_101 = Instr { op: 0x0006, a: [101, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0 };
+        for _ in 0..50 {
+            assert!(matches!(g.step(&mut fr, &ins_101), Flow::Next));
+        }
+
+        // a[0] = 100: RandomLong(1, 100) >= 100 jumps ~1% of the time (exact boundary).
+        let ins_100 = Instr { op: 0x0006, a: [100, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0 };
+        let mut jumps = 0;
+        for _ in 0..2000 {
+            if matches!(g.step(&mut fr, &ins_100), Flow::Goto(p) if p.label == tgt) {
+                jumps += 1;
+            }
+        }
+        assert!(jumps > 0 && jumps < 100, "expected ~1% jumps for a[0]=100, got {jumps}/2000");
+    }
+
+    #[test]
+    fn d2_scene_set_scripts_zero_is_noop_and_event_set_layer_sets_zero() {
+        let mut g = test_game();
+        let orig_enter = g.world.scenes[&1].enter;
+        let orig_tele = g.world.scenes[&1].teleport;
+        assert_ne!(orig_enter.label, NO_LABEL);
+        assert_ne!(orig_tele, NO_LABEL);
+
+        g.prog
+            .load_block(
+                "d2_ops",
+                &json!([
+                    {"op": "scene_set_scripts", "args": [0, 0, 0]},
+                    {"op": "event_set_layer", "args": [1]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        assert!(g.run_script("d2_ops", 1));
+        g.tick(&crate::game::TickInput::IDLE);
+
+        // 0x006D(0, 0, 0) must be a no-op and preserve scene 1's scripts.
+        assert_eq!(g.world.scenes[&1].enter, orig_enter);
+        assert_eq!(g.world.scenes[&1].teleport, orig_tele);
+        // 0x007E(1) (with omitted/0 layer operand) must unconditionally set layer = 0.
+        assert_eq!(g.world.event(1).unwrap().layer, 0);
     }
 }

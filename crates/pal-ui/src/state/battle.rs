@@ -114,12 +114,52 @@ impl UiState {
                                 .or_else(|| b.enemies.iter().position(|e| e.alive))
                         })
                         .unwrap_or(0);
+                    let party_len = battle
+                        .as_ref()
+                        .map(|b| b.heroes.len())
+                        .unwrap_or(state.party.len())
+                        .max(1);
+                    let alive_heroes = battle
+                        .as_ref()
+                        .map(|b| b.heroes.iter().filter(|h| h.hp > 0).count())
+                        .unwrap_or(state.party.len());
                     match mem.cmd_cursor {
-                        1 if mem.last_magic_id > 0 => UiAction::BattleCastMagic {
-                            magic_id: mem.last_magic_id,
-                            enemy_idx: target,
-                        },
-                        2 if state.party.len() > 1 => UiAction::BattleCoop { enemy_idx: target },
+                        1 if mem.last_magic_id > 0 => {
+                            let target_enemy = self
+                                .catalog
+                                .magic_target_enemy
+                                .get(&mem.last_magic_id)
+                                .copied();
+                            let eff_target = if target_enemy == Some(false) {
+                                self.battle_ally_cursor.min(party_len - 1)
+                            } else {
+                                target
+                            };
+                            UiAction::BattleCastMagic {
+                                magic_id: mem.last_magic_id,
+                                enemy_idx: eff_target,
+                            }
+                        }
+                        2 if state.party.len() > 1 && alive_heroes > 1 => {
+                            UiAction::BattleCoop { enemy_idx: target }
+                        }
+                        3 if mem.misc_cursor == 0
+                            && mem.last_item_id > 0
+                            && state.inventory.get(&mem.last_item_id).copied().unwrap_or(0) > 0 =>
+                        {
+                            let usable = self.catalog.item_usable.get(&mem.last_item_id).copied();
+                            let throwable = self.catalog.item_throwable.get(&mem.last_item_id).copied();
+                            if throwable == Some(true) && usable != Some(true) {
+                                UiAction::BattleUseItemTarget {
+                                    item_id: mem.last_item_id,
+                                    target,
+                                }
+                            } else {
+                                UiAction::BattleUseItem {
+                                    item_id: mem.last_item_id,
+                                }
+                            }
+                        }
                         3 if mem.misc_cursor == 1 => UiAction::BattleDefend,
                         _ => UiAction::BattleAttack { enemy_idx: target },
                     }
@@ -161,14 +201,48 @@ impl UiState {
                     UiAction::BattleFlee
                 }
                 UiKey::BattleForce => {
-                    // Authentic SDLPAL 'F' key: Force physical attack immediately (#274)
+                    // Authentic SDLPAL 'F' key (`uibattle.c:1110-1155`): cast strongest affordable
+                    // offensive magic, falling back to physical Attack if none is available (#274).
                     let target = battle
                         .as_ref()
                         .and_then(|b| b.enemies.iter().position(|e| e.alive))
                         .unwrap_or(0);
-                    self.battle_memory[role_id].cmd_cursor = 0;
-                    self.battle_memory[role_id].enemy_cursor = target;
-                    UiAction::BattleAttack { enemy_idx: target }
+                    let best_magic = state.roles.get(role_id).and_then(|r| {
+                        let silenced = r.statuses.get(&3).copied().unwrap_or(0) > 0;
+                        if silenced {
+                            return None;
+                        }
+                        r.magics
+                            .iter()
+                            .copied()
+                            .filter(|&mid| {
+                                mid > 0
+                                    && self.catalog.magic_target_enemy.get(&mid) == Some(&true)
+                            })
+                            .filter_map(|mid| {
+                                let cost = self.catalog.magic_mp_cost.get(&mid).copied().unwrap_or(0);
+                                if cost > 0 && cost <= r.mp {
+                                    Some((cost, mid))
+                                } else {
+                                    None
+                                }
+                            })
+                            .max()
+                            .map(|(_, mid)| mid)
+                    });
+                    if let Some(magic_id) = best_magic {
+                        self.battle_memory[role_id].cmd_cursor = 1;
+                        self.battle_memory[role_id].last_magic_id = magic_id;
+                        self.battle_memory[role_id].enemy_cursor = target;
+                        UiAction::BattleCastMagic {
+                            magic_id,
+                            enemy_idx: target,
+                        }
+                    } else {
+                        self.battle_memory[role_id].cmd_cursor = 0;
+                        self.battle_memory[role_id].enemy_cursor = target;
+                        UiAction::BattleAttack { enemy_idx: target }
+                    }
                 }
                 UiKey::BattleStatus => {
                     // Authentic SDLPAL 'S' key: inspect party status during battle (#274)
@@ -177,7 +251,40 @@ impl UiState {
                     self.view = UiView::StatusFbp000;
                     UiAction::None
                 }
-                UiKey::Cancel | UiKey::MenuToggle => {
+                UiKey::Cancel => {
+                    // Authentic SDLPAL `Esc` (`uibattle.c:1171-1265`): undo back to the previous
+                    // alive, non-incapacitated, non-confused hero when `hero_idx > first_active_hero`.
+                    let first_active_hero = battle
+                        .as_ref()
+                        .and_then(|b| {
+                            b.heroes.iter().enumerate().position(|(i, h)| {
+                                let rid = state
+                                    .party
+                                    .get(i)
+                                    .map(|p| p.role_id as usize)
+                                    .unwrap_or(h.role_id as usize);
+                                let incap_or_confused = state
+                                    .roles
+                                    .get(rid)
+                                    .map(|r| {
+                                        r.statuses.get(&0).copied().unwrap_or(0) > 0
+                                            || r.statuses.get(&1).copied().unwrap_or(0) > 0
+                                            || r.statuses.get(&2).copied().unwrap_or(0) > 0
+                                    })
+                                    .unwrap_or(false);
+                                h.hp > 0 && !incap_or_confused
+                            })
+                        })
+                        .unwrap_or(0);
+                    if hero_idx > first_active_hero {
+                        UiAction::BattleCancelAuto
+                    } else {
+                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
+                        self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
+                        UiAction::None
+                    }
+                }
+                UiKey::MenuToggle => {
                     self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
                     self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
                     UiAction::None
@@ -591,24 +698,28 @@ impl UiState {
                             let throwable = self.catalog.item_throwable.get(&item_id).copied();
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
 
-                            // Throwable weapon/item with >1 alive enemies -> select enemy target!
-                            if throwable == Some(true) && usable != Some(true) && !target_all {
+                            let force_throw = self.battle_item_filter == BattleItemFilter::ThrowOnly;
+                            let is_throw = throwable == Some(true)
+                                && (force_throw || usable != Some(true));
+
+                            // Throwable weapon/item (or dual-flag item chosen via Throw menu):
+                            if is_throw {
+                                let remembered = self.battle_memory[role_id].enemy_cursor;
+                                let target = battle
+                                    .as_ref()
+                                    .and_then(|b| {
+                                        b.enemies
+                                            .get(remembered)
+                                            .filter(|e| e.alive)
+                                            .map(|_| remembered)
+                                            .or_else(|| b.enemies.iter().position(|e| e.alive))
+                                    })
+                                    .unwrap_or(0);
                                 let alive_count = battle
                                     .as_ref()
                                     .map(|b| b.enemies.iter().filter(|e| e.alive).count())
                                     .unwrap_or(0);
-                                if alive_count > 1 {
-                                    let remembered = self.battle_memory[role_id].enemy_cursor;
-                                    let target = battle
-                                        .as_ref()
-                                        .and_then(|b| {
-                                            b.enemies
-                                                .get(remembered)
-                                                .filter(|e| e.alive)
-                                                .map(|_| remembered)
-                                                .or_else(|| b.enemies.iter().position(|e| e.alive))
-                                        })
-                                        .unwrap_or(0);
+                                if !target_all && alive_count > 1 {
                                     self.battle_enemy_cursor = target;
                                     if let Some(b) = battle.as_deref_mut() {
                                         b.selected_ally = None;
@@ -617,6 +728,14 @@ impl UiState {
                                     self.view = UiView::BattleHud(BattleSubPhase::SelectEnemyForItem(item_id));
                                     return UiAction::None;
                                 }
+                                self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                if force_throw && usable == Some(true) {
+                                    return UiAction::BattleUseItemTarget {
+                                        item_id,
+                                        target: pal_core::game::battle::encode_throw_target(target),
+                                    };
+                                }
+                                return UiAction::BattleUseItem { item_id };
                             }
 
                             // Single-target usable item (heal/revive/MP) with >1 party members -> select ally!
@@ -703,7 +822,18 @@ impl UiState {
                             b.selected_enemy = None;
                         }
                         self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                        UiAction::BattleUseItemTarget { item_id, target }
+                        let usable = self.catalog.item_usable.get(&item_id).copied();
+                        let encoded_target = if self.battle_item_filter == BattleItemFilter::ThrowOnly
+                            && usable == Some(true)
+                        {
+                            pal_core::game::battle::encode_throw_target(target)
+                        } else {
+                            target
+                        };
+                        UiAction::BattleUseItemTarget {
+                            item_id,
+                            target: encoded_target,
+                        }
                     }
                     _ => UiAction::None,
                 }

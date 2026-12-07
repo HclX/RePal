@@ -837,7 +837,13 @@ impl PalRuntime {
                 ok
             }
             UiAction::BattleAuto => g.battle_command(BattleCmd::Auto),
-            UiAction::BattleCancelAuto => g.battle_cancel_auto(),
+            UiAction::BattleCancelAuto => {
+                if g.battle_cancel_auto() {
+                    true
+                } else {
+                    g.battle_cancel_prev_hero()
+                }
+            }
             _ => false,
         };
         self.after_ui();

@@ -85,6 +85,13 @@ impl Game {
             .map(|(&mid, &pos)| (mid, self.prog.label_name(pos.label).to_string(), pos.idx))
             .collect();
         magic_pos.sort_by_key(|(mid, _, _)| *mid);
+        let mut hero_poison_pos: Vec<(usize, u16, String, u32)> = w
+            .hero_poison_pos
+            .iter()
+            .filter(|(_, pos)| !pos.is_none())
+            .map(|(&(rid, pid), &pos)| (rid, pid, self.prog.label_name(pos.label).to_string(), pos.idx))
+            .collect();
+        hero_poison_pos.sort_by_key(|(rid, pid, _, _)| (*rid, *pid));
         let scene_name = w
             .current_scene()
             .and_then(|s| self.data.scenes.get(&s.id))
@@ -108,7 +115,9 @@ impl Game {
             "inventory": w.inventory.iter().map(|(&k, &v)| json!([k, v])).collect::<Vec<_>>(),
             "scriptCounters": counters.into_iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
             "objectScripts": w.object_scripts.iter().map(|(&k, &v)| json!([k, self.prog.label_name(v)])).collect::<Vec<_>>(),
+            "objectScriptSlots": w.object_script_slots.iter().map(|(&(oid, slot), &v)| json!([oid, slot, self.prog.label_name(v)])).collect::<Vec<_>>(),
             "magicScriptPos": magic_pos.into_iter().map(|(id, lbl, idx)| json!([id, lbl, idx])).collect::<Vec<_>>(),
+            "heroPoisonPos": hero_poison_pos.into_iter().map(|(rid, pid, lbl, idx)| json!([rid, pid, lbl, idx])).collect::<Vec<_>>(),
             "gourdEssences": w.gourd_essences,
             "collectValue": w.collect_value,
             "followerSprites": w.follower_sprites,
@@ -284,6 +293,20 @@ impl Game {
             let id = self.prog.intern(&l);
             self.world.object_scripts.insert(k, id);
         }
+        let obj_slots: Vec<(i32, i32, String)> = data
+            .get("objectScriptSlots")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .take(1024)
+                    .filter_map(|p| Some((i(p.get(0)?), i(p.get(1)?), p.get(2)?.as_str().unwrap_or("").to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (oid, slot, l) in obj_slots {
+            let id = self.prog.intern(&l);
+            self.world.object_script_slots.insert((oid, slot), id);
+        }
         let mpos: Vec<(u16, String, u32)> = data
             .get("magicScriptPos")
             .and_then(Value::as_array)
@@ -303,6 +326,28 @@ impl Game {
             let lid = self.prog.intern(&lbl);
             if lid != NO_LABEL {
                 self.world.magic_script_pos.insert(mid, ScriptPos::new(lid, idx));
+            }
+        }
+        let ppos: Vec<(usize, u16, String, u32)> = data
+            .get("heroPoisonPos")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .take(512)
+                    .filter_map(|p| {
+                        let rid = i(p.get(0)?).max(0) as usize;
+                        let pid = i(p.get(1)?).max(0) as u16;
+                        let lbl = p.get(2)?.as_str()?.to_string();
+                        let idx = i(p.get(3)?).max(0) as u32;
+                        Some((rid, pid, lbl, idx))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (rid, pid, lbl, idx) in ppos {
+            let lid = self.prog.intern(&lbl);
+            if lid != NO_LABEL {
+                self.world.hero_poison_pos.insert((rid, pid), ScriptPos::new(lid, idx));
             }
         }
         for d in data
@@ -430,11 +475,13 @@ impl Game {
         for &(tx, ty, td) in &gs.trail {
             w.trail.push_back((tx, ty, td));
         }
+        w.follower_sprites = gs.follower_sprites.clone();
         for (dst, src) in w.roles.iter_mut().zip(gs.roles.iter()) {
             dst.avatar_rgm = src.avatar_rgm;
             dst.battle_sprite_f = src.battle_sprite_f;
             dst.base_battle_sprite_f = src.battle_sprite_f;
             dst.walk_sprite_mgo = src.walk_sprite_mgo;
+            dst.attack_all = src.attack_all;
             dst.level = src.level as i32;
             dst.exp = src.exp as i32;
             dst.max_hp = src.max_hp as i32;
@@ -444,19 +491,82 @@ impl Game {
             dst.equipment = src.equipment;
             dst.stats = src.stats.map(|v| v as i32);
             dst.base_stats = dst.stats;
+            dst.innate_poison_resist = src.poison_resist as i32;
+            for e in 0..5 {
+                dst.innate_elem_resist[e] = src.elem_resist[e] as i32;
+            }
+            dst.covered_by = if src.covered_by < 6 {
+                Some(src.covered_by as u8)
+            } else {
+                None
+            };
             dst.magics = src.magics.clone();
             dst.coop_magic = src.coop_magic;
             dst.base_coop_magic = src.coop_magic;
             dst.poisons = src.poisons.clone();
         }
         w.inventory = gs.inventory.iter().map(|(&k, &v)| (k, v as i32)).collect();
-        // Restore modified enemy object turn scripts from DOS SAVEDGAME.rgObject[600] (#264).
-        for (&obj_id, &addr) in &gs.object_scripts {
-            if let Some(ed) = self.data.enemies.get(&obj_id) {
-                let name = format!("s_{addr:04x}");
-                if name != ed.script_pre_turn {
-                    let lid = self.prog.intern(&name);
-                    self.world.object_scripts.insert(obj_id as i32, lid);
+        // Restore modified runtime scripts from DOS SAVEDGAME.rgObject[600] (#264):
+        // - Magic `wScriptOnSuccess` (e.g. 酒神咒 #370 remaining-uses resume address)
+        // - Item `wScriptOnUse`
+        // - Enemy `wScriptOnTurnStart` (slot 0), `wScriptOnBattleEnd` (slot 1), `wScriptOnReady` (slot 2)
+        for (&obj_id, &[w0, w2, w3, w4]) in &gs.object_entries {
+            if let Some(md) = self.data.magics.get(&obj_id) {
+                if w2 > 0 {
+                    let name = format!("s_{w2:04x}");
+                    if name != md.script_success {
+                        let pos = lbl(&mut self.prog, w2);
+                        self.world.object_scripts.insert(obj_id as i32, pos.label);
+                        if !pos.is_none() {
+                            self.world.magic_script_pos.insert(obj_id, pos);
+                        }
+                    }
+                } else if !md.script_success.is_empty() {
+                    self.world.object_scripts.insert(obj_id as i32, NO_LABEL);
+                    self.world.magic_script_pos.insert(obj_id, ScriptPos::NONE);
+                }
+            } else if let Some(it) = self.data.items.get(&obj_id) {
+                if w2 > 0 {
+                    let name = format!("s_{w2:04x}");
+                    if name != it.script_use {
+                        let pos = lbl(&mut self.prog, w2);
+                        self.world.object_scripts.insert(obj_id as i32, pos.label);
+                    }
+                }
+            } else if !self.data.poisons.contains_key(&obj_id) {
+                let ed = self
+                    .data
+                    .enemies
+                    .get(&w0)
+                    .or_else(|| self.data.enemies.get(&obj_id));
+                if let Some(ed) = ed {
+                    if w2 > 0 {
+                        let name = format!("s_{w2:04x}");
+                        if name != ed.script_pre_turn {
+                            let pos = lbl(&mut self.prog, w2);
+                            self.world.object_scripts.insert(obj_id as i32, pos.label);
+                        }
+                    } else if !ed.script_pre_turn.is_empty() {
+                        self.world.object_scripts.insert(obj_id as i32, NO_LABEL);
+                    }
+                    if w3 > 0 {
+                        let name = format!("s_{w3:04x}");
+                        if name != ed.script_post_battle {
+                            let pos = lbl(&mut self.prog, w3);
+                            self.world.object_script_slots.insert((obj_id as i32, 1), pos.label);
+                        }
+                    } else if !ed.script_post_battle.is_empty() {
+                        self.world.object_script_slots.insert((obj_id as i32, 1), NO_LABEL);
+                    }
+                    if w4 > 0 {
+                        let name = format!("s_{w4:04x}");
+                        if name != ed.script_in_turn {
+                            let pos = lbl(&mut self.prog, w4);
+                            self.world.object_script_slots.insert((obj_id as i32, 2), pos.label);
+                        }
+                    } else if !ed.script_in_turn.is_empty() {
+                        self.world.object_script_slots.insert((obj_id as i32, 2), NO_LABEL);
+                    }
                 }
             }
         }
@@ -490,8 +600,11 @@ impl Game {
         let prev_tick = self.tick_count;
         self.reset_runtime();
         // SDLPAL `PAL_InitGameData` + `PAL_UpdateEquipments`: DOS `.rpg` `PlayerRoles` stores base stats;
-        // add equipped gear bonuses on top (#271).
+        // add equipped gear bonuses on top (#271), preserving `rgwAttackAll` from the save.
         self.recompute_all_equip_effects();
+        for (dst, src) in self.world.roles.iter_mut().zip(gs.roles.iter()) {
+            dst.attack_all |= src.attack_all;
+        }
         let sid = self.world.scene_id;
         let label = self.scene_label(sid);
         let snap = self.save_json(&label, "dos_rpg_anchor");
@@ -540,6 +653,10 @@ impl Game {
                 equipment: r.equipment,
                 stats: r.stats.map(u16c),
                 coop_magic: r.coop_magic,
+                attack_all: r.attack_all,
+                poison_resist: u16c(r.poison_resist()),
+                elem_resist: core::array::from_fn(|e| u16c(r.elem_resist(e))),
+                covered_by: r.covered_by.map(u16::from).unwrap_or(0xFFFF),
                 magics: r.magics.clone(),
                 poisons: r.poisons.clone(),
                 statuses: r.statuses.iter().map(|(&k, &v)| (k, u16c(v))).collect(),
@@ -615,6 +732,8 @@ fn role_json(r: &Role) -> Value {
         "coopMagic": r.coop_magic, "baseCoopMagic": r.base_coop_magic,
         "sfx": {"death": r.sfx.death, "attack": r.sfx.attack, "weapon": r.sfx.weapon, "critical": r.sfx.critical, "magic": r.sfx.magic},
         "statuses": statuses, "poisons": r.poisons, "equipEffectsCore": effects,
+        "innateElemResist": r.innate_elem_resist, "innatePoisonResist": r.innate_poison_resist,
+        "coveredBy": r.covered_by,
     })
 }
 
@@ -677,5 +796,164 @@ fn apply_role_json(dst: &mut Role, r: &Value) -> bool {
     if let Some(e) = r.get("equipEffectsCore").and_then(Value::as_array) {
         dst.equip_effects = e.iter().take(64).filter_map(|t| Some(((i(t.get(0)?), i(t.get(1)?)), i(t.get(2)?)))).collect();
     }
+    if let Some(arr) = r.get("innateElemResist").and_then(Value::as_array) {
+        for (slot, v) in arr.iter().take(5).enumerate() {
+            dst.innate_elem_resist[slot] = i(v);
+        }
+    }
+    if let Some(v) = r.get("innatePoisonResist") {
+        dst.innate_poison_resist = i(v);
+    }
+    if let Some(v) = r.get("coveredBy") {
+        if v.is_null() {
+            dst.covered_by = None;
+        } else {
+            let id = i(v);
+            dst.covered_by = if (0..6).contains(&id) { Some(id as u8) } else { None };
+        }
+    }
     has_base_stats
+}
+
+#[cfg(test)]
+mod batch_d2_save_tests {
+    use super::*;
+    use crate::game::data::{EnemyDef, GameData, MagicDef, RoleDef, SceneDef};
+
+    fn test_game_for_saves() -> Game {
+        let mut data = GameData::default();
+        for id in 0..6u16 {
+            data.roles.push(RoleDef {
+                role_id: id,
+                name: format!("Hero{id}"),
+                level: 1,
+                max_hp: 150,
+                max_mp: 100,
+                hp: 150,
+                mp: 100,
+                ..Default::default()
+            });
+        }
+        data.scenes.insert(
+            1,
+            SceneDef {
+                id: 1,
+                name: "S1".into(),
+                map_id: 12,
+                ..Default::default()
+            },
+        );
+        data.magics.insert(
+            370,
+            MagicDef {
+                obj_id: 370,
+                name: "酒神".into(),
+                script_success: "s_a49e".into(),
+                script_use: "s_a46b".into(),
+                ..Default::default()
+            },
+        );
+        data.enemies.insert(
+            5,
+            EnemyDef {
+                enemy_id: 5,
+                name: "凤梨小妖".into(),
+                script_pre_turn: "".into(),
+                script_post_battle: "s_9c58".into(),
+                script_in_turn: "s_a28f".into(),
+                ..Default::default()
+            },
+        );
+        let mut g = Game::new(data);
+        g.start_new_game(42);
+        g
+    }
+
+    #[test]
+    fn d2_json_roundtrip_hero_poison_pos_and_innate_resistances() {
+        let mut g = test_game_for_saves();
+        let lbl = g.prog.intern("s_poison_tick");
+        g.world.hero_poison_pos.insert((0, 551), ScriptPos::new(lbl, 3));
+        g.world.hero_poison_pos.insert((1, 552), ScriptPos::new(lbl, 7));
+        g.world.roles[0].innate_elem_resist = [10, 20, 30, 40, 50];
+        g.world.roles[0].innate_poison_resist = 35;
+        g.world.roles[0].covered_by = Some(4);
+
+        let snap = g.save_json("test", "now");
+
+        // Reload into a fresh game and verify roundtrip.
+        let mut g2 = test_game_for_saves();
+        g2.load_save_json(&snap).unwrap();
+        let lbl2 = g2.prog.intern("s_poison_tick");
+        assert_eq!(g2.world.hero_poison_pos.get(&(0, 551)), Some(&ScriptPos::new(lbl2, 3)));
+        assert_eq!(g2.world.hero_poison_pos.get(&(1, 552)), Some(&ScriptPos::new(lbl2, 7)));
+        assert_eq!(g2.world.roles[0].innate_elem_resist, [10, 20, 30, 40, 50]);
+        assert_eq!(g2.world.roles[0].innate_poison_resist, 35);
+        assert_eq!(g2.world.roles[0].covered_by, Some(4));
+
+        // Legacy JSON without `heroPoisonPos` loads cleanly with empty map.
+        let mut legacy = snap.clone();
+        legacy.as_object_mut().unwrap().remove("heroPoisonPos");
+        let mut g3 = test_game_for_saves();
+        g3.load_save_json(&legacy).unwrap();
+        assert!(g3.world.hero_poison_pos.is_empty());
+    }
+
+    #[test]
+    fn d2_dos_rpg_loads_followers_innate_resistances_and_rgobject_scripts() {
+        let mut buf = vec![0u8; 183_488];
+        // nParty=1 (2 heroes: slots 0..=1), sceneId=1, nFollower=2 (slots 2, 3)
+        buf[6..8].copy_from_slice(&1u16.to_le_bytes());
+        buf[8..10].copy_from_slice(&1u16.to_le_bytes());
+        buf[32..34].copy_from_slice(&2u16.to_le_bytes());
+        // rgParty[0..4]: role 0, role 1, follower sprite 45, follower sprite 88
+        buf[44..46].copy_from_slice(&0u16.to_le_bytes());
+        buf[54..56].copy_from_slice(&1u16.to_le_bytes());
+        buf[64..66].copy_from_slice(&45u16.to_le_bytes());
+        buf[74..76].copy_from_slice(&88u16.to_le_bytes());
+
+        // PlayerRoles table at offset 508 (row * 6 + col)
+        let mut set_role = |row: usize, col: usize, val: u16| {
+            let off = 508 + (row * 6 + col) * 2;
+            buf[off..off + 2].copy_from_slice(&val.to_le_bytes());
+        };
+        set_role(4, 2, 1); // Lin Yueru attack_all
+        set_role(22, 1, 65); // Zhao Linger poison_resist
+        set_role(23, 1, 15); // Wind
+        set_role(24, 1, 25); // Thunder
+        set_role(25, 1, 35); // Water
+        set_role(26, 1, 45); // Fire
+        set_role(27, 1, 55); // Earth
+        set_role(31, 0, 2); // Xiaoyao covered by Yueru
+        set_role(31, 1, 0); // Linger covered by Xiaoyao
+
+        // rgObject[370] (酒神咒): modified wScriptOnSuccess = 0xa4a2 (remaining uses)
+        let off_magic = 5664 + 370 * 12;
+        buf[off_magic + 4..off_magic + 6].copy_from_slice(&0xa4a2u16.to_le_bytes());
+
+        // rgObject[402] (enemy_id = 5): modified wScriptOnTurnStart, wScriptOnBattleEnd, wScriptOnReady
+        let off_enemy = 5664 + 402 * 12;
+        buf[off_enemy..off_enemy + 2].copy_from_slice(&5u16.to_le_bytes());
+        buf[off_enemy + 4..off_enemy + 6].copy_from_slice(&0x1111u16.to_le_bytes());
+        buf[off_enemy + 6..off_enemy + 8].copy_from_slice(&0x2222u16.to_le_bytes());
+        buf[off_enemy + 8..off_enemy + 10].copy_from_slice(&0x3333u16.to_le_bytes());
+
+        let mut g = test_game_for_saves();
+        g.load_dos_rpg(&buf).unwrap();
+
+        assert_eq!(g.world.follower_sprites, vec![45, 88]);
+        assert!(g.world.roles[2].attack_all);
+        assert_eq!(g.world.roles[1].innate_poison_resist, 65);
+        assert_eq!(g.world.roles[1].poison_resist(), 65);
+        assert_eq!(g.world.roles[1].innate_elem_resist, [15, 25, 35, 45, 55]);
+        assert_eq!(g.world.roles[1].elem_resist(2), 35);
+        assert_eq!(g.world.roles[0].covered_by, Some(2));
+        assert_eq!(g.world.roles[1].covered_by, Some(0));
+
+        let m_lbl = g.prog.intern("s_a4a2");
+        assert_eq!(g.world.magic_script_pos.get(&370), Some(&ScriptPos::new(m_lbl, 0)));
+        assert_eq!(g.world.object_scripts.get(&402), Some(&g.prog.intern("s_1111")));
+        assert_eq!(g.world.object_script_slots.get(&(402, 1)), Some(&g.prog.intern("s_2222")));
+        assert_eq!(g.world.object_script_slots.get(&(402, 2)), Some(&g.prog.intern("s_3333")));
+    }
 }

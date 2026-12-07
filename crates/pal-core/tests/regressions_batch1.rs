@@ -155,7 +155,9 @@ fn issue213_jiushen_drains_mp_consumes_wine_and_forgets_after_9_uses() {
         lines.iter().any(|(_, t)| t.contains("酒不足")),
         "Expected '酒不足' dialogue when casting 酒神 without wine, got {lines:?}"
     );
-    assert_eq!(h.game.world.roles[0].mp, 200, "MP must not be drained when wine check fails");
+    // SDLPAL (`fight.c:4187-4194`) deducts `wCostMP` (1 for 酒神咒) before `wScriptOnUse`,
+    // then `script_fail` aborts the remaining MP drain (`0x0057`), leaving 199 MP intact.
+    assert_eq!(h.game.world.roles[0].mp, 199, "MP must not be drained to 0 when wine check fails");
     assert_eq!(h.game.battle.as_ref().unwrap().enemies[0].hp, 20_000);
 
     // 2) Give 9 bottles of wine (#86) and cast 酒神 9 times.

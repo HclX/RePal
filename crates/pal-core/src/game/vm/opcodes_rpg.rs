@@ -238,7 +238,8 @@ impl Game {
                 }
             }
             "palette_time_of_day" => {
-                self.world.night_palette = a[0] != 0;
+                // SDLPAL 0x0053 (`script.c:1802-1807`): unconditionally switch to day palette (`fNightPalette = FALSE`).
+                self.world.night_palette = false;
                 Flow::Next
             }
             "palette_toggle_day_night" => {
@@ -351,7 +352,8 @@ impl Game {
                 self.world.view.fade_alpha = 0.0;
                 self.vmc.need_fade_in = false;
                 let id = self.world.view.rng_id;
-                self.emit(HostCmd::PlayRng { id, start: a[0], end: a[1], speed: ins.arg_nz(2, 10) });
+                // SDLPAL 0x0037 (`script.c:1544-1552`): default speed is 16 fps when operand 2 is 0.
+                self.emit(HostCmd::PlayRng { id, start: a[0], end: a[1], speed: ins.arg_nz(2, 16) });
                 Flow::Wait(Wait::Host)
             }
             "shop_open" => {
@@ -1184,6 +1186,8 @@ impl Game {
                             self.world.magic_script_pos.remove(&(a[0] as u16));
                         }
                     }
+                } else if slot_off == 1 || slot_off == 2 {
+                    self.world.object_script_slots.insert((a[0], slot_off), lbl);
                 }
                 // Update any live battle enemy sharing this object ID (#185).
                 if let Some(b) = &mut self.battle {
@@ -1688,5 +1692,30 @@ mod batch_c2_tests {
             .unwrap();
         run_script(&mut g, "check");
         assert_eq!(g.world.cash, 88, "0x0074 must inspect all active party members");
+    }
+
+    #[test]
+    fn d2_rng_play_defaults_to_16fps_and_palette_0053_sets_day() {
+        let mut g = test_game();
+        g.world.night_palette = true;
+        g.world.view.rng_id = 3;
+        g.prog
+            .load_block(
+                "d2_rpg",
+                &json!([
+                    {"op": "palette_time_of_day", "args": [1]},
+                    {"op": "rng_play", "args": [0, 10, 0]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        g.run_script("d2_rpg", 0);
+        g.tick(&TickInput::IDLE);
+        assert!(!g.world.night_palette, "0x0053 must unconditionally clear night_palette");
+        let cmds = g.drain_cmds();
+        assert!(
+            cmds.iter().any(|c| matches!(c, crate::game::HostCmd::PlayRng { id: 3, start: 0, end: 10, speed: 16 })),
+            "0x0037 must default speed to 16 fps, got {cmds:?}"
+        );
     }
 }

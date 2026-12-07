@@ -68,6 +68,11 @@ pub struct Role {
     pub poisons: Vec<u16>,
     /// `role_set_attr_equip` effects: `(slot, attribute) -> value`.
     pub equip_effects: BTreeMap<(i32, i32), i32>,
+    /// Innate elemental resistances (`PlayerRoles` rows 23..=27: Wind/Thunder/Water/Fire/Earth;
+    /// classic 1995 DOS PAL1 `DATA.MKF` defaults are `[0; 5]`).
+    pub innate_elem_resist: [i32; 5],
+    /// Innate poison resistance (`PlayerRoles` row 22; classic 1995 DOS PAL1 `DATA.MKF` default is `0`).
+    pub innate_poison_resist: i32,
     /// SDLPAL `rgwCoveredBy`: role ID of the ally who covers this hero when dying/incapacitated.
     pub covered_by: Option<u8>,
     /// SDLPAL 7-stat hidden EXP accumulators:
@@ -122,8 +127,8 @@ impl Role {
             }
             2 => self.walk_sprite_mgo = upd(self.walk_sprite_mgo as i32) as u16,
             6 => self.level = upd(self.level).max(1),
-            7 => self.max_hp = upd(self.max_hp).max(1),
-            8 => self.max_mp = upd(self.max_mp),
+            7 => self.max_hp = upd(self.max_hp).clamp(1, 999),
+            8 => self.max_mp = upd(self.max_mp).clamp(0, 999),
             9 => self.hp = upd(self.hp).min(self.max_hp),
             10 => self.mp = upd(self.mp).min(self.max_mp),
             17..=21 => {
@@ -134,6 +139,15 @@ impl Role {
                     (self.base_stats[i] + val).clamp(-32768, u16::MAX as i32)
                 };
                 self.recompute_effective_stats();
+            }
+            22 => self.innate_poison_resist = upd(self.innate_poison_resist),
+            23..=27 => {
+                let i = (attr_idx - 23) as usize;
+                self.innate_elem_resist[i] = upd(self.innate_elem_resist[i]);
+            }
+            31 => {
+                let v = upd(self.covered_by.map(i32::from).unwrap_or(0));
+                self.covered_by = if (0..6).contains(&v) { Some(v as u8) } else { None };
             }
             65 => {
                 self.base_coop_magic = upd(self.base_coop_magic as i32) as u16;
@@ -214,10 +228,9 @@ impl Role {
         false
     }
 
+    /// SDLPAL `0x005A` (`script.c:1887-1893`): halve HP (allowing `1 / 2 = 0`).
     pub fn halve_hp(&mut self) {
-        if self.hp > 1 {
-            self.hp = (self.hp / 2).max(1);
-        }
+        self.hp = (self.hp / 2).max(0);
     }
 
     pub fn apply_poison(&mut self, poison_id: u16) {
@@ -244,29 +257,33 @@ impl Role {
         }
     }
 
-    /// Total elemental resistance (0..=100%) from equipped items (`role_set_attr_equip` attrs 23..=27:
-    /// 0=Wind, 1=Thunder, 2=Water, 3=Fire, 4=Earth).
+    /// Total elemental resistance (0..=100%) = innate (`PlayerRoles` rows 23..=27) + equipped items
+    /// (`role_set_attr_equip` attrs 23..=27: 0=Wind, 1=Thunder, 2=Water, 3=Fire, 4=Earth;
+    /// matches SDLPAL `global.c:1900-1940`).
     pub fn elem_resist(&self, elem_idx: usize) -> i32 {
         if elem_idx >= 5 {
             return 0;
         }
         let attr = 23 + elem_idx as i32;
-        self.equip_effects
+        let equip: i32 = self
+            .equip_effects
             .iter()
             .filter(|(&(_, a), _)| a == attr)
             .map(|(_, &v)| v)
-            .sum::<i32>()
-            .clamp(0, 100)
+            .sum();
+        (self.innate_elem_resist[elem_idx] + equip).clamp(0, 100)
     }
 
-    /// Total poison resistance (0..=100%) from equipped items (`role_set_attr_equip` attr 22, e.g. 五毒珠=100).
+    /// Total poison resistance (0..=100%) = innate (`PlayerRoles` row 22) + equipped items
+    /// (`role_set_attr_equip` attr 22, e.g. 五毒珠=100; matches SDLPAL `global.c:1942-1975`).
     pub fn poison_resist(&self) -> i32 {
-        self.equip_effects
+        let equip: i32 = self
+            .equip_effects
             .iter()
             .filter(|(&(_, a), _)| a == 22)
             .map(|(_, &v)| v)
-            .sum::<i32>()
-            .clamp(0, 100)
+            .sum();
+        (self.innate_poison_resist + equip).clamp(0, 100)
     }
 }
 
@@ -396,6 +413,9 @@ pub struct World {
     pub events: Vec<Event>,
     pub script_counters: HashMap<CounterKey, i32>,
     pub object_scripts: BTreeMap<i32, LabelId>,
+    /// Additional modified `rgObject` script slots (`(obj_id, slot_off) -> LabelId`), where
+    /// `slot_off == 1` is `wScriptOnBattleEnd` and `slot_off == 2` is `wScriptOnReady`.
+    pub object_script_slots: BTreeMap<(i32, i32), LabelId>,
     /// Persistent `script_success` resume position for stateful magics (e.g. 酒神 #370 9-use limit).
     pub magic_script_pos: HashMap<u16, ScriptPos>,
     /// Persistent `script_player` resume position per `(role_id, poison_id)` for `pause_yield` poisons.
@@ -437,6 +457,7 @@ impl World {
             events: Vec::new(),
             script_counters: HashMap::new(),
             object_scripts: BTreeMap::new(),
+            object_script_slots: BTreeMap::new(),
             magic_script_pos: HashMap::new(),
             hero_poison_pos: HashMap::new(),
             gourd_essences: Vec::new(),
@@ -928,5 +949,44 @@ mod tests {
         assert_eq!(w.party[2].dir, 2);
         assert_eq!(w.party[1].frame, w.party[0].frame);
         assert_eq!(w.party[2].frame, w.party[0].frame);
+    }
+
+    #[test]
+    fn d2_innate_resistances_combine_with_equipment_and_clamp() {
+        let mut r = Role::default();
+        assert_eq!(r.innate_elem_resist, [0; 5]);
+        assert_eq!(r.innate_poison_resist, 0);
+        r.innate_elem_resist = [25, 60, 0, 80, 10];
+        r.innate_poison_resist = 40;
+        r.equip_effects.insert((1, 23), 30); // Wind +30 -> 55
+        r.equip_effects.insert((2, 26), 50); // Fire +50 -> 130 clamped to 100
+        r.equip_effects.insert((5, 22), 75); // Poison +75 -> 115 clamped to 100
+        assert_eq!(r.elem_resist(0), 55);
+        assert_eq!(r.elem_resist(1), 60);
+        assert_eq!(r.elem_resist(3), 100);
+        assert_eq!(r.poison_resist(), 100);
+        r.equip_effects.clear();
+        assert_eq!(r.poison_resist(), 40);
+    }
+
+    #[test]
+    fn d2_apply_attr_caps_max_hp_mp_at_999_and_halve_hp_allows_zero() {
+        let mut r = Role { max_hp: 950, max_mp: 960, hp: 5, mp: 10, ..Default::default() };
+        r.apply_attr(7, 100, false); // +100 max_hp -> capped at 999
+        r.apply_attr(8, 100, false); // +100 max_mp -> capped at 999
+        assert_eq!(r.max_hp, 999);
+        assert_eq!(r.max_mp, 999);
+        r.apply_attr(7, 5000, true); // set max_hp -> capped at 999
+        r.apply_attr(8, 2500, true); // set max_mp -> capped at 999
+        assert_eq!(r.max_hp, 999);
+        assert_eq!(r.max_mp, 999);
+
+        // 0x005A halve_hp: 5 -> 2 -> 1 -> 0
+        r.halve_hp();
+        assert_eq!(r.hp, 2);
+        r.halve_hp();
+        assert_eq!(r.hp, 1);
+        r.halve_hp();
+        assert_eq!(r.hp, 0, "0x005A must allow 1 / 2 = 0");
     }
 }

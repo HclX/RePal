@@ -136,12 +136,26 @@ impl Game {
                     HeroSpeedKind::Normal
                 }
             }
-            BattleCmd::Item { item } | BattleCmd::ItemTarget { item, .. } => {
+            BattleCmd::Item { item } => {
                 let is_throw = self
                     .data
                     .items
                     .get(&item)
                     .map(|it| it.throwable && !it.usable)
+                    .unwrap_or(false);
+                if is_throw {
+                    HeroSpeedKind::Normal
+                } else {
+                    HeroSpeedKind::UseItem
+                }
+            }
+            BattleCmd::ItemTarget { item, target } => {
+                let (force_throw, _) = decode_throw_target(target);
+                let is_throw = self
+                    .data
+                    .items
+                    .get(&item)
+                    .map(|it| it.throwable && (force_throw || !it.usable))
                     .unwrap_or(false);
                 if is_throw {
                     HeroSpeedKind::Normal
@@ -364,13 +378,24 @@ impl Game {
                     let dmg = (e.max_hp / 20).max(5);
                     e.hp = (e.hp - dmg).max(0);
                 }
-                let b = self.battle.as_mut().unwrap();
-                let new_hp = b.enemies[i].hp;
-                if new_hp < prev_hp {
-                    let dmg = prev_hp - new_hp;
-                    b.enemies[i].flash = 4;
-                    let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
-                    b.float(ex, ey - 30, format!("-{dmg}"), GREEN);
+                let death_sfx = {
+                    let b = self.battle.as_mut().unwrap();
+                    let new_hp = b.enemies[i].hp;
+                    if new_hp < prev_hp {
+                        let dmg = prev_hp - new_hp;
+                        b.enemies[i].flash = 4;
+                        let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
+                        b.float(ex, ey - 30, format!("-{dmg}"), GREEN);
+                    }
+                    // Authentic SDLPAL (`fight.c:1664 -> 756`): emit enemy death SFX on poison KO.
+                    if prev_hp > 0 && new_hp == 0 && b.enemies[i].sfx_death > 0 {
+                        b.enemies[i].sfx_death
+                    } else {
+                        0
+                    }
+                };
+                if death_sfx > 0 {
+                    self.emit(HostCmd::PlaySfx(death_sfx));
                 }
             }
             let b = self.battle.as_mut().unwrap();
@@ -781,10 +806,7 @@ impl Game {
         match stage {
             0 => {
                 if b.party_hidden_turns > 0 {
-                    let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
-                    let miss = self.world.t3("未发现目标", "未發現目標", "Hidden").to_string();
-                    self.battle.as_mut().unwrap().float(ex, ey - 30, miss, CYAN);
-                    self.sleep_ms(220);
+                    // Authentic SDLPAL (`fight.c:1716, 4584`): skip silently while party is hidden.
                     self.set_phase(Phase::ActQueue(qi + 1, 0));
                     return;
                 }
@@ -857,10 +879,7 @@ impl Game {
                     return;
                 }
                 if b.party_hidden_turns > 0 {
-                    let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
-                    let miss = self.world.t3("未发现目标", "未發現目標", "Hidden").to_string();
-                    self.battle.as_mut().unwrap().float(ex, ey - 30, miss, CYAN);
-                    self.sleep_ms(220);
+                    // Authentic SDLPAL (`fight.c:1716, 4584`): skip silently while party is hidden.
                     self.set_phase(Phase::ActQueue(qi + 1, 0));
                     return;
                 }
@@ -1220,9 +1239,27 @@ impl Game {
                 b.actions.push((h, BattleCmd::Attack { target: t }));
             }
             BattleCmd::Flee => {
-                // SDLPAL `PAL_CLASSIC` (`fight.c:1546-1548`): Flee queues with `wDexterity /= 2`
-                // and resolves in dexterity turn order rather than instantaneously.
+                // Authentic SDLPAL (`fight.c:1976-1979`, `fight.c:1546-1548`):
+                // Choosing Flee queues Flee for this hero and all remaining alive,
+                // non-incapacitated, non-confused heroes, then immediately advances
+                // to action resolution (`wDexterity /= 2`).
                 b.actions.push((h, BattleCmd::Flee));
+                let hero_roles: Vec<usize> = b.heroes.iter().map(|hh| hh.role).collect();
+                let first_enemy = b.first_alive_enemy().unwrap_or(0);
+                for k in (h + 1)..hero_roles.len() {
+                    let role_k = hero_roles[k];
+                    let can_flee_k = self.hero_can_prompt(role_k);
+                    let b = self.battle.as_mut().unwrap();
+                    b.heroes[k].defending = false;
+                    if can_flee_k {
+                        b.actions.push((k, BattleCmd::Flee));
+                    } else {
+                        b.actions.push((k, BattleCmd::Attack { target: first_enemy }));
+                    }
+                }
+                self.build_action_queue();
+                self.set_phase(Phase::ActQueue(0, 0));
+                return None;
             }
             BattleCmd::Coop { target } => {
                 // Authentic SDLPAL (`fight.c:3364-3379`): coop costs party HP (not MP) and requires

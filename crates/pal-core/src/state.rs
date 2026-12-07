@@ -29,6 +29,10 @@ pub struct RoleState {
     /// [attack, magic_power, defense, dexterity, flee]
     pub stats: [u16; 5],
     pub coop_magic: u16,
+    pub attack_all: bool,
+    pub poison_resist: u16,
+    pub elem_resist: [u16; 5],
+    pub covered_by: u16,
     pub magics: Vec<u16>,
     pub poisons: Vec<u16>,
     pub statuses: BTreeMap<u16, u16>,
@@ -81,6 +85,9 @@ pub struct GameState {
     pub follower_sprites: Vec<u16>,
     pub follower_positions: Vec<(i32, i32, u8)>,
     pub object_scripts: BTreeMap<u16, u16>,
+    /// Raw `rgObject[600]` entries `[w0, w2, w3, w4]` from DOS `.rpg` saves
+    /// (`w0` = type-specific ID; `w2..=w4` = script slots 0..=2).
+    pub object_entries: BTreeMap<u16, [u16; 4]>,
     pub ending_triggered: bool,
     pub game_quit: bool,
     /// `wCollectValue` from DOS saves (purple gourd essence points).
@@ -147,6 +154,7 @@ impl GameState {
             follower_sprites: Vec::new(),
             follower_positions: Vec::new(),
             object_scripts: BTreeMap::new(),
+            object_entries: BTreeMap::new(),
             ending_triggered: false,
             game_quit: false,
             collect_value: 0,
@@ -197,6 +205,7 @@ impl GameState {
         self.gourd_essences.clear();
         self.follower_sprites.clear();
         self.object_scripts.clear();
+        self.object_entries.clear();
         self.ending_triggered = false;
         self.game_quit = false;
         self.party_layer = 0;
@@ -273,6 +282,20 @@ impl GameState {
             });
         }
 
+        // NPC followers: `SAVEDGAME.nFollower` at offset 32..34, entries in
+        // `rgParty[nPartyMember + 1 ..= nPartyMember + nFollower]` (clamped to 5 total slots).
+        let n_follower = Self::u16_le(buf, 32) as usize;
+        self.follower_sprites.clear();
+        let f_start = n_party + 1;
+        let f_end = (f_start + n_follower).min(5);
+        for i in f_start..f_end {
+            let base = 44 + i * 10;
+            let spr = Self::u16_le(buf, base);
+            if spr > 0 && spr != 0xFFFF {
+                self.follower_sprites.push(spr);
+            }
+        }
+
         // Authentic 1995 DOS `SAVEDGAME.rgTrail[5]` at offset 94 (`5 * 6` bytes: x, y, wDirection).
         self.trail.clear();
         for i in 0..5 {
@@ -292,6 +315,7 @@ impl GameState {
             r.avatar_rgm = r_mat(0, col);
             r.battle_sprite_f = r_mat(1, col);
             r.walk_sprite_mgo = r_mat(2, col);
+            r.attack_all = r_mat(4, col) != 0;
             r.level = r_mat(6, col);
             r.max_hp = r_mat(7, col).max(1);
             r.max_mp = r_mat(8, col);
@@ -303,6 +327,11 @@ impl GameState {
             for st in 0..5 {
                 r.stats[st] = r_mat(17 + st, col);
             }
+            r.poison_resist = r_mat(22, col);
+            for e in 0..5 {
+                r.elem_resist[e] = r_mat(23 + e, col);
+            }
+            r.covered_by = r_mat(31, col);
             r.magics.clear();
             for sr in 32..64 {
                 let mid = r_mat(sr, col);
@@ -359,16 +388,25 @@ impl GameState {
         }
 
         // rgObject[600] (`12` bytes = 6 u16 each at offset 5664..12864, #264).
-        // `rgwData[2]` holds `wScriptOnTurnStart` / `wScriptOnUse` (modified by `object_set_script`).
+        // `rgwData[0]` = type-specific ID (e.g. enemy_id);
+        // `rgwData[2..=4]` = script slots (`wScriptOnTurnStart`/`wScriptOnSuccess`/`wScriptOnUse`,
+        // `wScriptOnBattleEnd`/`wScriptOnUse`/`wScriptOnEquip`, `wScriptOnReady`/`wScriptOnThrow`).
         self.object_scripts.clear();
+        self.object_entries.clear();
         for obj_id in 0..600u16 {
             let off = 5664 + (obj_id as usize) * 12;
             if off + 12 > buf.len() {
                 break;
             }
+            let w0 = Self::u16_le(buf, off);
             let w2 = Self::u16_le(buf, off + 4);
+            let w3 = Self::u16_le(buf, off + 6);
+            let w4 = Self::u16_le(buf, off + 8);
             if w2 > 0 {
                 self.object_scripts.insert(obj_id, w2);
+            }
+            if (w0 | w2 | w3 | w4) != 0 {
+                self.object_entries.insert(obj_id, [w0, w2, w3, w4]);
             }
         }
 

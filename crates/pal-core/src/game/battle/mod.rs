@@ -126,6 +126,19 @@ pub struct BattleHero {
     pub atb_pct: u8,
 }
 
+/// Bit flag OR'd into `BattleCmd::ItemTarget::target` to force throwing a dual-flag
+/// (`usable && throwable`) item at an enemy target (`fight.c:4390-4400`).
+pub const THROW_TARGET_FLAG: usize = 0x10000;
+
+/// Encode an enemy target index as an explicit Throw action for dual-flag items.
+pub const fn encode_throw_target(target: usize) -> usize {
+    target | THROW_TARGET_FLAG
+}
+
+pub(super) const fn decode_throw_target(target: usize) -> (bool, usize) {
+    ((target & THROW_TARGET_FLAG) != 0, target & !THROW_TARGET_FLAG)
+}
+
 /// Player battle command (from the battle HUD).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BattleCmd {
@@ -652,6 +665,48 @@ impl Game {
             }
         }
         false
+    }
+
+    /// Classic SDLPAL `Esc` undo (`uibattle.c:1171-1265`): while prompting hero `h > 0`,
+    /// revert to the previous alive, non-incapacitated, non-confused hero to re-select their command.
+    pub fn battle_cancel_prev_hero(&mut self) -> bool {
+        let prev_h = {
+            let Some(b) = self.battle.as_ref() else {
+                return false;
+            };
+            let Some(cur_h) = b.prompting else {
+                return false;
+            };
+            (0..cur_h)
+                .rev()
+                .find(|&hi| self.hero_can_prompt(b.heroes[hi].role))
+        };
+        let Some(prev_h) = prev_h else {
+            return false;
+        };
+        {
+            let b = self.battle.as_mut().unwrap();
+            b.actions.retain(|(hi, _)| *hi < prev_h);
+            b.pending_cmd = None;
+            b.active_hero = prev_h;
+            b.prompting = Some(prev_h);
+            b.phase = Phase::Command(prev_h);
+        }
+        self.emit(HostCmd::BattlePrompt { hero: prev_h });
+        true
+    }
+
+    pub(super) fn hero_can_prompt(&self, role: usize) -> bool {
+        self.world
+            .roles
+            .get(role)
+            .map(|r| {
+                let incap = r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
+                    || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0;
+                let confused = r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0;
+                r.hp > 0 && !incap && !confused
+            })
+            .unwrap_or(false)
     }
 
     /// Spawn an enemy mid-battle (`enemy_summon`). Returns the slot index.
@@ -1601,5 +1656,280 @@ mod batch_c1_parity_tests {
             h1_slot.actor,
             ActionActor::Hero { idx: 1, cmd: BattleCmd::Attack { .. } }
         ));
+    }
+}
+
+#[cfg(test)]
+mod batch_d1_parity_tests {
+    use super::*;
+    use crate::game::data::{EnemyDef, GameData, ItemDef, MagicDef, RoleDef, StatBlock};
+    use crate::game::world::PartyMember;
+    use serde_json::json;
+
+    fn make_d1_game() -> Game {
+        let mut data = GameData::default();
+        data.roles = vec![
+            RoleDef {
+                role_id: 0,
+                name: "李逍遥".into(),
+                level: 10,
+                max_hp: 200,
+                max_mp: 100,
+                hp: 200,
+                mp: 100,
+                stats: StatBlock { attack: 100, magic_power: 80, defense: 40, dexterity: 80, flee: 30 },
+                ..Default::default()
+            },
+            RoleDef {
+                role_id: 1,
+                name: "赵灵儿".into(),
+                level: 10,
+                max_hp: 180,
+                max_mp: 150,
+                hp: 180,
+                mp: 150,
+                stats: StatBlock { attack: 60, magic_power: 120, defense: 35, dexterity: 60, flee: 25 },
+                ..Default::default()
+            },
+            RoleDef {
+                role_id: 2,
+                name: "林月如".into(),
+                level: 10,
+                max_hp: 190,
+                max_mp: 110,
+                hp: 190,
+                mp: 110,
+                stats: StatBlock { attack: 95, magic_power: 75, defense: 38, dexterity: 70, flee: 28 },
+                ..Default::default()
+            },
+        ];
+        data.enemies.insert(
+            1,
+            EnemyDef {
+                enemy_id: 1,
+                name: "苗人".into(),
+                hp: 300,
+                level: 5,
+                attack: 50,
+                defense: 10,
+                dexterity: 20,
+                sfx_death: 77,
+                exp: 40,
+                cash: 20,
+                ..Default::default()
+            },
+        );
+        data.teams.insert(
+            1,
+            json!({ "members": [{ "enemy_id": 1, "obj_id": 0 }] }),
+        );
+        let mut g = Game::new(data);
+        g.start_new_game(42);
+        g.abort_foreground();
+        g.world.party = vec![
+            PartyMember { role_id: 0, ..Default::default() },
+            PartyMember { role_id: 1, ..Default::default() },
+            PartyMember { role_id: 2, ..Default::default() },
+        ];
+        g
+    }
+
+    #[test]
+    fn d1_party_wide_flee_queues_remaining_active_heroes_and_resolves_immediately() {
+        let mut g = make_d1_game();
+        g.battle_begin(1, true);
+        // Hero 2 is asleep (incapacitated)
+        g.world.roles[2].statuses.insert(STATUS_SLEEP, 2);
+        g.set_phase(Phase::Command(0));
+        let _ = g.battle_step(); // prompt hero 0
+        assert_eq!(g.battle.as_ref().unwrap().prompting, Some(0));
+
+        assert!(g.battle_command(BattleCmd::Flee));
+        let _ = g.battle_step(); // accepts Flee -> queues hero 0 & 1 Flee, hero 2 Attack, jumps to ActQueue(0, 0)
+
+        let b = g.battle.as_ref().unwrap();
+        assert_eq!(b.phase, Phase::ActQueue(0, 0));
+        assert!(b.action_queue.iter().any(|s| matches!(
+            s.actor,
+            ActionActor::Hero { idx: 0, cmd: BattleCmd::Flee }
+        )));
+        assert!(b.action_queue.iter().any(|s| matches!(
+            s.actor,
+            ActionActor::Hero { idx: 1, cmd: BattleCmd::Flee }
+        )));
+        assert!(b.action_queue.iter().any(|s| matches!(
+            s.actor,
+            ActionActor::Hero { idx: 2, cmd: BattleCmd::Attack { .. } }
+        ) && s.dex == 0));
+    }
+
+    #[test]
+    fn d1_cancel_prev_hero_reverts_to_previous_active_hero_and_skips_incap() {
+        let mut g = make_d1_game();
+        g.battle_begin(1, true);
+        // Hero 1 is asleep; hero 0 and hero 2 are active.
+        g.world.roles[1].statuses.insert(STATUS_SLEEP, 2);
+        g.set_phase(Phase::Command(0));
+        let _ = g.battle_step(); // prompt hero 0
+        assert!(g.battle_command(BattleCmd::Defend));
+        let _ = g.battle_step(); // accept hero 0 -> Command(1)
+        let _ = g.battle_step(); // auto-queue sleeping hero 1 -> Command(2)
+        let _ = g.battle_step(); // prompt hero 2
+        assert_eq!(g.battle.as_ref().unwrap().prompting, Some(2));
+
+        g.cmds.clear();
+        assert!(g.battle_cancel_prev_hero());
+        let b = g.battle.as_ref().unwrap();
+        assert_eq!(b.prompting, Some(0));
+        assert_eq!(b.active_hero, 0);
+        assert_eq!(b.phase, Phase::Command(0));
+        assert!(b.actions.is_empty());
+        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::BattlePrompt { hero: 0 })));
+
+        // Cannot undo past the first active hero
+        assert!(!g.battle_cancel_prev_hero());
+    }
+
+    #[test]
+    fn d1_poison_kill_emits_enemy_death_sfx() {
+        let mut g = make_d1_game();
+        g.battle_begin(1, true);
+        {
+            let b = g.battle.as_mut().unwrap();
+            b.enemies[0].hp = 10;
+            b.enemies[0].max_hp = 300; // fallback poison dmg = (300/20).max(5) = 15 >= 10
+            b.enemies[0].sfx_death = 77;
+            b.enemies[0].poisons.push(551);
+        }
+        g.cmds.clear();
+        g.set_phase(Phase::ActQueue(0, 0)); // empty action_queue -> calls finish_round()
+        let _ = g.battle_step();
+
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, 0);
+        assert!(
+            g.cmds.iter().any(|c| matches!(c, HostCmd::PlaySfx(77))),
+            "poison kill must emit enemy sfx_death"
+        );
+    }
+
+    #[test]
+    fn d1_hidden_party_skips_enemy_turn_silently_without_float_text() {
+        let mut g = make_d1_game();
+        g.battle_begin(1, true);
+        g.battle.as_mut().unwrap().party_hidden_turns = 2;
+
+        g.step_enemy_action(0, 0, false, 0);
+        {
+            let b = g.battle.as_ref().unwrap();
+            assert_eq!(b.phase, Phase::ActQueue(1, 0));
+            assert!(b.float_texts.is_empty(), "hidden skip stage 0 must be silent");
+        }
+
+        g.step_enemy_action(0, 0, false, 1);
+        {
+            let b = g.battle.as_ref().unwrap();
+            assert_eq!(b.phase, Phase::ActQueue(1, 0));
+            assert!(b.float_texts.is_empty(), "hidden skip stage 1 must be silent");
+        }
+    }
+
+    #[test]
+    fn d1_dual_flag_item_throw_and_always_consumes_inventory() {
+        let mut g = make_d1_game();
+        g.data.items.insert(
+            450,
+            ItemDef {
+                id: 450,
+                name: "双用暗器".into(),
+                price: 200,
+                usable: true,
+                throwable: true,
+                consumable: false,
+                ..Default::default()
+            },
+        );
+        g.world.inventory.insert(450, 2);
+        g.battle_begin(1, true);
+        let hp_before = g.battle.as_ref().unwrap().enemies[0].hp;
+        g.cmds.clear();
+
+        // Explicit throw via encode_throw_target(0) throws even though `usable == true`
+        // and decrements inventory even though `consumable == false` (`fight.c:4390-4400`).
+        let _ = g.battle_hero_action(
+            0,
+            BattleCmd::ItemTarget {
+                item: 450,
+                target: encode_throw_target(0),
+            },
+            0,
+        );
+        assert!(g.battle.as_ref().unwrap().enemies[0].hp < hp_before);
+        assert_eq!(g.world.inventory.get(&450), Some(&1));
+        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::PlaySfx(10))));
+    }
+
+    #[test]
+    fn d1_offensive_magic_mp_before_script_use_and_script_success_before_damage_no_35_fallback() {
+        let mut g = make_d1_game();
+        g.prog.load_block("m_use", &json!([{ "op": "end" }])).unwrap();
+        g.prog.load_block("m_succ", &json!([{ "op": "end" }])).unwrap();
+        g.data.magics.insert(
+            360,
+            MagicDef {
+                obj_id: 360,
+                name: "无伤咒".into(),
+                cost_mp: 15,
+                base_damage: 0,
+                target_enemy: true,
+                fire_effect_id: 0xFFFF,
+                script_use: "m_use".into(),
+                script_success: "m_succ".into(),
+                ..Default::default()
+            },
+        );
+        g.data.magics.insert(
+            361,
+            MagicDef {
+                obj_id: 361,
+                name: "御剑术".into(),
+                cost_mp: 10,
+                base_damage: 60,
+                target_enemy: true,
+                fire_effect_id: 0xFFFF,
+                script_success: "m_succ".into(),
+                ..Default::default()
+            },
+        );
+        g.battle_begin(1, true);
+
+        // 1. MP deducted in stage 0 BEFORE script_use runs; stage 15 requests script_success -> stage 17 deals 0 damage.
+        let mp_before = g.world.roles[0].mp;
+        let hp_before = g.battle.as_ref().unwrap().enemies[0].hp;
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 0), Some(16));
+        assert_eq!(g.world.roles[0].mp, mp_before - 15, "MP must be deducted before script_use");
+        assert!(g.battle.as_mut().unwrap().script_request.take().is_some());
+
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 16), Some(15));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 15), Some(17));
+        assert!(
+            g.battle.as_mut().unwrap().script_request.take().is_some(),
+            "stage 15 must request script_success before stage 17 damage"
+        );
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 17), None);
+        assert_eq!(
+            g.battle.as_ref().unwrap().enemies[0].hp,
+            hp_before,
+            "base_damage == 0 offensive magic must not deal fabricated 35 damage"
+        );
+        assert_eq!(g.world.roles[0].mp, mp_before - 15, "MP must not be deducted twice");
+
+        // 2. base_damage > 0 offensive magic runs script_success in stage 15, then deals damage in stage 17.
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 0), Some(16));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 16), Some(15));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 15), Some(17));
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, hp_before, "damage happens in stage 17 after script_success");
+        assert!(g.battle.as_mut().unwrap().script_request.take().is_some());
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 17), None);
+        assert!(g.battle.as_ref().unwrap().enemies[0].hp < hp_before);
     }
 }
