@@ -997,7 +997,6 @@ impl DesktopApp {
 }
 
 fn main() {
-    install_termination_signal_handlers();
     match parse_cli() {
         LaunchMode::ExportSrt { input, output } => {
             let bundle = match pal_runtime::repal_archive::read_repal_file(&input) {
@@ -1093,11 +1092,14 @@ fn main() {
                 }
             }
         }
-        LaunchMode::Text(tcfg) => {
+        LaunchMode::Text(mut tcfg) => {
+            install_termination_signal_handlers();
+            tcfg.shutdown_check = Some(signal_exit_requested);
             let code = pal_headless::text_mode::run_text_mode(tcfg);
             std::process::exit(code);
         }
         LaunchMode::Gui(cfg) => {
+            install_termination_signal_handlers();
             let event_loop = EventLoop::new().expect("failed to create event loop");
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(16),

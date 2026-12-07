@@ -3458,3 +3458,59 @@ fn export_repal_video_renders_settled_world_and_sprites() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn text_mode_issue_65_listen_exits_cleanly_on_shutdown_signal() {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
+    fn check_shutdown() -> bool {
+        SHUTDOWN_FLAG.load(Ordering::Acquire)
+    }
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        return;
+    }
+    SHUTDOWN_FLAG.store(false, Ordering::Release);
+
+    // Reserve a free ephemeral port, then drop the probe listener right before `run_text_mode` binds it.
+    let port = {
+        let probe = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        probe.local_addr().unwrap().port()
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        new_game: true,
+        listen_addr: Some(addr.clone()),
+        shutdown_check: Some(check_shutdown),
+        ..Default::default()
+    };
+
+    let handle = std::thread::spawn(move || pal_headless::text_mode::run_text_mode(cfg));
+
+    // Wait until the server is actually listening.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut connected = false;
+    while Instant::now() < deadline {
+        if std::net::TcpStream::connect(&addr).is_ok() {
+            connected = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(connected, "text-mode --listen server did not bind {addr} within 10s");
+
+    // Trigger simulated SIGTERM/SIGINT and verify the server exits promptly.
+    SHUTDOWN_FLAG.store(true, Ordering::Release);
+    let exit_deadline = Instant::now() + Duration::from_secs(3);
+    while !handle.is_finished() && Instant::now() < exit_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(handle.is_finished(), "text-mode --listen ignored shutdown signal (#65)");
+    assert_eq!(handle.join().expect("server thread panicked"), 0);
+}

@@ -217,6 +217,9 @@ pub struct TextModeConfig {
     pub record_file: Option<PathBuf>,
     pub keep_going: bool,
     pub out_dir: PathBuf,
+    /// Optional shutdown predicate (e.g. SIGTERM/SIGINT flag from the desktop binary, #65)
+    /// polled by `--listen` and stdio loops so the server exits cleanly and releases its port.
+    pub shutdown_check: Option<fn() -> bool>,
 }
 
 impl Default for TextModeConfig {
@@ -242,6 +245,7 @@ impl Default for TextModeConfig {
             record_file: None,
             keep_going: false,
             out_dir: PathBuf::from("."),
+            shutdown_check: None,
         }
     }
 }
@@ -563,23 +567,45 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
                 println!("[repal] Listening on {addr}");
             }
         }
-        while let Ok(req) = server.rx.recv() {
-            let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
-            let _ = req.reply_tx.send(reply);
+        let shutdown_requested = || cfg.shutdown_check.is_some_and(|f| f());
+        loop {
+            if shutdown_requested() {
+                break;
+            }
+            match server.rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(req) => {
+                    let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
+                    let _ = req.reply_tx.send(reply);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
+        drop(server);
         return 0;
     }
 
     // 3. Stdio mode (interactive TTY or piped stdin)
     let server = ChannelServer::start_stdio(cfg.json_mode, cfg.record_file.clone());
-    while let Ok(req) = server.rx.recv() {
-        let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
-        let is_bye = reply.bye;
-        let _ = req.reply_tx.send(reply);
-        if is_bye {
+    let shutdown_requested = || cfg.shutdown_check.is_some_and(|f| f());
+    loop {
+        if shutdown_requested() {
             break;
         }
+        match server.rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            Ok(req) => {
+                let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
+                let is_bye = reply.bye;
+                let _ = req.reply_tx.send(reply);
+                if is_bye {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
     }
+    drop(server);
     if engine.golden_failed_any { 2 } else { 0 }
 }
 } // mod native_host

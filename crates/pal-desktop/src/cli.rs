@@ -569,6 +569,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
             record_file,
             keep_going,
             out_dir,
+            shutdown_check: None,
         }));
     }
 
