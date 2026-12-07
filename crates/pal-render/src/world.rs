@@ -243,7 +243,7 @@ pub fn resolve_world_camera(state: &GameState, world: &WorldRenderState) -> (i32
             .party
             .first()
             .map(|p| (p.x, p.y))
-            .unwrap_or((160, 100));
+            .unwrap_or((160, 112));
         let cam = compute_camera(lead_x, lead_y, 320, 200);
         (cam.cam_x, cam.cam_y)
     }
@@ -1170,7 +1170,8 @@ fn render_gop_tiles(
                     let dx = (world_tx - view_x) * scale;
                     let dy = (world_ty - view_y) * scale;
 
-                    if btm_layer == 0 {
+                    let btm_elevated = btm_layer > 0;
+                    if !btm_elevated {
                         blit_gop(fb, btm_sprite, dx, dy);
                     } else if queue_elevated {
                         depth_queue.push(DepthItem::Tile {
@@ -1183,11 +1184,14 @@ fn render_gop_tiles(
 
                     if raw_top > 0 {
                         let top_sprite = raw_top - 1;
-                        if top_layer == 0 {
+                        if top_layer == 0 && !btm_elevated {
                             blit_gop(fb, top_sprite, dx, dy);
                         } else if queue_elevated {
+                            // Keep top tile ordered after bottom tile even when `btm_layer > top_layer`
+                            // (including `btm_layer > 0 && top_layer == 0`), so bottom never draws over top.
+                            let eff_layer = top_layer.max(btm_layer);
                             depth_queue.push(DepthItem::Tile {
-                                sort_y: ty * 16 + h * 8 + 7 + top_layer * 8,
+                                sort_y: ty * 16 + h * 8 + 7 + eff_layer * 8,
                                 sprite: top_sprite,
                                 dx,
                                 dy,

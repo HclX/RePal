@@ -310,6 +310,9 @@ impl Game {
             }
             if let Some(r) = self.world.roles.get_mut(*rid) {
                 r.statuses.retain(|_, turns| {
+                    if *turns > 999 {
+                        return true;
+                    }
                     *turns -= 1;
                     *turns > 0
                 });
@@ -397,7 +400,7 @@ impl Game {
     }
 
     /// One state-machine transition. Returns the outcome when the battle has fully finished.
-    fn battle_step(&mut self) -> Option<BattleOutcome> {
+    pub(super) fn battle_step(&mut self) -> Option<BattleOutcome> {
         let phase = self.battle.as_ref().unwrap().phase;
         match phase {
             Phase::RoundStart => {
@@ -537,13 +540,10 @@ impl Game {
                                 self.set_phase(Phase::ActQueue(qi + 1, 0));
                                 return None;
                             }
-                            if matches!(cmd, BattleCmd::Coop { .. }) {
-                                self.battle.as_mut().unwrap().this_turn_coop = true;
-                            }
                             if matches!(cmd, BattleCmd::Flee) {
                                 self.emit(HostCmd::PlaySfx(45));
                                 let flee_rate = self.world.roles.get(role).map(|r| r.stats[4]).unwrap_or(0);
-                                let (can_flee, has_boss, enemy_flee_defs) = {
+                                let (can_flee, enemy_flee_defs) = {
                                     let b = self.battle.as_ref().unwrap();
                                     let defs: Vec<i32> = b
                                         .enemies
@@ -551,14 +551,15 @@ impl Game {
                                         .filter(|e| e.hp > 0)
                                         .map(|e| sdlpal_enemy_flee_def(e.level, e.raw_dexterity))
                                         .collect();
-                                    let boss = b.enemies.iter().any(|e| e.hp > 0 && e.is_boss);
-                                    (b.can_flee, boss, defs)
+                                    (b.can_flee, defs)
                                 };
+                                // Authentic SDLPAL (`fight.c:4143`): flee is gated by `!g_Battle.fIsBoss` (`can_flee`),
+                                // never by heuristic enemy HP/dual_move.
                                 if sdlpal_flee_check(
                                     flee_rate,
                                     &enemy_flee_defs,
                                     can_flee,
-                                    has_boss,
+                                    false,
                                     &mut self.world.rng,
                                 ) {
                                     let b = self.battle.as_mut().unwrap();
@@ -662,12 +663,22 @@ impl Game {
                 let outcome = b.outcome.unwrap_or(BattleOutcome::Victory);
                 for h in &b.heroes {
                     if let Some(r) = self.world.roles.get_mut(h.role) {
-                        r.statuses.clear();
-                        // SDLPAL: revive fallen party members to 1 HP on victory or flee (#191).
-                        if matches!(outcome, BattleOutcome::Victory | BattleOutcome::Flee) && r.hp <= 0 {
+                        // SDLPAL `PAL_BattleWon` (`battle.c:1331-1334`): recover 50% of missing HP & MP on Victory.
+                        if matches!(outcome, BattleOutcome::Victory) {
+                            r.hp += (r.max_hp - r.hp).max(0) / 2;
+                            r.mp += (r.max_mp - r.mp).max(0) / 2;
+                            if r.hp <= 0 {
+                                r.hp = 1;
+                            }
+                        } else if matches!(outcome, BattleOutcome::Flee) && r.hp <= 0 {
                             r.hp = 1;
                         }
+                        // SDLPAL `battle.c:1809-1814`: preserve permanent equipment statuses (> 999),
+                        // clear temporary `kBodyPartExtra` boosts/sprites, and cure poisons <= level 3.
+                        r.clear_status(0xFFFF);
+                        r.clear_extra_equip();
                     }
+                    self.world.cure_role_poisons_by_level(&self.data, h.role, 3);
                 }
                 self.last_battle_heroes = b.heroes.iter().map(|h| h.role).collect();
                 self.emit(HostCmd::BattleEnded);
@@ -678,7 +689,7 @@ impl Game {
     }
 
     /// Execute one enemy slot from the interleaved `ActionQueue` (`fight.c:4551-5149`).
-    fn step_enemy_action(&mut self, qi: usize, i: usize, is_second: bool, stage: u8) {
+    pub(super) fn step_enemy_action(&mut self, qi: usize, i: usize, is_second: bool, stage: u8) {
         self.battle.as_mut().unwrap().is_enemy_turn = true;
         let b = self.battle.as_ref().unwrap();
         if i >= b.enemies.len() || b.enemies[i].hp <= 0 {
@@ -710,6 +721,63 @@ impl Game {
                 }
             }
             1 => {
+                let e_confused = b.enemies[i]
+                    .statuses
+                    .get(&STATUS_CONFUSED)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0;
+                if e_confused {
+                    // Authentic SDLPAL (`fight.c:4591-4655`): confused enemy attacks a random alive enemy;
+                    // if it picks itself, it does nothing.
+                    let alive_enemies: Vec<usize> = (0..b.enemies.len())
+                        .filter(|&ei| b.enemies[ei].hp > 0)
+                        .collect();
+                    if !alive_enemies.is_empty() {
+                        let target_e =
+                            alive_enemies[self.world.rng.below(alive_enemies.len() as u32) as usize];
+                        if target_e != i {
+                            let (atk, t_def, t_res_phys, sfx_atk) = {
+                                let b = self.battle.as_ref().unwrap();
+                                (
+                                    b.enemies[i].attack,
+                                    b.enemies[target_e].defense,
+                                    b.enemies[target_e].resist_phys,
+                                    b.enemies[i].sfx_attack,
+                                )
+                            };
+                            let dmg = sdlpal_confused_enemy_hit(atk, t_def, t_res_phys);
+                            let mut death_sfx = 0;
+                            {
+                                let b = self.battle.as_mut().unwrap();
+                                b.enemies[i].pose = EnemyPose::Attack;
+                                b.enemies[i].pose_ticks = 10;
+                                let actor_name = b.enemies[i].name.clone();
+                                let te = &mut b.enemies[target_e];
+                                let was_alive = te.hp > 0;
+                                te.hp = (te.hp - dmg).max(0);
+                                te.flash = 6;
+                                te.pose = EnemyPose::Hurt;
+                                te.pose_ticks = 10;
+                                if was_alive && te.hp == 0 && te.sfx_death > 0 {
+                                    death_sfx = te.sfx_death;
+                                }
+                                let (tx, ty) = (te.x, te.y);
+                                b.cur_actor = format!("enemy#{i}:{actor_name}");
+                                b.cur_action = "attack".to_string();
+                                b.cur_skill.clear();
+                                b.float(tx, ty - 30, format!("-{dmg}"), RED);
+                            }
+                            self.emit(HostCmd::PlaySfx(if sfx_atk > 0 { sfx_atk } else { 9 }));
+                            if death_sfx > 0 {
+                                self.emit(HostCmd::PlaySfx(death_sfx));
+                            }
+                            self.sleep_ms(260);
+                        }
+                    }
+                    self.set_phase(Phase::ActQueue(qi + 1, 0));
+                    return;
+                }
                 if b.party_hidden_turns > 0 {
                     let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
                     let miss = self.world.t3("未发现目标", "未發現目標", "Hidden").to_string();
@@ -739,39 +807,35 @@ impl Game {
                 self.sleep_ms(170);
                 self.set_phase(Phase::ActQueue(qi, 2));
             }
-            _ => {
+            2 => {
                 let silenced = self.battle.as_ref().unwrap().enemies[i]
                     .statuses
                     .get(&STATUS_SILENCE)
                     .copied()
                     .unwrap_or(0)
                     > 0;
-                let (mut selected_magic, innate_magic, innate_rate, atk, mag_pow, equiv_item, equiv_rate) = {
+                let (magic_id, magic_rate, atk, equiv_item, equiv_rate) = {
                     let e = &mut self.battle.as_mut().unwrap().enemies[i];
+                    e.lunge = (0, 0);
                     (
-                        std::mem::take(&mut e.selected_magic),
                         e.magic_id,
                         e.magic_rate,
                         e.attack,
-                        e.magic_power,
                         e.attack_equiv_item,
                         e.attack_equiv_rate,
                     )
                 };
-                if selected_magic == 0
-                    && !silenced
-                    && innate_magic > 0
-                    && innate_magic != 0xFFFF
-                    && innate_rate > 0
-                    && self.world.rng.random_long(0, 9) < innate_rate
-                {
-                    selected_magic = innate_magic;
+                // Authentic SDLPAL (`fight.c:4656-4669`): `magic_id` and `magic_rate` persist across turns
+                // (updated by `0x0067` `enemy_set_magic`). `0xFFFF` means "do nothing".
+                let use_magic = !silenced
+                    && magic_id != 0
+                    && magic_rate > 0
+                    && self.world.rng.random_long(0, 9) < magic_rate;
+                if use_magic && magic_id == 0xFFFF {
+                    self.set_phase(Phase::ActQueue(qi + 1, 0));
+                    return;
                 }
-                let pick = {
-                    let b = self.battle.as_mut().unwrap();
-                    b.enemies[i].lunge = (0, 0);
-                    b.enemy_target
-                };
+                let pick = self.battle.as_ref().unwrap().enemy_target;
                 let pick = if self
                     .battle
                     .as_ref()
@@ -788,173 +852,241 @@ impl Game {
                 };
 
                 if let Some(pick) = pick {
-                    let field_elem = self.battle.as_ref().unwrap().field_elem;
-                    if selected_magic != 0 && !silenced {
-                        if let Some(m) = self.data.magics.get(&selected_magic).cloned() {
-                            let sfx = if m.sfx_id != 0 {
-                                m.sfx_id as i32
-                            } else {
-                                self.battle.as_ref().unwrap().enemies[i].sfx_magic.max(12)
-                            };
-                            self.emit(HostCmd::PlaySfx(sfx));
-                            let (eid, ename_hans, ename_hant) = {
-                                let e = &self.battle.as_ref().unwrap().enemies[i];
-                                (e.enemy_id, e.name.clone(), e.name_hant.clone())
-                            };
-                            let ename = self.enemy_display_name(eid, &ename_hans, &ename_hant);
-                            let mname = self.magic_display_name(selected_magic);
+                    if use_magic {
+                        if let Some(m) = self.data.magics.get(&magic_id).cloned() {
+                            let pick_role = self.battle.as_ref().unwrap().heroes[pick].role;
                             {
                                 let b = self.battle.as_mut().unwrap();
-                                b.enemies[i].pose = EnemyPose::Magic;
-                                b.enemies[i].pose_ticks = 12;
-                                b.set_banner(format!("enemy#{i}:{ename}"), "magic", mname, 48);
-                                if m.fire_effect_id > 0 {
-                                    let (fx, fy) = if m.target_all {
-                                        (240, 146)
-                                    } else {
-                                        (b.heroes[pick].x, b.heroes[pick].y)
-                                    };
-                                    b.fire = Some(FireAnim {
-                                        fire_id: m.fire_effect_id as u16,
-                                        frame: 0,
-                                        x: fx,
-                                        y: fy,
-                                        target_all: m.target_all,
-                                        target_enemy: false,
-                                        is_summon: m.magic_type == 9,
-                                    });
-                                    b.enemy_fire_ticks = 10;
-                                    b.dim_bg = true;
+                                b.current_target_enemy = i;
+                                b.enemy_target = pick;
+                                b.enemy_casting_magic = Some(magic_id);
+                            }
+                            self.vmc.current_target_role = pick_role;
+                            self.vmc.item_script_failed = false;
+                            self.vmc.target_item_all = m.target_all;
+                            let use_l = self.prog.intern(&m.script_use);
+                            self.set_phase(Phase::ActQueue(qi, 3));
+                            if use_l != NO_LABEL {
+                                self.request_script(use_l);
+                            }
+                            return;
+                        }
+                    }
+                    // Verbatim SDLPAL enemy physical attack (`fight.c:4917-5147`):
+                    // Defend doubles DEF; Protect halves post-calc damage; auto-defend evades.
+                    let (role, hx, hy, defending) = {
+                        let hh = &self.battle.as_ref().unwrap().heroes[pick];
+                        (hh.role, hh.x, hh.y, hh.defending)
+                    };
+                    let (hero_def, protect, incap) = {
+                        let r = &self.world.roles[role];
+                        (
+                            r.stats[2],
+                            r.statuses.get(&STATUS_PROTECT).copied().unwrap_or(0) > 0,
+                            r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
+                                || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
+                                || r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0,
+                        )
+                    };
+                    let hit = sdlpal_enemy_physical_hit(
+                        atk,
+                        hero_def,
+                        defending,
+                        protect,
+                        incap,
+                        &mut self.world.rng,
+                    );
+                    match hit {
+                        None => {
+                            let label = self.world.t3("格挡", "格擋", "Block").to_string();
+                            let b = self.battle.as_mut().unwrap();
+                            b.heroes[pick].pose = HeroPose::Defend;
+                            b.heroes[pick].pose_ticks = 10;
+                            b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
+                            b.cur_action = "attack".to_string();
+                            b.cur_skill.clear();
+                            b.float(hx, hy - 30, label, CYAN);
+                        }
+                        Some(dmg) => {
+                            let p_res = {
+                                let r = &mut self.world.roles[role];
+                                r.hp = (r.hp - dmg).max(0);
+                                r.poison_resist()
+                            };
+                            // Verbatim SDLPAL `fight.c:5140-5141`:
+                            // `wAttackEquivItemRate >= RandomLong(1, 10) && poison_resist < RandomLong(1, 100)`
+                            // -> `PAL_AddPoisonForObj`: run `items[equiv_item].script_use` on `role`.
+                            if equiv_item > 0
+                                && equiv_rate > 0
+                                && equiv_rate >= self.world.rng.random_long(1, 10)
+                                && p_res < self.world.rng.random_long(1, 100)
+                            {
+                                let lbl = self
+                                    .data
+                                    .items
+                                    .get(&equiv_item)
+                                    .filter(|it| !it.script_use.is_empty())
+                                    .map(|it| self.prog.intern(&it.script_use))
+                                    .unwrap_or(NO_LABEL);
+                                if lbl != NO_LABEL {
+                                    self.vmc.current_target_role = role;
+                                    self.vmc.target_item_all = false;
+                                    self.request_script(lbl);
                                 }
                             }
-                            let base = if m.base_damage != 0 { m.base_damage } else { 35 };
-                            let field_eff = if (1..=5).contains(&m.elemental) {
-                                field_elem[(m.elemental - 1) as usize]
+                            let b = self.battle.as_mut().unwrap();
+                            b.heroes[pick].flash = 6;
+                            b.heroes[pick].pose = HeroPose::Hurt;
+                            b.heroes[pick].pose_ticks = 10;
+                            b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
+                            b.cur_action = "attack".to_string();
+                            b.cur_skill.clear();
+                            b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
+                        }
+                    }
+                }
+                self.sleep_ms(260);
+                self.set_phase(Phase::ActQueue(qi + 1, 0));
+            }
+            3 => {
+                // Enemy magic post-`script_use` (`fight.c:4764-4770`): run anim + `script_success`.
+                let (magic_id, pick) = {
+                    let b = self.battle.as_ref().unwrap();
+                    (b.enemy_casting_magic, b.enemy_target)
+                };
+                if let Some(m) = magic_id.and_then(|id| self.data.magics.get(&id).cloned()) {
+                    if !self.vmc.item_script_failed {
+                        let sfx = if m.sfx_id != 0 {
+                            m.sfx_id as i32
+                        } else {
+                            self.battle.as_ref().unwrap().enemies[i].sfx_magic.max(12)
+                        };
+                        self.emit(HostCmd::PlaySfx(sfx));
+                        let (eid, ename_hans, ename_hant) = {
+                            let e = &self.battle.as_ref().unwrap().enemies[i];
+                            (e.enemy_id, e.name.clone(), e.name_hant.clone())
+                        };
+                        let ename = self.enemy_display_name(eid, &ename_hans, &ename_hant);
+                        let mname = self.magic_display_name(m.obj_id);
+                        {
+                            let b = self.battle.as_mut().unwrap();
+                            b.enemies[i].pose = EnemyPose::Magic;
+                            b.enemies[i].pose_ticks = 12;
+                            b.set_banner(format!("enemy#{i}:{ename}"), "magic", mname, 48);
+                            if m.fire_effect_id > 0 {
+                                let (fx, fy) = if m.target_all {
+                                    (240, 146)
+                                } else {
+                                    b.heroes
+                                        .get(pick)
+                                        .map(|hh| (hh.x, hh.y))
+                                        .unwrap_or((240, 146))
+                                };
+                                b.fire = Some(FireAnim {
+                                    fire_id: m.fire_effect_id as u16,
+                                    frame: 0,
+                                    x: fx,
+                                    y: fy,
+                                    target_all: m.target_all,
+                                    target_enemy: false,
+                                    is_summon: m.magic_type == 9,
+                                });
+                                b.enemy_fire_ticks = 10;
+                                b.dim_bg = true;
+                            }
+                        }
+                        let succ_l = self.prog.intern(&m.script_success);
+                        let pick_role = self
+                            .battle
+                            .as_ref()
+                            .and_then(|b| b.heroes.get(pick))
+                            .map(|hh| hh.role)
+                            .unwrap_or(0);
+                        self.vmc.current_target_role = pick_role;
+                        self.vmc.target_item_all = m.target_all;
+                        self.set_phase(Phase::ActQueue(qi, 4));
+                        if succ_l != NO_LABEL {
+                            self.request_script(succ_l);
+                        }
+                        return;
+                    }
+                    self.vmc.item_script_failed = false;
+                }
+                self.set_phase(Phase::ActQueue(qi, 4));
+            }
+            _ => {
+                // Enemy magic damage resolution (`fight.c:4772-4854`): ONLY deal damage when `base_damage > 0`.
+                let (magic_id, pick, field_elem, mag_pow) = {
+                    let b = self.battle.as_mut().unwrap();
+                    (
+                        b.enemy_casting_magic.take(),
+                        b.enemy_target,
+                        b.field_elem,
+                        b.enemies[i].magic_power,
+                    )
+                };
+                if let Some(m) = magic_id.and_then(|id| self.data.magics.get(&id).cloned()) {
+                    if m.base_damage > 0 {
+                        let field_eff = if (1..=5).contains(&m.elemental) {
+                            field_elem[(m.elemental - 1) as usize]
+                        } else {
+                            0
+                        };
+                        let hero_targets: Vec<usize> = if m.target_all {
+                            let b = self.battle.as_ref().unwrap();
+                            (0..b.heroes.len())
+                                .filter(|&h| self.role_alive(b.heroes[h].role))
+                                .collect()
+                        } else if self
+                            .battle
+                            .as_ref()
+                            .and_then(|b| b.heroes.get(pick))
+                            .map(|hh| self.role_alive(hh.role))
+                            .unwrap_or(false)
+                        {
+                            vec![pick]
+                        } else {
+                            Vec::new()
+                        };
+                        for hidx in hero_targets {
+                            let (role, hx, hy, defending) = {
+                                let hh = &self.battle.as_ref().unwrap().heroes[hidx];
+                                (hh.role, hh.x, hh.y, hh.defending)
+                            };
+                            let r = &self.world.roles[role];
+                            let protect = r.statuses.get(&STATUS_PROTECT).copied().unwrap_or(0) > 0;
+                            let incap = r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
+                                || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
+                                || r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0;
+                            let hero_def = r.stats[2];
+                            let elem_resist = if (1..=5).contains(&m.elemental) {
+                                r.elem_resist((m.elemental - 1) as usize)
                             } else {
                                 0
                             };
-                            let hero_targets: Vec<usize> = if m.target_all {
-                                let b = self.battle.as_ref().unwrap();
-                                (0..b.heroes.len())
-                                    .filter(|&h| self.role_alive(b.heroes[h].role))
-                                    .collect()
-                            } else {
-                                vec![pick]
-                            };
-                            for hidx in hero_targets {
-                                let (role, hx, hy, defending) = {
-                                    let hh = &self.battle.as_ref().unwrap().heroes[hidx];
-                                    (hh.role, hh.x, hh.y, hh.defending)
-                                };
-                                let r = &self.world.roles[role];
-                                let protect = r.statuses.get(&STATUS_PROTECT).copied().unwrap_or(0) > 0;
-                                let incap = r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
-                                    || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
-                                    || r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0;
-                                let hero_def = r.stats[2];
-                                let elem_resist = if (1..=5).contains(&m.elemental) {
-                                    r.elem_resist((m.elemental - 1) as usize)
-                                } else {
-                                    0
-                                };
-                                let poison_resist = r.poison_resist();
-                                // SDLPAL `fight.c:4734/4753`: 1/3 chance to auto-defend enemy magic.
-                                let auto_defend = !incap && self.world.rng.random_long(0, 2) == 0;
-                                let dmg = sdlpal_enemy_magic_hit(
-                                    mag_pow,
-                                    base,
-                                    m.elemental,
-                                    hero_def,
-                                    elem_resist,
-                                    poison_resist,
-                                    field_eff,
-                                    defending,
-                                    protect,
-                                    auto_defend,
-                                    &mut self.world.rng,
-                                );
-                                let r = &mut self.world.roles[role];
-                                r.hp = (r.hp - dmg).max(0);
-                                let b = self.battle.as_mut().unwrap();
-                                b.heroes[hidx].flash = 6;
-                                b.heroes[hidx].pose = if auto_defend { HeroPose::Defend } else { HeroPose::Hurt };
-                                b.heroes[hidx].pose_ticks = 10;
-                                b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
-                            }
-                        }
-                    } else {
-                        // Verbatim SDLPAL enemy physical attack (`fight.c:4917-5147`):
-                        // Defend doubles DEF; Protect halves post-calc damage; auto-defend evades.
-                        let (role, hx, hy, defending) = {
-                            let hh = &self.battle.as_ref().unwrap().heroes[pick];
-                            (hh.role, hh.x, hh.y, hh.defending)
-                        };
-                        let (hero_def, protect, incap) = {
-                            let r = &self.world.roles[role];
-                            (
-                                r.stats[2],
-                                r.statuses.get(&STATUS_PROTECT).copied().unwrap_or(0) > 0,
-                                r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
-                                    || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
-                                    || r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0,
-                            )
-                        };
-                        let hit = sdlpal_enemy_physical_hit(
-                            atk,
-                            hero_def,
-                            defending,
-                            protect,
-                            incap,
-                            &mut self.world.rng,
-                        );
-                        match hit {
-                            None => {
-                                let label = self.world.t3("格挡", "格擋", "Block").to_string();
-                                let b = self.battle.as_mut().unwrap();
-                                b.heroes[pick].pose = HeroPose::Defend;
-                                b.heroes[pick].pose_ticks = 10;
-                                b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
-                                b.cur_action = "attack".to_string();
-                                b.cur_skill.clear();
-                                b.float(hx, hy - 30, label, CYAN);
-                            }
-                            Some(dmg) => {
-                                let p_res = {
-                                    let r = &mut self.world.roles[role];
-                                    r.hp = (r.hp - dmg).max(0);
-                                    r.statuses.remove(&STATUS_SLEEP);
-                                    r.poison_resist()
-                                };
-                                // Verbatim SDLPAL `fight.c:5140-5141`:
-                                // `wAttackEquivItemRate >= RandomLong(1, 10) && poison_resist < RandomLong(1, 100)`
-                                // -> `PAL_AddPoisonForObj`: run `items[equiv_item].script_use` on `role`.
-                                if equiv_item > 0
-                                    && equiv_rate > 0
-                                    && equiv_rate >= self.world.rng.random_long(1, 10)
-                                    && p_res < self.world.rng.random_long(1, 100)
-                                {
-                                    let lbl = self
-                                        .data
-                                        .items
-                                        .get(&equiv_item)
-                                        .filter(|it| !it.script_use.is_empty())
-                                        .map(|it| self.prog.intern(&it.script_use))
-                                        .unwrap_or(NO_LABEL);
-                                    if lbl != NO_LABEL {
-                                        self.vmc.current_target_role = role;
-                                        self.vmc.target_item_all = false;
-                                        self.request_script(lbl);
-                                    }
-                                }
-                                let b = self.battle.as_mut().unwrap();
-                                b.heroes[pick].flash = 6;
-                                b.heroes[pick].pose = HeroPose::Hurt;
-                                b.heroes[pick].pose_ticks = 10;
-                                b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
-                                b.cur_action = "attack".to_string();
-                                b.cur_skill.clear();
-                                b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
-                            }
+                            let poison_resist = r.poison_resist();
+                            // SDLPAL `fight.c:4734/4753`: 1/3 chance to auto-defend enemy magic.
+                            let auto_defend = !incap && self.world.rng.random_long(0, 2) == 0;
+                            let dmg = sdlpal_enemy_magic_hit(
+                                mag_pow,
+                                m.base_damage,
+                                m.elemental,
+                                hero_def,
+                                elem_resist,
+                                poison_resist,
+                                field_eff,
+                                defending,
+                                protect,
+                                auto_defend,
+                                &mut self.world.rng,
+                            );
+                            let r = &mut self.world.roles[role];
+                            r.hp = (r.hp - dmg).max(0);
+                            let b = self.battle.as_mut().unwrap();
+                            b.heroes[hidx].flash = 6;
+                            b.heroes[hidx].pose = if auto_defend { HeroPose::Defend } else { HeroPose::Hurt };
+                            b.heroes[hidx].pose_ticks = 10;
+                            b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
                         }
                     }
                 }
@@ -978,29 +1110,21 @@ impl Game {
                 b.actions.push((h, BattleCmd::Flee));
             }
             BattleCmd::Coop { target } => {
-                // Coop consumes MP and commits the remaining party turns for this round (#188).
+                // Authentic SDLPAL (`fight.c:3364-3379`): coop costs party HP (not MP) and requires
+                // a healthy initiator plus at least 2 healthy party members.
                 let role = b.heroes[h].role;
                 let coop_id = self.world.roles.get(role).map(|r| r.coop_magic).unwrap_or(0);
-                let cost_mp = self
-                    .data
-                    .magics
-                    .get(&coop_id)
-                    .map(|m| m.cost_mp.max(15))
-                    .unwrap_or(15);
-                let alive_count = b
-                    .heroes
-                    .iter()
-                    .filter(|hh| self.world.roles.get(hh.role).map(|r| r.hp > 0).unwrap_or(false))
-                    .count();
-                let cur_mp = self.world.roles.get(role).map(|r| r.mp).unwrap_or(0);
-                if alive_count >= 2 && coop_id != 0 && self.data.magics.contains_key(&coop_id) && cur_mp >= cost_mp {
+                let contributors = self.battle_coop_contributors();
+                if contributors.len() >= 2
+                    && contributors.contains(&h)
+                    && coop_id != 0
+                    && self.data.magics.contains_key(&coop_id)
+                {
+                    let b = self.battle.as_mut().unwrap();
                     b.actions.push((h, BattleCmd::Coop { target }));
                     self.build_action_queue();
                     self.set_phase(Phase::ActQueue(0, 0));
                     return None;
-                }
-                if cur_mp < cost_mp {
-                    self.toast("真气不足！", "真氣不足！", "Not enough MP!");
                 }
                 let b = self.battle.as_mut().unwrap();
                 b.actions.push((h, BattleCmd::Attack { target }));

@@ -188,8 +188,10 @@ impl Game {
     }
 
     /// Recompute equipment-granted stat bonuses, passive effects (`role_set_attr_equip` resistances),
-    /// and `role_set_attr(65, ...)` coop magic overrides from the currently equipped items' `script_equip`
-    /// blocks without clobbering `base_stats` or script-assigned `base_coop_magic` (#214, #253, #264).
+    /// `role_set_attr` overrides (`coop_magic`, `attack_all`, `equip_battle_sprite`), permanent
+    /// `STATUS_DUAL_ATTACK`, and level-99 beneficial ornament poisons (寿葫芦) from the currently
+    /// equipped items' `script_equip` blocks without clobbering `base_stats` or script-assigned
+    /// `base_coop_magic` (#214, #253, #264).
     pub(crate) fn recompute_equip_effects(&mut self, role: usize) {
         let Some(equip_ids) = self.world.roles.get(role).map(|r| r.equipment) else {
             return;
@@ -197,6 +199,10 @@ impl Game {
         let mut effects = std::collections::BTreeMap::new();
         let mut stat_bonuses = [0i32; 5];
         let mut coop_override = None;
+        let mut attack_all = false;
+        let mut equip_battle_sprite = None;
+        let mut equip_dual_attack: Option<i32> = None;
+        let mut equip_poisons: Vec<u16> = Vec::new();
 
         for &item_id in &equip_ids {
             if item_id == 0 {
@@ -227,17 +233,69 @@ impl Game {
                     "role_set_attr" if ins.a[0] == 65 && ins.a[1] > 0 => {
                         coop_override = Some(ins.a[1] as u16);
                     }
+                    "role_set_attr" if ins.a[0] == 4 => {
+                        if ins.a[1] != 0 {
+                            attack_all = true;
+                        }
+                    }
+                    "role_set_attr" if ins.a[0] == 1 && ins.a[1] > 0 => {
+                        equip_battle_sprite = Some(ins.a[1] as u16);
+                    }
+                    "role_set_status" if ins.a[0] == 8 => {
+                        let turns = ins.arg_nz(1, 32760);
+                        equip_dual_attack = Some(equip_dual_attack.map_or(turns, |cur| cur.max(turns)));
+                    }
+                    "role_apply_poison" => {
+                        let pid = ins.a[1] as u16;
+                        if pid > 0 && !equip_poisons.contains(&pid) {
+                            equip_poisons.push(pid);
+                        }
+                    }
                     "end" => break,
                     _ => {}
                 }
             }
         }
 
+        let mut stripped_poisons = Vec::new();
         if let Some(r) = self.world.roles.get_mut(role) {
             r.equip_effects = effects;
             r.equip_stat_bonuses = stat_bonuses;
             r.equip_coop_override = coop_override;
+            r.attack_all = attack_all;
+            r.equip_battle_sprite = equip_battle_sprite;
+            // Permanent weapon DualAttack (`> 999`) is granted while equipped and cleared on weapon unequip.
+            if let Some(turns) = equip_dual_attack {
+                let cur = r.statuses.get(&8).copied().unwrap_or(0);
+                if cur < turns {
+                    r.statuses.insert(8, turns);
+                }
+            } else if r.statuses.get(&8).copied().unwrap_or(0) > 999 {
+                r.statuses.remove(&8);
+            }
+            // Strip level-99 beneficial ornament poisons (寿葫芦 563/564) when no longer granted,
+            // then apply any active ornament poisons.
+            r.poisons.retain(|&pid| {
+                let lv = self
+                    .data
+                    .poisons
+                    .get(&pid)
+                    .map(|p| p.poison_level)
+                    .unwrap_or_else(|| if matches!(pid, 563 | 564) { 99 } else { 1 });
+                if lv >= 99 && !equip_poisons.contains(&pid) {
+                    stripped_poisons.push(pid);
+                    false
+                } else {
+                    true
+                }
+            });
+            for pid in equip_poisons {
+                r.apply_poison(pid);
+            }
             r.recompute_effective_stats();
+        }
+        for pid in stripped_poisons {
+            self.world.hero_poison_pos.remove(&(role, pid));
         }
     }
 
@@ -336,30 +394,128 @@ impl Game {
         if is_revive && !m.target_all && self.world.roles[target].hp > 0 {
             return Err(t(self, "目标并未昏厥，无需施展", "目標並未昏厥，無需施展", "Target is not fallen"));
         }
-        let r = &mut self.world.roles[caster];
-        r.mp = (r.mp - m.cost_mp).max(0);
+        // Authentic SDLPAL (`uigame.c:750,820`): only deduct `m.cost_mp` if the spell succeeds.
+        let mut succeeded = false;
         if !steps.is_empty() {
             for s in &steps {
-                if s.op == 0x001B {
-                    let all = s.a[0] != 0 || m.target_all;
-                    let delta = if s.has & 2 != 0 { s.s16(1) } else if s.has & 1 != 0 { s.s16(0) } else { 75 };
-                    let ids = if all { self.world.party_role_ids() } else { targets.clone() };
-                    for id in ids {
-                        if let Some(r) = self.world.roles.get_mut(id) {
-                            if delta > 0 && r.hp <= 0 {
-                                continue;
+                match s.op {
+                    0x001B => {
+                        let all = s.a[0] != 0 || m.target_all;
+                        let delta = if s.has & 2 != 0 {
+                            s.s16(1)
+                        } else if s.has & 1 != 0 {
+                            s.s16(0)
+                        } else {
+                            75
+                        };
+                        let ids = if all { self.world.party_role_ids() } else { targets.clone() };
+                        for id in ids {
+                            if let Some(r) = self.world.roles.get_mut(id) {
+                                if delta > 0 && (r.hp <= 0 || r.hp >= r.max_hp) {
+                                    continue;
+                                }
+                                let prev = r.hp;
+                                r.hp = (r.hp + delta).max(0).min(r.max_hp);
+                                if r.hp != prev {
+                                    succeeded = true;
+                                }
                             }
-                            r.hp = (r.hp + delta).max(0).min(r.max_hp);
                         }
                     }
-                } else if s.op == 0x0022 {
-                    let tenths = s.arg_nz(1, 1).max(1);
-                    for &id in &targets {
-                        let r = &mut self.world.roles[id];
-                        if r.hp <= 0 {
-                            r.hp = (((r.max_hp * tenths) as f64 / 10.0).round().max(1.0) as i32).min(r.max_hp.max(1));
+                    0x001C => {
+                        let all = s.a[0] != 0 || m.target_all;
+                        let delta = if s.has & 2 != 0 { s.s16(1) } else { s.s16(0) };
+                        let ids = if all { self.world.party_role_ids() } else { targets.clone() };
+                        for id in ids {
+                            if let Some(r) = self.world.roles.get_mut(id) {
+                                if delta > 0 && (r.hp <= 0 || r.mp >= r.max_mp) {
+                                    continue;
+                                }
+                                let prev = r.mp;
+                                r.mp = (r.mp + delta).max(0).min(r.max_mp);
+                                if r.mp != prev {
+                                    succeeded = true;
+                                }
+                            }
                         }
                     }
+                    0x001D => {
+                        let all = s.a[0] != 0 || m.target_all;
+                        let hp_d = if s.has & 2 != 0 { s.s16(1) } else { s.s16(0) };
+                        let mp_d = if s.has & 4 != 0 && s.a[2] != 0 { s.s16(2) } else { hp_d };
+                        let ids = if all { self.world.party_role_ids() } else { targets.clone() };
+                        for id in ids {
+                            if let Some(r) = self.world.roles.get_mut(id) {
+                                if r.hp <= 0 {
+                                    continue;
+                                }
+                                let (ph, pm) = (r.hp, r.mp);
+                                r.hp = (r.hp + hp_d).max(0).min(r.max_hp);
+                                r.mp = (r.mp + mp_d).max(0).min(r.max_mp);
+                                if r.hp != ph || r.mp != pm {
+                                    succeeded = true;
+                                }
+                            }
+                        }
+                    }
+                    0x0022 => {
+                        let tenths = s.arg_nz(1, 1).clamp(1, 10);
+                        for &id in &targets {
+                            if self.world.roles.get(id).map(|r| r.hp <= 0).unwrap_or(false) {
+                                // SDLPAL `script.c:1069/1089`: integer truncation `max_hp * tenths / 10`.
+                                let r = &mut self.world.roles[id];
+                                r.hp = ((r.max_hp * tenths) / 10).max(1).min(r.max_hp.max(1));
+                                r.clear_status(0xFFFF);
+                                self.world.cure_role_poisons_by_level(&self.data, id, 3);
+                                succeeded = true;
+                            }
+                        }
+                    }
+                    0x002B => {
+                        let all = s.a[0] != 0 || m.target_all;
+                        let pid = s.a[1] as u16;
+                        let ids = if all { self.world.party_role_ids() } else { targets.clone() };
+                        for id in ids {
+                            if let Some(r) = self.world.roles.get_mut(id) {
+                                let before = r.poisons.len();
+                                r.cure_poison(pid);
+                                if pid == 0xFFFF {
+                                    self.world.hero_poison_pos.retain(|&(role, _), _| role != id);
+                                } else {
+                                    self.world.hero_poison_pos.remove(&(id, pid));
+                                }
+                                if r.poisons.len() < before {
+                                    succeeded = true;
+                                }
+                            }
+                        }
+                    }
+                    0x002C => {
+                        let all = s.a[0] != 0 || m.target_all;
+                        let max_lv = s.a[1];
+                        let ids = if all { self.world.party_role_ids() } else { targets.clone() };
+                        for id in ids {
+                            let before = self.world.roles.get(id).map(|r| r.poisons.len()).unwrap_or(0);
+                            self.world.cure_role_poisons_by_level(&self.data, id, max_lv);
+                            let after = self.world.roles.get(id).map(|r| r.poisons.len()).unwrap_or(0);
+                            if after < before {
+                                succeeded = true;
+                            }
+                        }
+                    }
+                    0x002F => {
+                        let sid = s.a[0] as u16;
+                        for &id in &targets {
+                            if let Some(r) = self.world.roles.get_mut(id) {
+                                let before = r.statuses.len();
+                                r.clear_status(sid);
+                                if r.statuses.len() < before {
+                                    succeeded = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         } else {
@@ -370,15 +526,31 @@ impl Game {
                 .map(|p| upper[p + 3..].chars().take_while(char::is_ascii_digit).collect::<String>())
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(75);
-            let is_revive = magic_id == 301 || magic_id == 302;
             for &id in &targets {
-                let r = &mut self.world.roles[id];
-                if heal > 0 && r.hp <= 0 && !is_revive {
+                let was_dead = self.world.roles[id].hp <= 0;
+                if heal > 0 && was_dead && !is_revive {
                     continue;
                 }
+                if is_revive && !was_dead {
+                    continue;
+                }
+                let r = &mut self.world.roles[id];
+                let prev = r.hp;
                 r.hp = (r.hp + heal).min(r.max_hp);
+                if r.hp != prev {
+                    if was_dead && is_revive {
+                        r.clear_status(0xFFFF);
+                        self.world.cure_role_poisons_by_level(&self.data, id, 3);
+                    }
+                    succeeded = true;
+                }
             }
         }
+        if !succeeded {
+            return Err(t(self, "无需施展此仙术", "無需施展此仙術", "No effect"));
+        }
+        let r = &mut self.world.roles[caster];
+        r.mp = (r.mp - m.cost_mp).max(0);
         let cn = self.role_display_name(caster);
         let tn = if m.target_all {
             t(self, "全队", "全隊", "Party")

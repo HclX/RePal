@@ -22,8 +22,9 @@ impl Game {
                 Flow::End(true)
             }
             "script_fail" => {
+                // Authentic SDLPAL 0x0041 (`script.c:1623-1628`): mark script failed and continue.
                 self.vmc.item_script_failed = true;
-                Flow::End(false)
+                Flow::Next
             }
             "pause_yield" => {
                 let len = self.prog.block(cur.label).map(|b| b.len()).unwrap_or(0) as u32;
@@ -36,18 +37,26 @@ impl Game {
                 let max = a[1];
                 if max <= 0 {
                     self.update_caller(caller, target);
+                    Flow::End(true)
                 } else {
                     let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
                     let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
                     if c < max {
                         self.world.script_counters.insert(key, c);
                         self.update_caller(caller, target);
+                        Flow::End(true)
                     } else {
                         self.world.script_counters.remove(&key);
-                        self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                        if auto {
+                            self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                            Flow::End(true)
+                        } else {
+                            // Authentic SDLPAL 0x0002 (`script.c:3231-3238`): once foreground repeat
+                            // count reaches `a[1]`, reset counter and continue to next instruction.
+                            Flow::Next
+                        }
                     }
                 }
-                Flow::End(true)
             }
             "replace_next_tick" => {
                 self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
@@ -201,7 +210,9 @@ impl Game {
             }
             "music_play" => {
                 self.world.music_track = a[0];
-                self.emit(HostCmd::PlayMusic { track: a[0], looped: a[1] == 0 });
+                // Authentic SDLPAL 0x0043 (`script.c:1647`): only `a[1] == 1` is non-looping;
+                // `a[1] == 0, 2, 3` (including fade-in) all loop.
+                self.emit(HostCmd::PlayMusic { track: a[0], looped: a[1] != 1 });
                 Flow::Next
             }
             "cd_or_midi_play" => {
@@ -232,7 +243,19 @@ impl Game {
                 if auto {
                     return Flow::Next;
                 }
-                Flow::Wait(Wait::Timeline(VecDeque::from([Tl::Sleep(1), Tl::FadeInIfNeeded])))
+                // Authentic SDLPAL 0x0005 (`script.c:3269-3296`): clear dialogue, optionally reset
+                // party standing frames if `a[2] != 0`, redraw, and delay `(a[1] ? a[1] : 1) * 60 ms`.
+                self.emit(HostCmd::HideDialogue);
+                if a[2] != 0 {
+                    for m in &mut self.world.party {
+                        m.frame = 0;
+                    }
+                }
+                let delay_ms = (if a[1] > 0 { a[1] } else { 1 }).clamp(1, 50) as u32 * 60;
+                Flow::Wait(Wait::Timeline(VecDeque::from([
+                    Tl::FadeInIfNeeded,
+                    Tl::Sleep(ms_to_ticks(delay_ms)),
+                ])))
             }
             "delay" => {
                 if auto {
@@ -277,23 +300,25 @@ impl Game {
                 Flow::Next
             }
             "party_set_dir_frame" => {
-                for m in &mut self.world.party {
-                    m.dir = (a[0] & 3) as u8;
-                    m.frame = a[1] as u8;
+                // Authentic SDLPAL 0x0015 (`script.c:732-739`): update party slot `a[2]` (default 0).
+                let dir = (a[0] & 3) as u8;
+                let frame = a[1] as u8;
+                let slot = a[2].max(0) as usize;
+                if let Some(m) = self.world.party.get_mut(slot) {
+                    m.dir = dir;
+                    m.frame = frame;
                 }
                 Flow::Next
             }
             "party_walk_step" => {
-                // SDLPAL 0x007E: (dx, dy, layer) — 3rd operand sets `gpGlobals->wLayer` (e.g. Blood Pool #186).
-                if ins.has & 0b100 != 0 || a[2] != 0 {
-                    self.world.party_layer = ins.s16(2);
-                }
+                // Authentic SDLPAL 0x006E (`script.c:2091-2113`): unconditionally set `wLayer` from
+                // operand 2 and preserve party facing direction while stepping by `(dx, dy)`.
+                self.world.party_layer = ins.s16(2);
                 let (dx, dy) = (ins.s16(0), ins.s16(1));
                 if dx != 0 || dy != 0 {
                     let lead = self.world.leader().clone();
                     let (nx, ny) = (lead.x + dx, lead.y + dy);
-                    let dir = direction_between(lead.x, lead.y, nx, ny);
-                    self.world.step_party_to(nx, ny, dir);
+                    self.world.step_party_to(nx, ny, lead.dir);
                 }
                 Flow::Next
             }
@@ -341,6 +366,15 @@ impl Game {
                     self.world.party = np;
                     if self.world.trail.is_empty() {
                         self.world.trail.push_front((prev.x, prev.y, prev.dir));
+                    }
+                    // Authentic SDLPAL 0x0075 (`script.c:2195-2196`): clear poisons and refresh equipment.
+                    for r in &mut self.world.roles {
+                        r.poisons.clear();
+                    }
+                    self.world.hero_poison_pos.clear();
+                    let rids: Vec<usize> = self.world.party.iter().map(|m| m.role_id as usize).collect();
+                    for rid in rids {
+                        self.recompute_equip_effects(rid);
                     }
                     self.sync_sprite_frames_auto();
                 }
@@ -425,8 +459,7 @@ impl Game {
             "scene_teleport_out" => {
                 let tele = self.world.current_scene().map(|s| s.teleport).unwrap_or(NO_LABEL);
                 if tele != NO_LABEL && !auto {
-                    let mut sub = Frame::new(ScriptPos::new(tele, 0), 0, Caller::None, false);
-                    sub.ignore_result = true;
+                    let sub = Frame::new(ScriptPos::new(tele, 0), 0, Caller::None, false);
                     Flow::Call(sub)
                 } else if ins.lbl[0] != NO_LABEL {
                     goto(ins.lbl[0])
@@ -528,6 +561,8 @@ impl Game {
             "npc_set_frame" => {
                 if let Some(e) = self.resolve_event(-1, ev_id).and_then(|id| self.world.event_mut(id)) {
                     e.current_frame = a[0];
+                    // Authentic SDLPAL 0x0014 (`script.c:728-729`): reset direction to kDirSouth (0).
+                    e.direction = 0;
                 }
                 if auto {
                     self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
@@ -650,7 +685,10 @@ impl Game {
                 Flow::Wait(Wait::WalkNpc { ev: id, gx, gy, spd, interval, leg_key, iter: 0, stall_iters: 0, cd: 0 })
             }
             "npc_chase_stop_ticks" => {
+                // Authentic SDLPAL 0x0062 (`script.c:1967-1973`): pause chasing and clear alert boost.
                 self.world.chase_disabled_ticks = a[0].max(0);
+                self.world.chase_alert_cycles = 0;
+                self.world.chase_alert_range = 1;
                 Flow::Next
             }
             "npc_chase_alert_range" => {
@@ -680,11 +718,24 @@ impl Game {
                 }
                 Flow::Next
             }
-            "npc_vanish_short" | "npc_vanish_ticks" => {
-                // SDLPAL 0x0052: default 800 frames (and only respawns once off-screen in tick_auto_scripts).
+            "npc_vanish_short" => {
+                // Authentic SDLPAL 0x004B (`script.c:1726-1731`): negative `sVanishTime = -15`
+                // keeps the event visible & solid while suppressing auto-script and touch triggers.
                 if let Some(e) = self.resolve_event(-1, ev_id).and_then(|id| self.world.event_mut(id)) {
-                    e.vanish_time = if name == "npc_vanish_short" { 15 } else { ins.arg_nz(0, 800) };
+                    e.vanish_time = -15;
                 }
+                Flow::Next
+            }
+            "npc_vanish_ticks" => {
+                // Authentic SDLPAL 0x0052 (`script.c:1794-1800`): negate `sState` (hide) and set
+                // positive `sVanishTime` (default 800); restored when `vanish_time == 0` and off-screen.
+                if let Some(e) = self.resolve_event(-1, ev_id).and_then(|id| self.world.event_mut(id)) {
+                    if e.state > 0 {
+                        e.state = -e.state;
+                    }
+                    e.vanish_time = ins.arg_nz(0, 800);
+                }
+                self.sync_obstacles(0);
                 Flow::Next
             }
             _ => self.step_rpg_opcode(fr, ins, name),

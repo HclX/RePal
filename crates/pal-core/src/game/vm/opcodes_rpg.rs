@@ -91,8 +91,20 @@ impl Game {
                 let ids = if all { self.world.party_role_ids() } else { vec![self.item_or_leader_role()] };
                 let mut revived = false;
                 for rid in ids {
-                    if let Some(r) = self.world.roles.get_mut(rid) {
-                        revived |= r.revive(tenths);
+                    let did_revive = self
+                        .world
+                        .roles
+                        .get_mut(rid)
+                        .map(|r| r.revive(tenths))
+                        .unwrap_or(false);
+                    if did_revive {
+                        // SDLPAL `script.c:1071-1075, 1091-1095`: cure poisons <= level 3 and clear
+                        // non-equipment statuses (<= 999) on revive.
+                        self.world.cure_role_poisons_by_level(&self.data, rid, 3);
+                        if let Some(r) = self.world.roles.get_mut(rid) {
+                            r.clear_status(0xFFFF);
+                        }
+                        revived = true;
                     }
                 }
                 if self.vmc.using_item && !revived {
@@ -162,8 +174,14 @@ impl Game {
                 Flow::Next
             }
             "camera_shake" => {
-                self.world.view.shake_ticks = ins.arg_nz(0, 16).clamp(8, 90);
-                self.world.view.shake_level = ins.arg_nz(1, 2).max(1);
+                // SDLPAL 0x0035 (`script.c:1521-1535`): `a[0] == 0` stops screen shake.
+                if a[0] == 0 {
+                    self.world.view.shake_ticks = 0;
+                    self.world.view.shake_level = 0;
+                } else {
+                    self.world.view.shake_ticks = a[0].clamp(1, 90);
+                    self.world.view.shake_level = ins.arg_nz(1, 4).max(1);
+                }
                 Flow::Next
             }
             "camera_pan" => {
@@ -197,7 +215,7 @@ impl Game {
                     for _ in 0..steps {
                         q.push_back(Tl::CamPanStep(dx, dy));
                         q.push_back(Tl::AutoTick);
-                        q.push_back(Tl::Sleep(2));
+                        q.push_back(Tl::Sleep(5));
                     }
                     Flow::Wait(Wait::Timeline(q))
                 }
@@ -455,7 +473,16 @@ impl Game {
                 let new_item = a[1] as u16;
                 let targets = self.target_roles(false, 0);
                 for rid in targets {
-                    self.world.roles[rid].equipment[slot] = new_item;
+                    let old = self.world.roles[rid].equipment[slot];
+                    if old != new_item {
+                        self.world.roles[rid].equipment[slot] = new_item;
+                        if new_item > 0 {
+                            self.world.remove_item(new_item, 1);
+                        }
+                        if old > 0 {
+                            self.world.add_item(old, 1);
+                        }
+                    }
                     self.recompute_equip_effects(rid);
                 }
                 Flow::Next
@@ -495,9 +522,18 @@ impl Game {
                 if count < min && ins.lbl[2] != NO_LABEL { goto(ins.lbl[2]) } else { Flow::Next }
             }
             "role_boost_attr_pct" => {
+                // SDLPAL 0x0030 (`script.c:1406-1427`): respect `a[2]` role operand and write to
+                // temporary `kBodyPartExtra` slot.
                 let pct = ins.s16(1);
-                for rid in self.target_roles(false, 0) {
-                    self.world.roles[rid].boost_attr_pct(a[0], pct);
+                let targets = if a[2] == 0 {
+                    self.target_roles(false, 0)
+                } else {
+                    vec![(a[2] - 1).max(0) as usize]
+                };
+                for rid in targets {
+                    if let Some(r) = self.world.roles.get_mut(rid) {
+                        r.boost_attr_pct(a[0], pct);
+                    }
                 }
                 Flow::Next
             }
@@ -509,14 +545,27 @@ impl Game {
             }
             "role_apply_poison" | "role_cure_poison_id" => {
                 let pid = a[1] as u16;
+                let is_beneficial_lv99 = self
+                    .data
+                    .poisons
+                    .get(&pid)
+                    .map(|p| p.poison_level >= 99)
+                    .unwrap_or_else(|| matches!(pid, 563 | 564));
                 for rid in self.target_roles(a[0] != 0, 0) {
-                    let r = &mut self.world.roles[rid];
                     if name == "role_apply_poison" {
-                        if pid > 0 && !r.poisons.contains(&pid) {
-                            r.apply_poison(pid);
-                            self.world.hero_poison_pos.remove(&(rid, pid));
+                        // SDLPAL 0x0029 (`script.c:1257-1285`): check `RandomLong(1, 100) > poison_resist`
+                        // (bypassing only for level-99 beneficial equipment regen poisons like 寿葫芦).
+                        let p_res = self.world.roles[rid].poison_resist();
+                        let resists = !is_beneficial_lv99 && self.world.rng.random_long(1, 100) <= p_res;
+                        if !resists {
+                            let r = &mut self.world.roles[rid];
+                            if pid > 0 && !r.poisons.contains(&pid) {
+                                r.apply_poison(pid);
+                                self.world.hero_poison_pos.remove(&(rid, pid));
+                            }
                         }
                     } else {
+                        let r = &mut self.world.roles[rid];
                         r.cure_poison(pid);
                         if pid == 0xFFFF {
                             self.world.hero_poison_pos.retain(|&(role, _), _| role != rid);
@@ -555,8 +604,12 @@ impl Game {
             }
             "role_set_status" => {
                 let turns = ins.arg_nz(1, 1);
+                let mut ok = true;
                 for rid in self.target_roles(false, 0) {
-                    self.world.roles[rid].statuses.insert(a[0] as u16, turns);
+                    ok &= self.world.roles[rid].set_status_sdlpal(a[0] as u16, turns);
+                }
+                if !ok {
+                    self.vmc.item_script_failed = true;
                 }
                 Flow::Next
             }
@@ -621,15 +674,20 @@ impl Game {
             "enemy_apply_poison" | "enemy_cure_poison" => {
                 let t = self.target_enemies(a[0] != 0);
                 let pid = a[1] as u16;
-                if let Some(b) = &mut self.battle {
+                if self.battle.is_some() {
                     for i in t {
-                        let e = &mut b.enemies[i];
                         if name == "enemy_apply_poison" {
-                            if pid > 0 && !e.poisons.contains(&pid) {
-                                e.poisons.push(pid);
-                                e.poison_pos.remove(&pid);
+                            // SDLPAL 0x0028 (`script.c:1193,1228`): `RandomLong(0, 9) >= wResistanceToSorcery`.
+                            let res = self.battle.as_ref().unwrap().enemies[i].resist_sorcery;
+                            if self.world.rng.random_long(0, 9) >= res {
+                                let e = &mut self.battle.as_mut().unwrap().enemies[i];
+                                if pid > 0 && !e.poisons.contains(&pid) {
+                                    e.poisons.push(pid);
+                                    e.poison_pos.remove(&pid);
+                                }
                             }
                         } else {
+                            let e = &mut self.battle.as_mut().unwrap().enemies[i];
                             e.poisons.retain(|&p| p != pid);
                             e.poison_pos.remove(&pid);
                         }
@@ -641,10 +699,14 @@ impl Game {
                 let t = self.target_enemies(false);
                 let turns = ins.arg_nz(1, 1);
                 let mut applied = false;
-                if let Some(b) = &mut self.battle {
+                if self.battle.is_some() {
                     for i in t {
-                        if !b.enemies[i].is_boss {
-                            b.enemies[i].statuses.insert(a[0] as u16, turns);
+                        // SDLPAL 0x002E (`script.c:1389`): `RandomLong(0, 9) > wResistanceToSorcery`.
+                        let res = self.battle.as_ref().unwrap().enemies[i].resist_sorcery;
+                        if self.world.rng.random_long(0, 9) > res {
+                            self.battle.as_mut().unwrap().enemies[i]
+                                .statuses
+                                .insert(a[0] as u16, turns);
                             applied = true;
                         }
                     }
@@ -705,9 +767,12 @@ impl Game {
                 }
             }
             "enemy_set_magic" => {
+                // SDLPAL 0x0067 (`script.c:2016-2023`): persist `magic_id` (keeping `0xFFFF` as
+                // "do nothing") and `magic_rate` (`0 -> 10`).
                 let t = self.target_enemies(false);
                 if let (Some(b), Some(&i)) = (&mut self.battle, t.first()) {
-                    b.enemies[i].selected_magic = if a[0] == 65535 { 0 } else { a[0] as u16 };
+                    b.enemies[i].magic_id = a[0] as u16;
+                    b.enemies[i].magic_rate = if a[1] == 0 { 10 } else { a[1] };
                 }
                 Flow::Next
             }
@@ -783,15 +848,29 @@ impl Game {
                 }
             }
             "enemy_morph" => {
+                // SDLPAL 0x009F (`script.c:2956-2981`): only morph when party not hidden and enemy
+                // is not Sleep/Paralyzed/Confused; preserve `old.hp` verbatim.
                 let t = self.target_enemies(false).first().copied();
                 let eid = if a[0] >= 398 { (a[0] - 397) as u16 } else { a[0].max(0) as u16 };
-                if let (Some(i), true) = (t, eid > 0) {
+                let can_morph = self
+                    .battle
+                    .as_ref()
+                    .and_then(|b| {
+                        let i = t?;
+                        let e = b.enemies.get(i)?;
+                        let blocked = b.party_hidden_turns > 0
+                            || e.statuses.get(&0).copied().unwrap_or(0) > 0
+                            || e.statuses.get(&1).copied().unwrap_or(0) > 0
+                            || e.statuses.get(&2).copied().unwrap_or(0) > 0;
+                        Some(!blocked)
+                    })
+                    .unwrap_or(false);
+                if let (Some(i), true, true) = (t, eid > 0, can_morph) {
                     if let Some(old) = self.battle.as_ref().and_then(|b| b.enemies.get(i)).cloned() {
-                        let ratio = if old.max_hp > 0 { old.hp as f64 / old.max_hp as f64 } else { 1.0 };
-                        let mut n = self.battle_enemy_template(eid, i);
+                        let mut n = self.battle_enemy_template_with_obj(eid, i, a[0]);
                         n.x = old.x;
                         n.y = old.y;
-                        n.hp = ((n.max_hp as f64 * ratio).round() as i32).max(1);
+                        n.hp = old.hp;
                         if let Some(slot) = self.battle.as_mut().and_then(|b| b.enemies.get_mut(i)) {
                             *slot = n;
                         }
@@ -799,35 +878,59 @@ impl Game {
                 }
                 Flow::Next
             }
-            "simulate_magic_role" | "throw_weapon_magic" => {
-                self.apply_magic_effect(a[0] as u16, name == "throw_weapon_magic", None);
+            "simulate_magic_role" => {
+                // SDLPAL 0x0042 (`script.c:1630-1640`): `PAL_BattleSimulateMagic(target, a[0], a[1])`.
+                let target_override = if a[2] > 0 { Some((a[2] - 1) as usize) } else { None };
+                self.battle_simulate_magic(a[0] as u16, a[1], target_override);
+                Flow::Next
+            }
+            "throw_weapon_magic" => {
+                // SDLPAL 0x0066 (`script.c:2007-2014`):
+                // `w = a[1] * 5 + caster_base_attack * RandomLong(0, 3)` -> `PAL_BattleSimulateMagic`.
+                let caster_role = self
+                    .battle
+                    .as_ref()
+                    .and_then(|b| b.heroes.get(b.active_hero))
+                    .map(|h| h.role)
+                    .unwrap_or_else(|| self.world.leader_role() as usize);
+                let base_atk = self
+                    .world
+                    .roles
+                    .get(caster_role)
+                    .map(|r| r.base_stats[0])
+                    .unwrap_or(0);
+                let w = a[1] * 5 + base_atk * self.world.rng.random_long(0, 3);
+                self.battle_simulate_magic(a[0] as u16, w, None);
                 Flow::Next
             }
             "magic_base_dmg_by_mp" => {
+                // SDLPAL 0x0057 (`script.c:1848-1857`): `mult = (a[1] == 0 ? 8 : a[1])`, allow 0 MP.
+                let mult = if a[1] == 0 { 8 } else { a[1] };
                 let rid = self.target_roles(false, 0).first().copied();
                 let used = match rid {
                     Some(r) => {
-                        let used = self.world.roles[r].mp.max(1);
+                        let used = self.world.roles[r].mp.max(0);
                         self.world.roles[r].mp = 0;
                         used
                     }
-                    None => 10,
+                    None => 0,
                 };
                 if let Some(b) = &mut self.battle {
-                    b.base_magic_dmg_override = Some(used * 8);
+                    b.base_magic_dmg_override = Some(used * mult);
                 } else {
-                    self.apply_magic_effect(a[0] as u16, false, Some(used * 8));
+                    self.battle_simulate_magic(a[0] as u16, used * mult, None);
                 }
                 Flow::Next
             }
             "magic_dmg_by_cash" => {
+                // SDLPAL 0x0088 (`script.c:2549-2557`): `spend = min(cash, 5000)`, `dmg = spend * 2 / 5`.
                 let spend = self.world.cash.min(5000);
                 self.world.cash -= spend;
-                let dmg = ((spend as f64 * 0.4).floor() as i32).max(50);
+                let dmg = (spend as i32) * 2 / 5;
                 if let Some(b) = &mut self.battle {
                     b.base_magic_dmg_override = Some(dmg);
                 } else {
-                    self.apply_magic_effect(a[0] as u16, false, Some(dmg));
+                    self.battle_simulate_magic(a[0] as u16, dmg, None);
                 }
                 Flow::Next
             }
@@ -838,29 +941,54 @@ impl Game {
                 Flow::Next
             }
             "collect_enemy_gourd" => {
+                // SDLPAL 0x0033 (`script.c:1437-1450`): check `enemy.collect_value != 0` and add to
+                // `world.collect_value` (no fabricated 35% HP check, no self-kill; script follows with 0x0060).
                 let t = self.target_enemies(false);
-                let mut ok = None;
-                if let (Some(b), Some(&i)) = (&mut self.battle, t.first()) {
-                    let e = &mut b.enemies[i];
-                    if !e.is_boss && e.hp <= 20.max((e.max_hp as f64 * 0.35).floor() as i32) {
-                        e.hp = 0;
-                        ok = Some(e.enemy_id.max(1));
-                    }
-                }
-                match ok {
-                    Some(id) => {
-                        self.world.gourd_essences.push(id);
-                        Flow::Next
-                    }
-                    None if ins.lbl[0] != NO_LABEL => goto(ins.lbl[0]),
-                    None => Flow::Next,
+                let cv = self
+                    .battle
+                    .as_ref()
+                    .and_then(|b| t.first().and_then(|&i| b.enemies.get(i)))
+                    .map(|e| e.collect_value)
+                    .unwrap_or(0);
+                if cv != 0 {
+                    self.world.collect_value = self.world.collect_value.saturating_add(cv.max(0) as u16);
+                    Flow::Next
+                } else if ins.lbl[0] != NO_LABEL {
+                    goto(ins.lbl[0])
+                } else {
+                    Flow::Next
                 }
             }
             "gourd_refine" => {
-                if !self.world.gourd_essences.is_empty() {
-                    self.world.gourd_essences.remove(0);
-                    let reward = if a[1] != 0 { a[1] as u16 } else { 58 };
-                    self.world.add_item(reward, 1);
+                // SDLPAL 0x0034 (`script.c:1452-1519`, `PAL_CLASSIC`):
+                // draw `i = RandomLong(1, collect_value).min(9)`, subtract `i`, grant `shops[0].items[i - 1]`.
+                if self.world.collect_value > 0 {
+                    let draw = self
+                        .world
+                        .rng
+                        .random_long(1, self.world.collect_value as i32)
+                        .clamp(1, 9) as u16;
+                    self.world.collect_value = self.world.collect_value.saturating_sub(draw);
+                    let idx = (draw - 1) as usize;
+                    let reward = self
+                        .data
+                        .shops
+                        .get(&0)
+                        .and_then(|s| s.items.get(idx))
+                        .map(|e| e.item_id)
+                        .unwrap_or(0);
+                    if reward > 0 {
+                        self.world.add_item(reward, 1);
+                        let iname = self.item_display_name(reward);
+                        if !iname.is_empty() && !auto {
+                            let msg = if self.world.lang.is_en() {
+                                format!("Refined {iname}!")
+                            } else {
+                                format!("{}「{iname}」", self.world.t("炼得", "煉得"))
+                            };
+                            self.emit(HostCmd::Toast(msg));
+                        }
+                    }
                     Flow::Next
                 } else if ins.lbl[0] != NO_LABEL {
                     goto(ins.lbl[0])
@@ -869,20 +997,47 @@ impl Game {
                 }
             }
             "battle_steal" => {
-                let div = ins.arg_nz(0, 1).max(1);
+                // SDLPAL 0x006A (`fight.c:5253-5297`):
+                // require `steal_count > 0 && (RandomLong(0, 10) <= a[0] || a[0] == 0)`.
+                // If `steal_item == 0`, steal `c = steal_count / RandomLong(2, 3)` cash and decrement `steal_count -= c`.
+                let steal_rate = a[0];
                 let t = self.target_enemies(false);
-                let mut gain = None;
+                let mut gain: Option<(u16, i32)> = None;
                 let mut pos = (112, 92);
-                if let (Some(b), Some(&i)) = (&mut self.battle, t.first()) {
-                    let e = &mut b.enemies[i];
-                    pos = (e.x, e.y);
-                    e.flash = 6;
-                    if e.steal_item > 0 && e.steal_count > 0 {
-                        e.steal_count -= 1;
-                        gain = Some((e.steal_item, 0));
-                    } else {
-                        let c = if e.cash != 0 { e.cash } else { 30 };
-                        gain = Some((0, (c / div).max(10)));
+                if let Some(&i) = t.first() {
+                    let (can_try, e_pos) = self
+                        .battle
+                        .as_ref()
+                        .and_then(|b| b.enemies.get(i))
+                        .map(|e| (e.steal_count > 0, (e.x, e.y)))
+                        .unwrap_or((false, pos));
+                    pos = e_pos;
+                    if let Some(b) = &mut self.battle {
+                        if let Some(e) = b.enemies.get_mut(i) {
+                            e.flash = 6;
+                        }
+                    }
+                    if can_try && (self.world.rng.random_long(0, 10) <= steal_rate || steal_rate == 0) {
+                        let (s_item, s_count) = self
+                            .battle
+                            .as_ref()
+                            .map(|b| (b.enemies[i].steal_item, b.enemies[i].steal_count))
+                            .unwrap_or((0, 0));
+                        if s_item == 0 {
+                            let div = self.world.rng.random_long(2, 3);
+                            let c = s_count / div;
+                            if let Some(b) = &mut self.battle {
+                                b.enemies[i].steal_count -= c;
+                            }
+                            if c > 0 {
+                                gain = Some((0, c));
+                            }
+                        } else {
+                            if let Some(b) = &mut self.battle {
+                                b.enemies[i].steal_count -= 1;
+                            }
+                            gain = Some((s_item, 0));
+                        }
                     }
                 }
                 match gain {
@@ -892,11 +1047,7 @@ impl Game {
                         let msg = if self.world.lang.is_en() {
                             format!("Stole {item_name}!")
                         } else {
-                            if self.world.lang.is_en() {
-                                format!("Stole [{item_name}]!")
-                            } else {
-                                format!("{}「{item_name}」", self.world.t("偷得", "偷得"))
-                            }
+                            format!("{}「{item_name}」", self.world.t("偷得", "偷得"))
                         };
                         if let Some(b) = &mut self.battle {
                             b.spell_banner = Some(msg.clone());
@@ -904,7 +1055,7 @@ impl Game {
                             b.float(pos.0, pos.1 - 32, msg, [0xff, 0xd1, 0x66]);
                         }
                     }
-                    Some((_, cash)) => {
+                    Some((_, cash)) if cash > 0 => {
                         self.world.add_cash(cash);
                         let msg = if self.world.lang.is_en() {
                             format!("Stole {cash} Wen!")
@@ -917,7 +1068,7 @@ impl Game {
                             b.float(pos.0, pos.1 - 32, msg, [0xff, 0xd1, 0x66]);
                         }
                     }
-                    None => {}
+                    _ => {}
                 }
                 Flow::Next
             }
@@ -933,8 +1084,9 @@ impl Game {
                 Flow::Next
             }
             "battle_flee_nonboss" => {
-                let boss = self.battle.as_ref().map(|b| b.enemies.iter().any(|e| e.hp > 0 && e.is_boss)).unwrap_or(false);
-                if !boss {
+                // SDLPAL 0x006C (`script.c`): gated by `!g_Battle.fIsBoss` (`b.can_flee`).
+                let can_flee = self.battle.as_ref().map(|b| b.can_flee).unwrap_or(false);
+                if can_flee {
                     if let Some(b) = &mut self.battle {
                         b.outcome = Some(BattleOutcome::Flee);
                         b.active = false;
@@ -978,10 +1130,9 @@ impl Game {
                 Flow::Next
             }
             "battle_change_sprite" => {
-                if a[0] > 0 {
-                    for rid in self.target_roles(false, 0) {
-                        self.world.roles[rid].battle_sprite_f = a[0] as u16;
-                    }
+                // SDLPAL 0x0031 (`script.c:1429-1435`): temporary battle-only sprite in `kBodyPartExtra`.
+                for rid in self.target_roles(false, 0) {
+                    self.world.roles[rid].set_extra_battle_sprite(Some(a[0] as u16));
                 }
                 Flow::Next
             }
@@ -990,15 +1141,30 @@ impl Game {
                 Flow::Next
             }
             "object_set_script" => {
-                // Operand 1 is the new script address (the decompiler's jump mask marks slot 2).
+                // SDLPAL 0x0090 (`script.c:2607-2613`): `rgObject[a[0]].rgwData[2 + a[2]] = a[1]`.
                 let lbl = if a[1] > 0 { self.prog.intern(&format!("s_{:04x}", a[1])) } else { NO_LABEL };
-                self.world.object_scripts.insert(a[0], lbl);
-                // Also update any live battle enemy sharing this object ID (#185).
+                let slot_off = a[2];
+                let next_pos = if lbl != NO_LABEL { ScriptPos::new(lbl, 0) } else { ScriptPos::NONE };
+                if slot_off == 0 {
+                    self.world.object_scripts.insert(a[0], lbl);
+                    if self.data.magics.contains_key(&(a[0] as u16)) {
+                        if lbl != NO_LABEL {
+                            self.world.magic_script_pos.insert(a[0] as u16, next_pos);
+                        } else {
+                            self.world.magic_script_pos.remove(&(a[0] as u16));
+                        }
+                    }
+                }
+                // Update any live battle enemy sharing this object ID (#185).
                 if let Some(b) = &mut self.battle {
-                    let next_pos = if lbl != NO_LABEL { ScriptPos::new(lbl, 0) } else { ScriptPos::NONE };
                     for e in &mut b.enemies {
                         if e.obj_id == a[0] {
-                            e.script_pre_turn = next_pos;
+                            match slot_off {
+                                0 => e.script_pre_turn = next_pos,
+                                1 => e.script_post_battle = lbl,
+                                2 => e.script_in_turn = next_pos,
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -1084,7 +1250,8 @@ impl Game {
                 Flow::Next
             }
             "color_fade" => {
-                self.world.palette_id = a[0];
+                // SDLPAL 0x008C (`script.c:2584-2591`): fades from/to a color index; must NOT
+                // overwrite `world.palette_id`.
                 self.world.view.fade_alpha = 0.0;
                 self.vmc.need_fade_in = false;
                 Flow::Next
@@ -1126,6 +1293,97 @@ impl Game {
                 Flow::End(false)
             }
             _ => Flow::Next,
+        }
+    }
+
+    /// Authentic SDLPAL `PAL_BattleSimulateMagic` (`fight.c:5301-5400`) used by `0x0066`
+    /// (`throw_weapon_magic`) and `0x0042` (`simulate_magic_role`).
+    fn battle_simulate_magic(
+        &mut self,
+        magic_id: u16,
+        base_strength: i32,
+        target_override: Option<usize>,
+    ) {
+        let Some(b_check) = self.battle.as_ref() else {
+            return;
+        };
+        if !b_check.active {
+            return;
+        }
+        let m = self.data.magics.get(&magic_id).cloned();
+        let (base_dmg, elem_id, target_all) = m
+            .as_ref()
+            .map(|m| (m.base_damage, m.elemental, m.target_all))
+            .unwrap_or((0, 0, false));
+        if base_dmg <= 0 && base_strength <= 0 {
+            return;
+        }
+        let targets: Vec<usize> = {
+            let b = self.battle.as_ref().unwrap();
+            if target_all {
+                (0..b.enemies.len()).filter(|&i| b.enemies[i].hp > 0).collect()
+            } else {
+                let pick = target_override
+                    .filter(|&ti| b.enemies.get(ti).map(|e| e.hp > 0).unwrap_or(false))
+                    .or_else(|| {
+                        let cur = b.current_target_enemy;
+                        b.enemies.get(cur).filter(|e| e.hp > 0).map(|_| cur)
+                    })
+                    .or_else(|| b.enemies.iter().position(|e| e.hp > 0));
+                pick.into_iter().collect()
+            }
+        };
+        let elem_idx = if (1..=5).contains(&elem_id) {
+            Some((elem_id - 1) as usize)
+        } else {
+            None
+        };
+        let field_eff = self
+            .data
+            .battlefields
+            .get(&(self.world.battlefield_id.max(0) as u16))
+            .and_then(|bf| bf.get("elem_effect"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| elem_idx.and_then(|ei| arr.get(ei)))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        let mut death_sfx = 0;
+        for i in targets {
+            let (e_def, e_elem_res, e_poison_res) = {
+                let e = &self.battle.as_ref().unwrap().enemies[i];
+                (
+                    e.defense,
+                    elem_idx.map(|ei| e.resist_elem[ei]).unwrap_or(0),
+                    e.resist_poison,
+                )
+            };
+            let dmg = crate::battle::sdlpal_calc_magic_damage(
+                base_dmg,
+                base_strength,
+                e_def,
+                elem_id,
+                e_elem_res,
+                e_poison_res,
+                1,
+                field_eff,
+                &mut self.world.rng,
+            )
+            .max(0);
+            let b = self.battle.as_mut().unwrap();
+            let e = &mut b.enemies[i];
+            let was_alive = e.hp > 0;
+            e.hp = (e.hp - dmg).max(0);
+            e.flash = 6;
+            e.pose = super::super::battle::EnemyPose::Hurt;
+            e.pose_ticks = 8;
+            if was_alive && e.hp == 0 && e.sfx_death > 0 {
+                death_sfx = e.sfx_death;
+            }
+            let (ex, ey) = (e.x, e.y);
+            b.float(ex, ey - 30, format!("-{dmg}"), [0xff, 0xd1, 0x66]);
+        }
+        if death_sfx > 0 {
+            self.emit(HostCmd::PlaySfx(death_sfx));
         }
     }
 }

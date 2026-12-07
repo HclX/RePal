@@ -15,7 +15,9 @@ impl Game {
     ) -> bool {
         *guard += 1;
         if *guard > 1024 {
-            self.world.leader_mut().frame = 0;
+            for m in &mut self.world.party {
+                m.frame = 0;
+            }
             return true;
         }
         let lead = self.world.leader().clone();
@@ -27,6 +29,12 @@ impl Game {
             if ride > 0 {
                 let step_dx = gx - lead.x;
                 let step_dy = gy - lead.y;
+                // Authentic SDLPAL `PAL_PartyRideEventObject` (`script.c:282-290`): update
+                // `rgTrail` on each step so followers never snap back after dismounting.
+                self.world.trail.push_front((gx, gy, lead.dir));
+                if self.world.trail.len() > 24 {
+                    self.world.trail.pop_back();
+                }
                 for m in &mut self.world.party {
                     m.x += step_dx;
                     m.y += step_dy;
@@ -40,7 +48,9 @@ impl Game {
             } else {
                 self.world.step_party_to(gx, gy, lead.dir);
             }
-            self.world.leader_mut().frame = 0;
+            for m in &mut self.world.party {
+                m.frame = 0;
+            }
             return true;
         }
         let dir = direction_between(lead.x, lead.y, gx, gy);
@@ -49,6 +59,10 @@ impl Game {
         let sx = lead.x + step_dx;
         let sy = lead.y + step_dy;
         if ride > 0 {
+            self.world.trail.push_front((sx, sy, dir));
+            if self.world.trail.len() > 24 {
+                self.world.trail.pop_back();
+            }
             for m in &mut self.world.party {
                 m.x += step_dx;
                 m.y += step_dy;
@@ -357,7 +371,9 @@ impl Game {
                     }
                 }
             }
-            if mp != 0 {
+            if mp != 0 && r.hp > 0 {
+                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`): KO'd roles (`hp <= 0`)
+                // cannot gain or lose MP.
                 let prev = r.mp;
                 r.mp = (r.mp + mp).max(0).min(r.max_mp);
                 if r.mp != prev {
@@ -383,48 +399,6 @@ impl Game {
                     self.emit(HostCmd::Toast(parts.join("  ")));
                 }
             }
-        }
-    }
-
-    pub(super) fn apply_magic_effect(&mut self, magic_id: u16, is_throw: bool, dmg_override: Option<i32>) {
-        let magic = self.data.magics.get(&magic_id).cloned();
-        let base = dmg_override.unwrap_or_else(|| {
-            let b = magic.as_ref().map(|m| m.base_damage).unwrap_or(0);
-            if b != 0 { b.abs() } else { 35 }
-        });
-        if let Some(m) = &magic {
-            if !m.target_enemy && !is_throw {
-                self.apply_role_heal(m.target_all, base, 0);
-                return;
-            }
-        }
-        let targets = self.target_enemies(magic.as_ref().map(|m| m.target_all).unwrap_or(false));
-        let caster = self.target_roles(false, 0).first().copied();
-        let mag_pow = caster
-            .and_then(|c| self.world.roles.get(c))
-            .map(|r| r.stats[1])
-            .filter(|&p| p != 0)
-            .unwrap_or(20);
-        let mut death_sfx = 0;
-        if let Some(b) = &mut self.battle {
-            for i in targets {
-                let en = &mut b.enemies[i];
-                let was_alive = en.hp > 0;
-                let def = if en.defense != 0 { en.defense } else { 10 };
-                let dmg = (base + (mag_pow as f64 * 1.2).floor() as i32 - (def as f64 * 0.4).floor() as i32).max(1);
-                en.hp = (en.hp - dmg).max(0);
-                en.flash = 6;
-                en.pose = super::super::battle::EnemyPose::Hurt;
-                en.pose_ticks = 8;
-                if was_alive && en.hp == 0 && en.sfx_death > 0 {
-                    death_sfx = en.sfx_death;
-                }
-                let (ex, ey) = (en.x, en.y);
-                b.float(ex, ey - 30, format!("-{dmg}"), [0xff, 0xd1, 0x66]);
-            }
-        }
-        if death_sfx > 0 {
-            self.emit(HostCmd::PlaySfx(death_sfx));
         }
     }
 
@@ -544,13 +518,40 @@ impl Game {
             }
         }
         let lead = self.world.leader().clone();
+        let cam = crate::render::compute_camera(lead.x, lead.y, 320, 200);
         for id in self.world.current_event_ids() {
             let Some(ev) = self.world.event(id) else { continue };
-            if ev.vanish_time > 0 {
-                let on_screen = (ev.x - lead.x).abs() < 160 && (ev.y - lead.y).abs() < 110;
+            let off_screen = ev.x < cam.cam_x
+                || ev.x > cam.cam_x + 320
+                || ev.y < cam.cam_y
+                || ev.y > cam.cam_y + 320;
+            if ev.vanish_time < 0 {
+                // Authentic SDLPAL `play.c:87-94`: negative `sVanishTime` (`0x004B`) increments
+                // unconditionally toward 0 even on-screen, skipping auto-script and triggers.
                 if let Some(ev) = self.world.event_mut(id) {
-                    if ev.vanish_time > 1 || !on_screen {
+                    ev.vanish_time += 1;
+                }
+                continue;
+            }
+            if ev.vanish_time > 0 {
+                if let Some(ev) = self.world.event_mut(id) {
+                    if ev.state < 0 {
+                        // Authentic SDLPAL `play.c:92`: decrement toward 0; respawn happens
+                        // once `vanish_time == 0` AND off-screen below.
                         ev.vanish_time -= 1;
+                    } else if ev.vanish_time > 1 || off_screen {
+                        // Legacy compatibility when `vanish_time > 0` without negated `state`.
+                        ev.vanish_time -= 1;
+                    }
+                }
+                continue;
+            }
+            if ev.state < 0 {
+                // Authentic SDLPAL `play.c:96-106`: hidden event (`0x0052`) restores once off-screen.
+                if off_screen {
+                    if let Some(ev) = self.world.event_mut(id) {
+                        ev.state = ev.state.abs();
+                        ev.current_frame = 0;
                     }
                 }
                 continue;
@@ -562,20 +563,53 @@ impl Game {
                 if self.loading_scene {
                     return;
                 }
+                let lead_now = self.world.leader().clone();
                 let Some(ev) = self.world.event(id) else { continue };
                 if self.fg.is_none()
                     && !self.battle_active()
                     && (ev.x != px || ev.y != py)
                     && ev.state > 0
-                    && ev.vanish_time <= 0
+                    && ev.vanish_time == 0
                     && !ev.trigger.is_none()
                     && ev.trigger_mode >= 4
                 {
-                    let iso = (ev.x - lead.x).abs() + (ev.y - lead.y).abs() * 2;
+                    let iso = (ev.x - lead_now.x).abs() + (ev.y - lead_now.y).abs() * 2;
                     if iso < (ev.trigger_mode - 4) * 32 + 16 {
                         self.sync_obstacles(0);
+                        self.face_event_on_touch(id);
                         self.trigger_event(id);
                         return;
+                    }
+                }
+            }
+            // Authentic SDLPAL `play.c:197-232`: if a solid visible NPC ends its step overlapping
+            // the player (`|dx| + |dy|*2 <= 12`), nudge the player 1 half-tile in the first
+            // unblocked direction starting from `(ev.direction + 1) % 4`.
+            if self.fg.is_none() && !self.battle_active() {
+                let lead_now = self.world.leader().clone();
+                if let Some((ev_x, ev_y, ev_dir)) = self.world.event(id).and_then(|ev| {
+                    if ev.state >= 2 && ev.vanish_time <= 0 && ev.sprite_id != 0 {
+                        Some((ev.x, ev.y, ev.direction))
+                    } else {
+                        None
+                    }
+                }) {
+                    if (ev_x - lead_now.x).abs() + (ev_y - lead_now.y).abs() * 2 <= 12 {
+                        self.sync_obstacles(0);
+                        let mut w_dir = (ev_dir + 1).rem_euclid(4) as u8;
+                        for _ in 0..4 {
+                            let (dx, dy) = STEP_DELTAS[w_dir as usize];
+                            let (nx, ny) = (lead_now.x + dx, lead_now.y + dy);
+                            let (hx, hy, hh) = crate::isometric::world_to_half_tile(nx, ny);
+                            if nx >= 0 && ny >= 0 && !self.grid.is_blocked(hx, hy, hh) {
+                                self.world.step_party_to(nx, ny, lead_now.dir);
+                                for m in &mut self.world.party {
+                                    m.frame = 0;
+                                }
+                                break;
+                            }
+                            w_dir = (w_dir + 1) & 3;
+                        }
                     }
                 }
             }

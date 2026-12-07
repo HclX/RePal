@@ -349,7 +349,8 @@ fn issue188_coop_deducts_mp_and_consumes_party_round() {
     assert!(prompted);
     assert_eq!(h.game.battle.as_ref().unwrap().prompting, Some(0));
 
-    // Hero 0 chooses Coop -> must immediately execute (NOT prompt Hero 1) and deduct MP from Hero 0.
+    // Hero 0 chooses Coop -> must immediately execute (NOT prompt Hero 1) and deduct HP (not MP)
+    // from all healthy contributing party members (SDLPAL `fight.c:3954-3978`).
     assert!(h.game.battle_command(BattleCmd::Coop { target: 0 }));
     let (prompted_next, _) = step_battle_until_prompt_or_end(&mut h, 2000);
     assert!(prompted_next);
@@ -359,9 +360,14 @@ fn issue188_coop_deducts_mp_and_consumes_party_round() {
         "Coop must consume the whole party's round and return to Hero 0 on the next round"
     );
     assert!(
-        h.game.world.roles[0].mp < 100,
-        "Coop must deduct MP from the initiating hero, mp={}",
-        h.game.world.roles[0].mp
+        h.game.world.roles[0].hp < 500 && h.game.world.roles[1].hp < 500,
+        "Coop must deduct HP from all healthy contributors, hp0={} hp1={}",
+        h.game.world.roles[0].hp,
+        h.game.world.roles[1].hp
+    );
+    assert_eq!(
+        h.game.world.roles[0].mp, 100,
+        "Authentic SDLPAL Coop costs party HP, not MP"
     );
 }
 

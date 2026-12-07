@@ -50,7 +50,7 @@ impl Game {
                 let atk = self.world.roles[role].stats[0];
 
                 if confused {
-                    // SDLPAL: Confused hero attacks a random alive party member!
+                    // SDLPAL (`fight.c:3760-3840`): Confused hero attacks a random OTHER alive party member.
                     {
                         let b = self.battle.as_mut().unwrap();
                         b.heroes[h].lunge = (0, 0);
@@ -58,7 +58,9 @@ impl Game {
                         b.heroes[h].pose_ticks = 6;
                     }
                     let hero_roles: Vec<usize> = self.battle.as_ref().unwrap().heroes.iter().map(|hh| hh.role).collect();
-                    let allies: Vec<usize> = (0..hero_roles.len()).filter(|&i| self.role_alive(hero_roles[i])).collect();
+                    let allies: Vec<usize> = (0..hero_roles.len())
+                        .filter(|&i| i != h && self.role_alive(hero_roles[i]))
+                        .collect();
                     if !allies.is_empty() {
                         let pick = allies[self.world.rng.below(allies.len() as u32) as usize];
                         let (t_role, tx, ty, defending) = {
@@ -70,7 +72,6 @@ impl Game {
                         let dmg = sdlpal_hero_attack_mate(atk, def, defending, protect);
                         let rr = &mut self.world.roles[t_role];
                         rr.hp = (rr.hp - dmg).max(0);
-                        rr.statuses.remove(&STATUS_SLEEP);
                         let b = self.battle.as_mut().unwrap();
                         b.heroes[pick].flash = 6;
                         b.heroes[pick].pose = HeroPose::Hurt;
@@ -81,55 +82,112 @@ impl Game {
                     return None;
                 }
 
+                let attack_all = self.world.roles[role].attack_all;
                 let hits = calc_hero_attack_hits(dual);
                 let mut death_sfx = 0;
-                for hit_i in 0..hits {
-                    let idx = {
-                        let b = self.battle.as_mut().unwrap();
-                        b.heroes[h].lunge = (0, 0);
-                        b.heroes[h].pose = HeroPose::AttackSlash;
-                        b.heroes[h].pose_ticks = 7;
-                        if b.enemies.get(target).map(|e| e.hp > 0).unwrap_or(false) {
-                            Some(target)
-                        } else {
-                            b.first_alive_enemy()
+                if attack_all {
+                    // Authentic SDLPAL `PAL_PlayerCanAttackAll` (`fight.c:3676-3749`):
+                    // Hit alive enemies in slot order `[2, 1, 0, 4, 3]` with `division = 1, 2, 4, 8, 16`,
+                    // single shared crit roll (`1/6` or Bravery `*= 3`, no Li Xiaoyao 2x bonus), compatible with DualAttack.
+                    for hit_i in 0..hits {
+                        {
+                            let b = self.battle.as_mut().unwrap();
+                            b.heroes[h].lunge = (0, 0);
+                            b.heroes[h].pose = HeroPose::AttackSlash;
+                            b.heroes[h].pose_ticks = 7;
                         }
-                    };
-                    if let Some(t) = idx {
-                        let (e_def, e_res_phys) = {
-                            let e = &self.battle.as_ref().unwrap().enemies[t];
-                            (e.defense, e.resist_phys)
+                        let is_crit = self.world.rng.random_long(0, 5) == 0 || bravery;
+                        let mut division = 1i32;
+                        for t in ATTACK_ALL_ORDER {
+                            let enemy_stats = {
+                                let b = self.battle.as_ref().unwrap();
+                                b.enemies
+                                    .get(t)
+                                    .filter(|e| e.hp > 0)
+                                    .map(|e| (e.defense, e.resist_phys))
+                            };
+                            let Some((e_def, e_res_phys)) = enemy_stats else {
+                                continue;
+                            };
+                            let dmg = sdlpal_hero_attack_all_hit(
+                                atk,
+                                e_def,
+                                e_res_phys,
+                                is_crit,
+                                division,
+                            );
+                            let b = self.battle.as_mut().unwrap();
+                            b.current_target_enemy = t;
+                            let e = &mut b.enemies[t];
+                            let was_alive = e.hp > 0;
+                            e.hp = (e.hp - dmg).max(0);
+                            e.flash = 6;
+                            e.pose = EnemyPose::Hurt;
+                            e.pose_ticks = 8;
+                            if was_alive && e.hp == 0 && e.sfx_death > 0 {
+                                death_sfx = e.sfx_death;
+                            }
+                            if is_crit {
+                                b.shake_ticks = 6;
+                                b.shake_level = 2;
+                            }
+                            let (ex, ey) = (e.x, e.y);
+                            let color = if is_crit { GOLD } else { RED };
+                            b.cur_actor = format!("hero#{h}");
+                            b.cur_action = "attack".to_string();
+                            b.cur_skill.clear();
+                            b.float(ex, ey - 30 - hit_i * 12, format!("-{dmg}"), color);
+                            division *= 2;
+                        }
+                    }
+                } else {
+                    for hit_i in 0..hits {
+                        let idx = {
+                            let b = self.battle.as_mut().unwrap();
+                            b.heroes[h].lunge = (0, 0);
+                            b.heroes[h].pose = HeroPose::AttackSlash;
+                            b.heroes[h].pose_ticks = 7;
+                            if b.enemies.get(target).map(|e| e.hp > 0).unwrap_or(false) {
+                                Some(target)
+                            } else {
+                                b.first_alive_enemy()
+                            }
                         };
-                        let (dmg, is_crit) = sdlpal_hero_physical_hit(
-                            atk,
-                            e_def,
-                            e_res_phys,
-                            role,
-                            bravery,
-                            &mut self.world.rng,
-                        );
-                        let b = self.battle.as_mut().unwrap();
-                        b.current_target_enemy = t;
-                        let e = &mut b.enemies[t];
-                        let was_alive = e.hp > 0;
-                        e.hp = (e.hp - dmg).max(0);
-                        e.statuses.remove(&STATUS_SLEEP);
-                        e.flash = 6;
-                        e.pose = EnemyPose::Hurt;
-                        e.pose_ticks = 8;
-                        if was_alive && e.hp == 0 && e.sfx_death > 0 {
-                            death_sfx = e.sfx_death;
+                        if let Some(t) = idx {
+                            let (e_def, e_res_phys) = {
+                                let e = &self.battle.as_ref().unwrap().enemies[t];
+                                (e.defense, e.resist_phys)
+                            };
+                            let (dmg, is_crit) = sdlpal_hero_physical_hit(
+                                atk,
+                                e_def,
+                                e_res_phys,
+                                role,
+                                bravery,
+                                &mut self.world.rng,
+                            );
+                            let b = self.battle.as_mut().unwrap();
+                            b.current_target_enemy = t;
+                            let e = &mut b.enemies[t];
+                            let was_alive = e.hp > 0;
+                            e.hp = (e.hp - dmg).max(0);
+                            e.flash = 6;
+                            e.pose = EnemyPose::Hurt;
+                            e.pose_ticks = 8;
+                            if was_alive && e.hp == 0 && e.sfx_death > 0 {
+                                death_sfx = e.sfx_death;
+                            }
+                            if is_crit {
+                                b.shake_ticks = 6;
+                                b.shake_level = 2;
+                            }
+                            let (ex, ey) = (e.x, e.y);
+                            let color = if is_crit { GOLD } else { RED };
+                            b.cur_actor = format!("hero#{h}");
+                            b.cur_action = "attack".to_string();
+                            b.cur_skill.clear();
+                            b.float(ex, ey - 30 - hit_i * 12, format!("-{dmg}"), color);
                         }
-                        if is_crit {
-                            b.shake_ticks = 6;
-                            b.shake_level = 2;
-                        }
-                        let (ex, ey) = (e.x, e.y);
-                        let color = if is_crit { GOLD } else { RED };
-                        b.cur_actor = format!("hero#{h}");
-                        b.cur_action = "attack".to_string();
-                        b.cur_skill.clear();
-                        b.float(ex, ey - 30 - hit_i * 12, format!("-{dmg}"), color);
                     }
                 }
                 if death_sfx > 0 {
@@ -289,28 +347,28 @@ impl Game {
         None
     }
 
-    /// Authentic SDLPAL Coop Magic (`kBattleActionCoopMagic`): all alive party members strike in unison!
-    fn battle_coop(&mut self, h: usize, role: usize, target: usize, stage: u8) -> Option<u8> {
+    /// Authentic SDLPAL Coop Magic (`kBattleActionCoopMagic`, `fight.c:3364-3379, 3954-4043`):
+    /// requires healthy initiator & >=2 healthy allies, deducts `m.cost_mp` from each contributor's
+    /// HP (clamped `>= 1`, 0 MP cost), and downgrades to normal attack before setting `this_turn_coop`.
+    pub(super) fn battle_coop(&mut self, h: usize, role: usize, target: usize, stage: u8) -> Option<u8> {
         let coop_id = self.world.roles.get(role).map(|r| r.coop_magic).unwrap_or(0);
         let m = self.data.magics.get(&coop_id).cloned();
-        let alive_heroes: Vec<usize> = {
-            let b = self.battle.as_ref().unwrap();
-            (0..b.heroes.len())
-                .filter(|&i| self.role_alive(b.heroes[i].role))
-                .collect()
-        };
-        if alive_heroes.len() < 2 || coop_id == 0 || m.is_none() {
-            // Fallback to normal physical attack if party dropped to 1 hero before execution.
-            return self.battle_hero_action(h, BattleCmd::Attack { target }, stage);
+        if stage == 0 {
+            let contributors = self.battle_coop_contributors();
+            if contributors.len() < 2 || !contributors.contains(&h) || coop_id == 0 || m.is_none() {
+                // Fallback to normal physical attack without setting `this_turn_coop = true`.
+                return self.battle_hero_action(h, BattleCmd::Attack { target }, stage);
+            }
+            let b = self.battle.as_mut().unwrap();
+            b.this_turn_coop = true;
+            b.coop_contributors = contributors;
         }
-        let m = m.unwrap();
-        let cost_mp = m.cost_mp.max(15);
+        let Some(m) = m else {
+            return None;
+        };
+        let contributors = self.battle.as_ref().unwrap().coop_contributors.clone();
         match stage {
             0 => {
-                if self.world.roles[role].mp < cost_mp {
-                    return self.battle_hero_action(h, BattleCmd::Attack { target }, stage);
-                }
-                self.world.roles[role].mp = (self.world.roles[role].mp - cost_mp).max(0);
                 let spell_name = self.magic_display_name(coop_id);
                 let actor_name = self.role_display_name(role);
                 {
@@ -322,7 +380,7 @@ impl Game {
                     let b = self.battle.as_mut().unwrap();
                     b.set_banner(format!("hero#{h}:{actor_name}"), "coop", label, 40);
                     b.dim_bg = true;
-                    for &hi in &alive_heroes {
+                    for &hi in &contributors {
                         b.heroes[hi].lunge = (-14, -8);
                         b.heroes[hi].pose = HeroPose::CastPrep;
                         b.heroes[hi].pose_ticks = 18;
@@ -341,7 +399,7 @@ impl Game {
             1..=14 => {
                 let frame = (stage - 1) as u16;
                 let b = self.battle.as_mut().unwrap();
-                for &hi in &alive_heroes {
+                for &hi in &contributors {
                     b.heroes[hi].pose = if stage >= 6 {
                         HeroPose::CastRelease
                     } else {
@@ -369,8 +427,17 @@ impl Game {
                 Some(stage + 1)
             }
             15 => {
-                // Combined party power: sum of (attack + magic_power) across all participating allies
-                let combined_power: i32 = alive_heroes
+                // SDLPAL `fight.c:3954-3968`: deduct `m.cost_mp` from HP (clamped >= 1) of each
+                // healthy contributor (0 MP cost).
+                let hp_cost = m.cost_mp.max(0);
+                for &hi in &contributors {
+                    let rid = self.battle.as_ref().unwrap().heroes[hi].role;
+                    if let Some(r) = self.world.roles.get_mut(rid) {
+                        r.hp = (r.hp - hp_cost).max(1);
+                    }
+                }
+                // Combined party power: sum of (attack + magic_power) across healthy contributors
+                let combined_power: i32 = contributors
                     .iter()
                     .filter_map(|&hi| {
                         let rid = self.battle.as_ref().unwrap().heroes[hi].role;
@@ -390,7 +457,7 @@ impl Game {
                     b.dim_bg = false;
                     b.shake_ticks = 12;
                     b.shake_level = 3;
-                    for &hi in &alive_heroes {
+                    for &hi in &contributors {
                         b.heroes[hi].lunge = (0, 0);
                         b.heroes[hi].pose = HeroPose::AttackSlash;
                         b.heroes[hi].pose_ticks = 8;
@@ -557,21 +624,11 @@ impl Game {
                 self.world.roles[role].mp = (self.world.roles[role].mp - m.cost_mp).max(0);
                 let mut death_sfx = 0;
                 if !m.target_enemy {
-                    let has_revive_op = |lbl| {
-                        self.prog
-                            .block(lbl)
-                            .map(|steps| steps.iter().any(|s| s.op == 0x0022))
-                            .unwrap_or(false)
-                    };
-                    let is_revive = magic_id == 301
-                        || magic_id == 302
-                        || has_revive_op(use_l)
-                        || has_revive_op(succ_l);
-                    // Only heal when the spell actually has healing power or is a revive spell;
-                    // utility/buff spells (金蝉脱壳, 梦蛇, 净衣咒, 金刚咒, etc.) have base_damage == 0
-                    // and execute via `script_success` / `script_use` without healing the party.
-                    if m.base_damage != 0 || is_revive {
-                        let heal = (base.abs() + mag_pow * 2).max(35);
+                    // Authentic SDLPAL (`fight.c:4196-4244`): defensive/healing/revive spells
+                    // execute exclusively via `script_use` / `script_success`. Only fall back when
+                    // a synthetic spell has neither script attached.
+                    if use_l == NO_LABEL && succ_l == NO_LABEL && m.base_damage != 0 {
+                        let heal = base.abs().max(1);
                         let b = self.battle.as_ref().unwrap();
                         let heroes: Vec<(usize, i32, i32)> = if m.target_all {
                             b.heroes.iter().map(|x| (x.role, x.x, x.y)).collect()
@@ -581,7 +638,7 @@ impl Game {
                         };
                         for (r, x, y) in heroes {
                             let rr = &mut self.world.roles[r];
-                            if !is_revive && rr.hp <= 0 {
+                            if rr.hp <= 0 {
                                 continue;
                             }
                             rr.hp = (rr.hp + heal).min(rr.max_hp);

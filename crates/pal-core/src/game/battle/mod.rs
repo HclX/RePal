@@ -13,11 +13,12 @@ mod formulas;
 use super::{ms_to_ticks, BattleOutcome, Game, HostCmd};
 use crate::script::{LabelId, ScriptPos, NO_LABEL};
 use formulas::{
-    calc_hero_attack_hits, sdlpal_calc_magic_damage, sdlpal_coop_magic_damage,
-    sdlpal_enemy_action_dexterity, sdlpal_enemy_dexterity, sdlpal_enemy_flee_def,
-    sdlpal_enemy_magic_hit, sdlpal_enemy_physical_hit, sdlpal_flee_check,
-    sdlpal_hero_action_dexterity, sdlpal_hero_attack_mate, sdlpal_hero_physical_hit,
-    sdlpal_is_player_dying, sdlpal_sort_action_queue, ActionActor, ActionSlot, HeroSpeedKind,
+    calc_hero_attack_hits, sdlpal_calc_magic_damage, sdlpal_confused_enemy_hit,
+    sdlpal_coop_magic_damage, sdlpal_enemy_action_dexterity, sdlpal_enemy_dexterity,
+    sdlpal_enemy_flee_def, sdlpal_enemy_magic_hit, sdlpal_enemy_physical_hit, sdlpal_flee_check,
+    sdlpal_hero_action_dexterity, sdlpal_hero_attack_all_hit, sdlpal_hero_attack_mate,
+    sdlpal_hero_physical_hit, sdlpal_is_player_dying, sdlpal_is_player_healthy,
+    sdlpal_sort_action_queue, ActionActor, ActionSlot, HeroSpeedKind, ATTACK_ALL_ORDER,
 };
 use std::collections::BTreeMap;
 
@@ -79,6 +80,8 @@ pub struct BattleEnemy {
     pub resist_phys: i32,
     pub resist_elem: [i32; 5],
     pub resist_poison: i32,
+    pub resist_sorcery: i32,
+    pub collect_value: i32,
     pub magic_id: u16,
     pub magic_rate: i32,
     pub dual_move: i32,
@@ -258,6 +261,8 @@ pub struct BattleCtx {
     actions: Vec<(usize, BattleCmd)>,
     action_queue: Vec<ActionSlot>,
     this_turn_coop: bool,
+    pub(super) coop_contributors: Vec<usize>,
+    pub(super) enemy_casting_magic: Option<u16>,
     pending_cmd: Option<BattleCmd>,
     auto_repeat: bool,
     sleep: u32,
@@ -305,6 +310,8 @@ impl Default for BattleCtx {
             actions: Vec::new(),
             action_queue: Vec::new(),
             this_turn_coop: false,
+            coop_contributors: Vec::new(),
+            enemy_casting_magic: None,
             pending_cmd: None,
             auto_repeat: false,
             sleep: 0,
@@ -472,6 +479,8 @@ impl Game {
                 e.defense = d.effective_defense();
                 e.resist_phys = d.resist_phys;
                 e.resist_poison = d.resist_poison;
+                e.resist_sorcery = d.sorcery_resist();
+                e.collect_value = d.collect_value;
                 e.magic_id = d.magic_id;
                 e.magic_rate = d.magic_rate;
                 e.dual_move = d.dual_move;
@@ -624,9 +633,580 @@ impl Game {
         self.world.roles.get(role).map(|r| r.hp > 0).unwrap_or(false)
     }
 
+    pub(super) fn role_healthy(&self, role: usize) -> bool {
+        self.world
+            .roles
+            .get(role)
+            .map(|r| {
+                let bad = r.statuses.get(&STATUS_SLEEP).copied().unwrap_or(0) > 0
+                    || r.statuses.get(&STATUS_CONFUSED).copied().unwrap_or(0) > 0
+                    || r.statuses.get(&STATUS_SILENCE).copied().unwrap_or(0) > 0
+                    || r.statuses.get(&STATUS_PARALYZED).copied().unwrap_or(0) > 0
+                    || r.statuses.get(&STATUS_PUPPET).copied().unwrap_or(0) > 0;
+                sdlpal_is_player_healthy(r.hp, r.max_hp, bad)
+            })
+            .unwrap_or(false)
+    }
+
+    pub(super) fn battle_coop_contributors(&self) -> Vec<usize> {
+        let Some(b) = self.battle.as_ref() else {
+            return Vec::new();
+        };
+        (0..b.heroes.len())
+            .filter(|&i| self.role_healthy(b.heroes[i].role))
+            .collect()
+    }
+
 
     pub fn battle_awaiting_ack(&self) -> bool {
         self.battle.as_ref().map(|b| b.phase == Phase::AwaitVictoryAck).unwrap_or(false)
     }
+}
 
+#[cfg(test)]
+mod batch_a_parity_tests {
+    use super::*;
+    use crate::game::data::{EnemyDef, GameData, ItemDef, MagicDef, PoisonDef, RoleDef, ShopDef, ShopEntry, StatBlock};
+    use crate::game::world::PartyMember;
+    use crate::game::TickInput;
+    use serde_json::json;
+
+    fn make_game() -> Game {
+        let mut data = GameData::default();
+        data.roles = vec![
+            RoleDef {
+                role_id: 0,
+                name: "李逍遥".into(),
+                battle_sprite_f: 0,
+                level: 10,
+                max_hp: 200,
+                max_mp: 100,
+                hp: 200,
+                mp: 100,
+                stats: StatBlock { attack: 100, magic_power: 80, defense: 40, dexterity: 50, flee: 40 },
+                coop_magic: 400,
+                ..Default::default()
+            },
+            RoleDef {
+                role_id: 1,
+                name: "赵灵儿".into(),
+                battle_sprite_f: 1,
+                level: 10,
+                max_hp: 180,
+                max_mp: 150,
+                hp: 180,
+                mp: 150,
+                stats: StatBlock { attack: 60, magic_power: 120, defense: 35, dexterity: 45, flee: 30 },
+                coop_magic: 400,
+                ..Default::default()
+            },
+        ];
+        data.poisons.insert(551, PoisonDef { id: 551, name: "赤毒".into(), poison_level: 1, ..Default::default() });
+        data.poisons.insert(563, PoisonDef { id: 563, name: "HP回补".into(), poison_level: 99, ..Default::default() });
+        data.poisons.insert(564, PoisonDef { id: 564, name: "MP回补".into(), poison_level: 99, ..Default::default() });
+        data.shops.insert(
+            0,
+            ShopDef {
+                shop_id: 0,
+                items: (1..=9).map(|i| ShopEntry { item_id: 100 + i }).collect(),
+            },
+        );
+        let mut g = Game::new(data);
+        g.start_new_game(42);
+        g.abort_foreground();
+        g.world.party = vec![
+            PartyMember { role_id: 0, ..Default::default() },
+            PartyMember { role_id: 1, ..Default::default() },
+        ];
+        g
+    }
+
+    fn load_scripts(g: &mut Game, scripts: serde_json::Value) {
+        for (k, v) in scripts.as_object().unwrap() {
+            g.prog.load_block(k, v).unwrap();
+        }
+    }
+
+    fn run_script_sync(g: &mut Game, label: &str) {
+        assert!(g.run_script(label, 0), "run_script({label}) must start");
+        let inp = TickInput::default();
+        for _ in 0..64 {
+            if g.fg.is_none() {
+                break;
+            }
+            g.tick(&inp);
+        }
+    }
+
+    #[test]
+    fn p0_1_equip_effects_attack_all_dual_attack_sprite_and_gourd_ornament() {
+        let mut g = make_game();
+        load_scripts(
+            &mut g,
+            json!({
+                "eq_whip": [
+                    { "op": "equip_item", "args": [14, 163] },
+                    { "op": "role_set_attr_equip", "args": [14, 17, 20] },
+                    { "op": "role_set_attr", "args": [4, 1] },
+                    { "op": "role_set_attr", "args": [1, 6] },
+                    { "op": "role_set_status", "args": [8, 32760] },
+                    { "op": "end" }
+                ],
+                "eq_gourd": [
+                    { "op": "equip_item", "args": [16, 269] },
+                    { "op": "role_apply_poison", "args": [0, 563] },
+                    { "op": "role_apply_poison", "args": [0, 564] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.data.items.insert(163, ItemDef { id: 163, name: "长鞭".into(), equipable: true, script_equip: "eq_whip".into(), ..Default::default() });
+        g.data.items.insert(269, ItemDef { id: 269, name: "寿葫芦".into(), equipable: true, script_equip: "eq_gourd".into(), ..Default::default() });
+
+        g.world.roles[0].equipment[3] = 163;
+        g.world.roles[0].equipment[5] = 269;
+        g.recompute_equip_effects(0);
+
+        let r = &g.world.roles[0];
+        assert!(r.attack_all, "whip must enable attack_all");
+        assert_eq!(r.battle_sprite_f, 6, "whip must override battle sprite");
+        assert_eq!(r.base_battle_sprite_f, 0, "base sprite must stay intact");
+        assert_eq!(r.statuses.get(&STATUS_DUAL_ATTACK), Some(&32760));
+        assert!(r.poisons.contains(&563) && r.poisons.contains(&564));
+
+        // Permanent DualAttack (>999) survives clear_status(0xFFFF)
+        g.world.roles[0].statuses.insert(STATUS_BRAVERY, 5);
+        g.world.roles[0].clear_status(0xFFFF);
+        assert_eq!(g.world.roles[0].statuses.get(&STATUS_DUAL_ATTACK), Some(&32760));
+        assert!(!g.world.roles[0].statuses.contains_key(&STATUS_BRAVERY));
+
+        // Unequipping weapon & ornament clears permanent DualAttack, sprite, attack_all, and lv-99 poisons
+        g.world.roles[0].equipment[3] = 0;
+        g.world.roles[0].equipment[5] = 0;
+        g.recompute_equip_effects(0);
+        let r = &g.world.roles[0];
+        assert!(!r.attack_all);
+        assert_eq!(r.battle_sprite_f, 0);
+        assert!(!r.statuses.contains_key(&STATUS_DUAL_ATTACK));
+        assert!(!r.poisons.contains(&563) && !r.poisons.contains(&564));
+    }
+
+    #[test]
+    fn p0_1_attack_all_hits_in_sdlpal_slot_order_with_halving_division() {
+        let d1 = sdlpal_hero_attack_all_hit(100, 20, 1, false, 1);
+        let d2 = sdlpal_hero_attack_all_hit(100, 20, 1, false, 2);
+        let d4 = sdlpal_hero_attack_all_hit(100, 20, 1, false, 4);
+        assert_eq!(d2, d1 / 2);
+        assert_eq!(d4, d1 / 4);
+        assert_eq!(ATTACK_ALL_ORDER, [2, 1, 0, 4, 3]);
+    }
+
+    #[test]
+    fn p0_2_temp_buffs_0030_and_0031_use_extra_slot_and_clear_after_battle() {
+        let mut g = make_game();
+        load_scripts(
+            &mut g,
+            json!({
+                "buff": [
+                    { "op": "role_boost_attr_pct", "args": [17, 50, 2] },
+                    { "op": "battle_change_sprite", "args": [9] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.battle_begin(0, true);
+        g.vmc.current_target_role = 1;
+        run_script_sync(&mut g, "buff");
+
+        // Role 1 base attack = 60 -> +50% in extra slot = +30 -> effective 90, base unchanged
+        assert_eq!(g.world.roles[1].base_stats[0], 60);
+        assert_eq!(g.world.roles[1].extra_stat_bonuses[0], 30);
+        assert_eq!(g.world.roles[1].stats[0], 90);
+        assert_eq!(g.world.roles[1].battle_sprite_f, 9);
+        assert_eq!(g.world.roles[1].base_battle_sprite_f, 1);
+
+        // End battle -> Phase::Finish clears kBodyPartExtra
+        g.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Victory);
+        g.set_phase(Phase::Finish);
+        let _ = g.battle_step();
+        assert_eq!(g.world.roles[1].stats[0], 60);
+        assert_eq!(g.world.roles[1].extra_stat_bonuses[0], 0);
+        assert_eq!(g.world.roles[1].battle_sprite_f, 1);
+    }
+
+    #[test]
+    fn p0_3_throw_weapon_and_simulate_magic_use_calc_magic_damage_and_resist() {
+        let mut g = make_game();
+        g.data.magics.insert(
+            310,
+            MagicDef {
+                obj_id: 310,
+                name: "雷火珠".into(),
+                base_damage: 100,
+                elemental: 4, // Fire (index 3)
+                target_enemy: true,
+                ..Default::default()
+            },
+        );
+        g.data.enemies.insert(
+            1,
+            EnemyDef {
+                enemy_id: 1,
+                hp: 500,
+                defense: 0,
+                resist_elem: vec![0, 0, 0, 10, 0], // 10 = immune to Fire
+                ..Default::default()
+            },
+        );
+        g.data.enemies.insert(
+            2,
+            EnemyDef {
+                enemy_id: 2,
+                hp: 500,
+                defense: 0,
+                resist_elem: vec![0, 0, 0, 0, 0], // 0 = full damage
+                ..Default::default()
+            },
+        );
+        load_scripts(
+            &mut g,
+            json!({
+                "throw_fire": [
+                    { "op": "throw_weapon_magic", "args": [310, 20] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.battle_begin(0, true);
+        {
+            let e0 = g.battle_enemy_template(1, 0);
+            let e1 = g.battle_enemy_template(2, 1);
+            g.battle.as_mut().unwrap().enemies = vec![e0, e1];
+        }
+        // Against fire-immune enemy (slot 0): 0 damage
+        g.battle.as_mut().unwrap().current_target_enemy = 0;
+        run_script_sync(&mut g, "throw_fire");
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, 500);
+
+        // Against non-resistant enemy (slot 1): takes damage
+        g.battle.as_mut().unwrap().current_target_enemy = 1;
+        run_script_sync(&mut g, "throw_fire");
+        assert!(g.battle.as_ref().unwrap().enemies[1].hp < 500);
+    }
+
+    #[test]
+    fn p0_4_steal_respects_steal_count_and_never_falls_back_to_enemy_cash() {
+        let mut g = make_game();
+        g.data.enemies.insert(
+            1,
+            EnemyDef {
+                enemy_id: 1,
+                hp: 200,
+                cash: 999,
+                steal_item: 0,
+                steal_count: 100,
+                ..Default::default()
+            },
+        );
+        load_scripts(
+            &mut g,
+            json!({
+                "steal": [
+                    { "op": "battle_steal", "args": [0] }, // rate=0 always succeeds when steal_count > 0
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.battle_begin(0, true);
+        let e = g.battle_enemy_template(1, 0);
+        g.battle.as_mut().unwrap().enemies = vec![e];
+        run_script_sync(&mut g, "steal");
+        let stolen = g.world.cash as i32;
+        assert!(stolen == 50 || stolen == 33, "expected 100/2 or 100/3, got {stolen}");
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].steal_count, 100 - stolen);
+
+        // Once steal_count == 0, stealing yields 0 (never falls back to e.cash=999)
+        g.battle.as_mut().unwrap().enemies[0].steal_count = 0;
+        let cash_before = g.world.cash;
+        run_script_sync(&mut g, "steal");
+        assert_eq!(g.world.cash, cash_before);
+    }
+
+    #[test]
+    fn p0_5_gourd_collect_and_refine_use_collect_value_and_shop0() {
+        let mut g = make_game();
+        g.data.enemies.insert(1, EnemyDef { enemy_id: 1, hp: 500, collect_value: 5, ..Default::default() });
+        load_scripts(
+            &mut g,
+            json!({
+                "collect": [
+                    { "op": "collect_enemy_gourd", "args": [] },
+                    { "op": "end" }
+                ],
+                "refine": [
+                    { "op": "gourd_refine", "args": [] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.battle_begin(0, true);
+        let e = g.battle_enemy_template(1, 0);
+        g.battle.as_mut().unwrap().enemies = vec![e];
+
+        // Collect at full HP (no 35% gate, no self-kill)
+        run_script_sync(&mut g, "collect");
+        assert_eq!(g.world.collect_value, 5);
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, 500);
+
+        // Refine draws 1..=5 from collect_value and grants shops[0].items[draw - 1]
+        run_script_sync(&mut g, "refine");
+        assert!(g.world.collect_value < 5);
+        let draw = 5 - g.world.collect_value;
+        assert_eq!(g.world.inventory.get(&(100 + draw)), Some(&1));
+    }
+
+    #[test]
+    fn p0_6_and_p0_10_enemy_magic_scripts_zero_dmg_and_0067_persist_and_ffff() {
+        let mut g = make_game();
+        load_scripts(
+            &mut g,
+            json!({
+                "sleep_spell": [
+                    { "op": "role_set_status", "args": [2, 3] },
+                    { "op": "end" }
+                ],
+                "set_idle": [
+                    { "op": "enemy_set_magic", "args": [65535, 0] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.data.magics.insert(
+            350,
+            MagicDef {
+                obj_id: 350,
+                name: "梦魇".into(),
+                base_damage: 0,
+                script_success: "sleep_spell".into(),
+                ..Default::default()
+            },
+        );
+        g.data.enemies.insert(
+            1,
+            EnemyDef {
+                enemy_id: 1,
+                hp: 100,
+                magic_id: 350,
+                magic_rate: 10,
+                ..Default::default()
+            },
+        );
+        g.battle_begin(0, true);
+        let e = g.battle_enemy_template(1, 0);
+        g.battle.as_mut().unwrap().enemies = vec![e];
+
+        // Run enemy magic stage 2 -> 3 (script_success) -> 4 (0 damage!)
+        let hp_before = g.world.roles[0].hp;
+        g.battle.as_mut().unwrap().enemy_target = 0;
+        g.step_enemy_action(0, 0, false, 2);
+        // Advance through stage 3 (requests sleep_spell)
+        g.step_enemy_action(0, 0, false, 3);
+        let req = g.battle.as_mut().unwrap().script_request.take();
+        assert!(req.is_some(), "enemy magic must request script_success");
+        let (pos, _) = req.unwrap();
+        let lbl_name = g.prog.label_name(pos.label).to_string();
+        run_script_sync(&mut g, &lbl_name);
+        // Stage 4: base_damage == 0 -> NO fabricated 35 damage
+        g.step_enemy_action(0, 0, false, 4);
+        assert_eq!(g.world.roles[0].hp, hp_before, "0-damage enemy spell must not deal fabricated 35 dmg");
+        assert_eq!(g.world.roles[0].statuses.get(&STATUS_SLEEP), Some(&3));
+
+        // 0x0067(0xFFFF, 0) sets magic_id=0xFFFF, magic_rate=10 (do nothing, persists)
+        run_script_sync(&mut g, "set_idle");
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].magic_id, 0xFFFF);
+        assert_eq!(g.battle.as_ref().unwrap().enemies[0].magic_rate, 10);
+    }
+
+    #[test]
+    fn p0_7_poison_resist_five_poison_pearl_and_enemy_sorcery_resist() {
+        let mut g = make_game();
+        g.world.roles[0].equip_effects.insert((16, 22), 100); // 五毒珠: 100% poison resist
+        load_scripts(
+            &mut g,
+            json!({
+                "poison_hero": [
+                    { "op": "role_apply_poison", "args": [0, 551] },
+                    { "op": "role_apply_poison", "args": [0, 563] },
+                    { "op": "end" }
+                ],
+                "debuff_enemy": [
+                    { "op": "enemy_apply_poison", "args": [0, 551] },
+                    { "op": "enemy_set_status", "args": [2, 3] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.vmc.current_target_role = 0;
+        run_script_sync(&mut g, "poison_hero");
+        assert!(!g.world.roles[0].poisons.contains(&551), "五毒珠 must block harmful poison");
+        assert!(g.world.roles[0].poisons.contains(&563), "level-99 beneficial poison must still apply");
+
+        // Enemy with resist_sorcery = 10 resists 0x0028 and 0x002E
+        g.data.enemies.insert(1, EnemyDef { enemy_id: 1, hp: 200, resist_sorcery: Some(10), ..Default::default() });
+        g.battle_begin(0, true);
+        let e = g.battle_enemy_template(1, 0);
+        g.battle.as_mut().unwrap().enemies = vec![e];
+        run_script_sync(&mut g, "debuff_enemy");
+        assert!(g.battle.as_ref().unwrap().enemies[0].poisons.is_empty());
+        assert!(g.battle.as_ref().unwrap().enemies[0].statuses.is_empty());
+    }
+
+    #[test]
+    fn p0_8_coop_costs_party_hp_and_requires_healthy_allies() {
+        let mut g = make_game();
+        g.data.magics.insert(
+            400,
+            MagicDef {
+                obj_id: 400,
+                name: "合体技".into(),
+                cost_mp: 25,
+                base_damage: 100,
+                target_enemy: true,
+                fire_effect_id: 0xFFFF,
+                ..Default::default()
+            },
+        );
+        g.battle_begin(0, true);
+        g.battle.as_mut().unwrap().enemies = vec![g.battle_enemy_template(1, 0)];
+        let mp0_before = g.world.roles[0].mp;
+        let hp0_before = g.world.roles[0].hp;
+        let hp1_before = g.world.roles[1].hp;
+
+        // Stage 0 -> 15 -> None
+        let next = g.battle_coop(0, 0, 0, 0);
+        assert_eq!(next, Some(15));
+        assert!(g.battle.as_ref().unwrap().this_turn_coop);
+        let done = g.battle_coop(0, 0, 0, 15);
+        assert_eq!(done, None);
+        assert_eq!(g.world.roles[0].mp, mp0_before, "coop must not cost MP");
+        assert_eq!(g.world.roles[0].hp, hp0_before - 25);
+        assert_eq!(g.world.roles[1].hp, hp1_before - 25);
+
+        // If ally is silenced -> <2 healthy -> falls back to Attack WITHOUT setting this_turn_coop
+        g.battle.as_mut().unwrap().this_turn_coop = false;
+        g.world.roles[1].statuses.insert(STATUS_SILENCE, 3);
+        let _ = g.battle_coop(0, 0, 0, 0);
+        assert!(!g.battle.as_ref().unwrap().this_turn_coop, "fallback must not set this_turn_coop");
+    }
+
+    #[test]
+    fn p0_9_and_p0_15_revive_cures_poisons_and_field_magic_saves_mp_on_noop() {
+        let mut g = make_game();
+        load_scripts(
+            &mut g,
+            json!({
+                "heal_scr": [{ "op": "party_heal_hp", "args": [0, 50] }, { "op": "end" }],
+                "rev_scr": [{ "op": "role_revive", "args": [0, 5] }, { "op": "end" }]
+            }),
+        );
+        g.data.magics.insert(
+            300,
+            MagicDef {
+                obj_id: 300,
+                name: "气疗术".into(),
+                cost_mp: 10,
+                usable_outside_battle: true,
+                script_success: "heal_scr".into(),
+                ..Default::default()
+            },
+        );
+        g.data.magics.insert(
+            301,
+            MagicDef {
+                obj_id: 301,
+                name: "还魂咒".into(),
+                cost_mp: 20,
+                usable_outside_battle: true,
+                script_success: "rev_scr".into(),
+                ..Default::default()
+            },
+        );
+        g.world.roles[0].magics = vec![300, 301];
+
+        // Full HP target: field heal fails and does NOT burn MP
+        assert!(!g.cast_field_magic(0, 300, Some(1)));
+        assert_eq!(g.world.roles[0].mp, 100);
+
+        // KO'd target with lv-1 poison & lv-99 poison: field revive restores integer max_hp*5/10,
+        // cures lv-1 poison, keeps lv-99 poison, and deducts MP
+        g.world.roles[1].max_hp = 185;
+        g.world.roles[1].hp = 0;
+        g.world.roles[1].poisons = vec![551, 563];
+        g.world.roles[1].statuses.insert(STATUS_SILENCE, 3);
+        g.world.roles[1].statuses.insert(STATUS_DUAL_ATTACK, 32760);
+        assert!(g.cast_field_magic(0, 301, Some(1)));
+        assert_eq!(g.world.roles[0].mp, 80);
+        assert_eq!(g.world.roles[1].hp, 92, "185 * 5 / 10 integer truncation = 92");
+        assert!(!g.world.roles[1].poisons.contains(&551));
+        assert!(g.world.roles[1].poisons.contains(&563));
+        assert!(!g.world.roles[1].statuses.contains_key(&STATUS_SILENCE));
+        assert_eq!(g.world.roles[1].statuses.get(&STATUS_DUAL_ATTACK), Some(&32760));
+    }
+
+    #[test]
+    fn p0_11_post_victory_50pct_recovery_and_poison_cure() {
+        let mut g = make_game();
+        g.battle_begin(0, true);
+        g.world.roles[0].hp = 100; // max 200 -> +50 = 150
+        g.world.roles[0].mp = 20;  // max 100 -> +40 = 60
+        g.world.roles[0].poisons = vec![551, 563];
+        g.world.roles[0].statuses.insert(STATUS_SLEEP, 2);
+        g.world.roles[0].statuses.insert(STATUS_DUAL_ATTACK, 32760);
+
+        g.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Victory);
+        g.set_phase(Phase::Finish);
+        let _ = g.battle_step();
+
+        let r = &g.world.roles[0];
+        assert_eq!(r.hp, 150);
+        assert_eq!(r.mp, 60);
+        assert!(!r.poisons.contains(&551));
+        assert!(r.poisons.contains(&563));
+        assert!(!r.statuses.contains_key(&STATUS_SLEEP));
+        assert_eq!(r.statuses.get(&STATUS_DUAL_ATTACK), Some(&32760));
+    }
+
+    #[test]
+    fn p1_status_rules_and_opcodes_35_57_88_8c_9f() {
+        let mut g = make_game();
+        // PAL_SetPlayerStatus: Puppet only on hp==0; debuffs don't refresh; buffs only on hp>0 & longer
+        assert!(!g.world.roles[0].set_status_sdlpal(STATUS_PUPPET, 3));
+        g.world.roles[0].hp = 0;
+        assert!(g.world.roles[0].set_status_sdlpal(STATUS_PUPPET, 3));
+        g.world.roles[0].hp = 100;
+        assert!(g.world.roles[0].set_status_sdlpal(STATUS_SLEEP, 2));
+        assert!(g.world.roles[0].set_status_sdlpal(STATUS_SLEEP, 5));
+        assert_eq!(g.world.roles[0].statuses.get(&STATUS_SLEEP), Some(&2));
+
+        // 0x0035(0) stops shake, 0x008C does not clobber palette_id, 0x0057/0x0088 exact math
+        load_scripts(
+            &mut g,
+            json!({
+                "ops": [
+                    { "op": "camera_shake", "args": [12, 3] },
+                    { "op": "camera_shake", "args": [0, 0] },
+                    { "op": "color_fade", "args": [7, 1, 0] },
+                    { "op": "magic_dmg_by_cash", "args": [370] },
+                    { "op": "end" }
+                ]
+            }),
+        );
+        g.world.palette_id = 3;
+        g.world.cash = 10; // 10 * 2 / 5 = 4 (no .max(50) floor!)
+        g.battle_begin(0, true);
+        run_script_sync(&mut g, "ops");
+        assert_eq!(g.world.view.shake_ticks, 0);
+        assert_eq!(g.world.palette_id, 3, "0x008C must not overwrite palette_id");
+        assert_eq!(g.battle.as_ref().unwrap().base_magic_dmg_override, Some(4));
+    }
 }

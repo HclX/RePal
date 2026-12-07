@@ -26,9 +26,10 @@ pub struct CameraViewport {
 pub fn compute_camera(leader_x: i32, leader_y: i32, view_w: i32, view_h: i32) -> CameraViewport {
     let max_x = (2048 - view_w).max(0);
     let max_y = (2048 - view_h).max(0);
+    // Authentic SDLPAL `res.c:301`: `gpGlobals->partyoffset = PAL_XY(160, 112)` on 320x200 viewport.
     CameraViewport {
         cam_x: (leader_x - view_w / 2).clamp(0, max_x),
-        cam_y: (leader_y - view_h / 2).clamp(0, max_y),
+        cam_y: (leader_y - (view_h / 2 + 12)).clamp(0, max_y),
     }
 }
 
@@ -176,5 +177,46 @@ mod tests {
         assert_eq!(follower.sprite_id, 45);
         assert_eq!((follower.world_x, follower.world_y), (624, 304));
         assert_eq!(list[1].kind, 0);
+    }
+
+    #[test]
+    fn test_camera_offset_y112_and_negative_vanish_visibility() {
+        // SDLPAL `res.c:301`: `partyoffset = PAL_XY(160, 112)` on 320x200 viewport.
+        let cam = compute_camera(320, 312, 320, 200);
+        assert_eq!(cam.cam_x, 160);
+        assert_eq!(cam.cam_y, 200);
+
+        let mut st = GameState::new();
+        // Negative vanish_time (0x004B) stays visible; positive vanish_time or negative state (0x0052) hides.
+        st.events.push(EventState {
+            id: 1,
+            x: 320,
+            y: 200,
+            state: 2,
+            vanish_time: -15,
+            sprite_id: 10,
+            ..Default::default()
+        });
+        st.events.push(EventState {
+            id: 2,
+            x: 320,
+            y: 200,
+            state: -2,
+            vanish_time: 0,
+            sprite_id: 11,
+            ..Default::default()
+        });
+        st.events.push(EventState {
+            id: 3,
+            x: 320,
+            y: 200,
+            state: 2,
+            vanish_time: 10,
+            sprite_id: 12,
+            ..Default::default()
+        });
+        let list = build_field_draw_list(&st, 1, 10);
+        let ev_ids: Vec<u32> = list.iter().filter(|s| s.kind == 1).map(|s| s.id).collect();
+        assert_eq!(ev_ids, vec![1]);
     }
 }

@@ -38,6 +38,51 @@ pub(super) fn sdlpal_is_player_dying(hp: i32, max_hp: i32) -> bool {
     hp < (max_hp / 5).min(100)
 }
 
+/// SDLPAL `PAL_IsPlayerHealthy` (`fight.c:52-76`): alive, not dying, and free of
+/// Sleep/Confused/Silence/Paralyzed/Puppet.
+#[inline]
+pub(super) fn sdlpal_is_player_healthy(hp: i32, max_hp: i32, has_bad_status: bool) -> bool {
+    hp > 0 && !sdlpal_is_player_dying(hp, max_hp) && !has_bad_status
+}
+
+/// SDLPAL attack-all enemy slot strike order (`fight.c:3684`).
+pub(super) const ATTACK_ALL_ORDER: [usize; 5] = [2, 1, 0, 4, 3];
+
+/// Verbatim SDLPAL attack-all physical hit against one enemy (`fight.c:3704-3724`):
+/// shared crit roll (`*= 3`, no Li Xiaoyao 2x bonus), divided by `division` (`1, 2, 4, 8, 16`), min 1.
+#[inline]
+pub(super) fn sdlpal_hero_attack_all_hit(
+    atk: i32,
+    enemy_def: i32,
+    enemy_resist_phys: i32,
+    critical: bool,
+    division: i32,
+) -> i32 {
+    let mut dmg = sdlpal_calc_physical_damage(atk, enemy_def, enemy_resist_phys);
+    if critical {
+        dmg *= 3;
+    }
+    dmg /= division.max(1);
+    dmg.max(1)
+}
+
+/// Verbatim SDLPAL confused enemy attacking another enemy (`fight.c:4634-4643`):
+/// `PAL_CalcBaseDamage(str, def) * 2 / target_resist_phys`, min 1.
+#[inline]
+pub(super) fn sdlpal_confused_enemy_hit(
+    enemy_atk: i32,
+    target_def: i32,
+    target_resist_phys: i32,
+) -> i32 {
+    let base = crate::battle::calc_base_damage(enemy_atk, target_def);
+    let dmg = if target_resist_phys != 0 {
+        (base * 2) / target_resist_phys
+    } else {
+        base * 2
+    };
+    dmg.max(1)
+}
+
 /// SDLPAL `PAL_GetEnemyDexterity` (`fight.c:289-333`, `PAL_CLASSIC`):
 /// `(level + 6) * 3 + s16(raw_dexterity)`.
 #[inline]

@@ -198,6 +198,8 @@ pub struct EnemyDef {
     pub dexterity: i32,
     pub flee: i32,
     pub resist_poison: i32,
+    #[serde(alias = "resistance_to_sorcery", alias = "sorcery_resist")]
+    pub resist_sorcery: Option<i32>,
     pub resist_elem: Vec<i32>,
     pub resist_phys: i32,
     pub dual_move: i32,
@@ -216,6 +218,13 @@ impl EnemyDef {
     /// Effective DOS defense `(level + 6) * 4 + s16(defense)` (SDLPAL `fight.c`).
     pub fn effective_defense(&self) -> i32 {
         ((self.level + 6) * 4 + (self.defense as u16 as i16 as i32)).max(0)
+    }
+
+    /// Effective sorcery/poison-application resistance (0..=10), matching DOS
+    /// `OBJECT_ENEMY.wResistanceToSorcery`. Falls back to `resist_poison` when
+    /// `enemies.yaml` does not explicitly carry `resist_sorcery`.
+    pub fn sorcery_resist(&self) -> i32 {
+        self.resist_sorcery.unwrap_or(self.resist_poison)
     }
 
     /// Legacy heuristic boss flag (kept for parity with `wasm-bridge.js::_packEnemyTemplate`).

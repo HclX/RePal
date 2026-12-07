@@ -85,15 +85,13 @@ pub(crate) struct Frame {
     guard: u32,
     max_ops: u32,
     auto: bool,
-    /// `call_script` frames whose `false` result must not abort the parent (teleport scripts).
-    ignore_result: bool,
     /// Frame runs a battle script requested by the battle flow.
     battle_script: bool,
 }
 
 impl Frame {
     fn new(pos: ScriptPos, event_id: u16, caller: Caller, auto: bool) -> Self {
-        Self { pos, start: pos, event_id, caller, guard: 0, max_ops: if auto { 32 } else { 4000 }, auto, ignore_result: false, battle_script: false }
+        Self { pos, start: pos, event_id, caller, guard: 0, max_ops: if auto { 32 } else { 4000 }, auto, battle_script: false }
     }
 }
 
@@ -160,6 +158,7 @@ impl Game {
             self.pre_battle_save = Some(self.save_json("pre_event_autosave", "auto"));
         }
         self.vmc.dialogue = DialogueStyle::default();
+        self.vmc.item_script_failed = false;
         let mut t = FgThread { kind, stack: Vec::new(), wait: Wait::None, phase: Phase::Main, result: true, chain_result: true, battle_wait: None };
         match kind {
             FgKind::SceneEnter(sid) => {
@@ -350,11 +349,10 @@ impl Game {
                     let t = self.fg.as_mut().unwrap();
                     if t.stack.is_empty() {
                         t.chain_result = res;
-                    } else if !res && !fr.ignore_result {
-                        // Sub-chain failure aborts the whole foreground chain (legacy call_script).
-                        t.stack.clear();
-                        t.chain_result = false;
                     } else if let Some(parent) = t.stack.last_mut() {
+                        // Authentic SDLPAL 0x0004 (`script.c:3264-3266`): callee completion always
+                        // resumes parent at the next instruction; `0x0041` propagates via
+                        // `self.vmc.item_script_failed` without aborting the parent stack.
                         parent.pos.idx += 1;
                     }
                 }
@@ -676,7 +674,7 @@ impl Game {
                 }
                 Tl::CamPanStep(dx, dy) => {
                     let lead = self.world.leader();
-                    let (cx, cy) = self.world.view.cam_override.unwrap_or((lead.x - 160, lead.y - 100));
+                    let (cx, cy) = self.world.view.cam_override.unwrap_or((lead.x - 160, lead.y - 112));
                     self.world.view.cam_override = Some((
                         (cx + dx).clamp(0, 2048 - 320),
                         (cy + dy).clamp(0, 2048 - 200),
@@ -741,5 +739,323 @@ mod portrait_speaker_tests {
         assert_eq!(portrait_default_speaker(22), Some(("林月如", "林月如", "Lin Yueru")));
         assert_eq!(portrait_default_speaker(55), Some(("李大娘", "李大娘", "Auntie Li")));
         assert_eq!(portrait_default_speaker(0), None);
+    }
+}
+
+#[cfg(test)]
+mod batch_b_parity_tests {
+    use super::super::data::GameData;
+    use super::super::world::{Event, PartyMember, Role, Scene};
+    use super::super::{Game, HostCmd, TickInput};
+    use crate::script::ScriptPos;
+    use serde_json::json;
+
+    fn test_game() -> Game {
+        let mut g = Game::new(GameData::default());
+        g.in_title = false;
+        g.world.scene_id = 1;
+        g.world.scenes.insert(
+            1,
+            Scene {
+                id: 1,
+                map_id: 1,
+                enter: ScriptPos::NONE,
+                teleport: 0,
+                event_start: 1,
+                event_end: 10,
+            },
+        );
+        g.world.roles = vec![
+            Role {
+                role_id: 0,
+                hp: 100,
+                max_hp: 100,
+                mp: 50,
+                max_mp: 100,
+                ..Default::default()
+            },
+            Role {
+                role_id: 1,
+                hp: 0,
+                max_hp: 100,
+                mp: 10,
+                max_mp: 100,
+                ..Default::default()
+            },
+        ];
+        g.world.party = vec![
+            PartyMember { role_id: 0, x: 320, y: 160, dir: 2, frame: 1 },
+            PartyMember { role_id: 1, x: 304, y: 168, dir: 2, frame: 2 },
+        ];
+        g.world.trail.push_front((320, 160, 2));
+        g.world.trail.push_front((304, 168, 2));
+        g
+    }
+
+    fn run_to_idle(g: &mut Game) {
+        for _ in 0..200 {
+            if g.fg.is_none() {
+                break;
+            }
+            g.tick(&TickInput::IDLE);
+        }
+        assert!(g.fg.is_none(), "foreground script did not settle");
+    }
+
+    #[test]
+    fn test_0041_script_fail_continues_and_call_script_keeps_parent() {
+        let mut g = test_game();
+        g.prog
+            .load_block(
+                "callee",
+                &json!([
+                    {"op": "script_fail"},
+                    {"op": "cash_add", "args": [50]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        g.prog
+            .load_block(
+                "caller",
+                &json!([
+                    {"op": "call_script", "target": "callee"},
+                    {"op": "cash_add", "args": [100]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        assert!(g.run_script("caller", 0));
+        run_to_idle(&mut g);
+        assert_eq!(g.world.cash, 150, "both callee post-0x0041 and parent post-call ops must execute");
+        assert!(g.vmc.item_script_failed, "0x0041 must keep script failure flag set");
+    }
+
+    #[test]
+    fn test_0002_replace_and_yield_foreground_continues_after_limit() {
+        let mut g = test_game();
+        g.prog
+            .load_block(
+                "trig_loop",
+                &json!([
+                    {"op": "replace_and_yield", "target": "trig_loop", "args": [0, 2]},
+                    {"op": "cash_add", "args": [77]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        let lbl = g.prog.intern("trig_loop");
+        g.world.events.push(
+            Event {
+                id: 1,
+                state: 2,
+                trigger: ScriptPos::new(lbl, 0),
+                ..Default::default()
+            },
+        );
+        // 1st trigger: counter 1 < 2 -> yields
+        assert!(g.trigger_event(1));
+        run_to_idle(&mut g);
+        assert_eq!(g.world.cash, 0);
+        assert_eq!(g.world.event(1).unwrap().trigger, ScriptPos::new(lbl, 0));
+
+        // 2nd trigger: counter 2 >= 2 -> resets counter and continues to cash_add(77)
+        assert!(g.trigger_event(1));
+        run_to_idle(&mut g);
+        assert_eq!(g.world.cash, 77);
+    }
+
+    #[test]
+    fn test_search_cone_13_points_and_no_behind_trigger() {
+        let mut g = test_game();
+        g.prog
+            .load_block("talk", &json!([{"op": "cash_add", "args": [10]}, {"op": "end"}]))
+            .unwrap();
+        let lbl = g.prog.intern("talk");
+        // Leader at (320, 160), dir = 2 (NE: +16, -8).
+        // Event 1 behind leader at (304, 168), trigger_mode = 3 -> MUST NOT trigger!
+        g.world.events.push(
+            Event {
+                id: 1,
+                x: 304,
+                y: 168,
+                state: 2,
+                trigger_mode: 3,
+                trigger: ScriptPos::new(lbl, 0),
+                sprite_frames: 3,
+                current_frame: 2,
+                direction: 2,
+                ..Default::default()
+            },
+        );
+        assert!(!g.interact_in_front(), "event behind leader must not trigger");
+
+        // Event 2 on leader's own tile (320, 160) with trigger_mode = 1 -> MUST trigger!
+        g.world.events.push(
+            Event {
+                id: 2,
+                x: 320,
+                y: 160,
+                state: 1,
+                trigger_mode: 1,
+                trigger: ScriptPos::new(lbl, 0),
+                sprite_frames: 3,
+                current_frame: 2,
+                direction: 1,
+                ..Default::default()
+            },
+        );
+        assert!(g.interact_in_front(), "mode 1 on leader's own tile must trigger");
+        run_to_idle(&mut g);
+        assert_eq!(g.world.cash, 10);
+        let ev2 = g.world.event(2).unwrap();
+        assert_eq!(ev2.current_frame, 0, "search trigger must reset directional NPC frame to 0");
+        assert_eq!(ev2.direction, 0, "NPC must turn to face party (opposite of NE=2 -> SW=0)");
+        assert!(g.world.party.iter().all(|m| m.frame == 0 && m.dir == 2));
+
+        // Hide ev2 and place ev3 4 half-tiles ahead (320 + 64, 160 - 32) = (384, 128), trigger_mode = 3
+        g.world.event_mut(2).unwrap().state = 0;
+        g.world.events.push(
+            Event {
+                id: 3,
+                x: 384,
+                y: 128,
+                state: 2,
+                trigger_mode: 3,
+                trigger: ScriptPos::new(lbl, 0),
+                ..Default::default()
+            },
+        );
+        assert!(g.interact_in_front(), "mode 3 must reach 4 half-tiles forward");
+        run_to_idle(&mut g);
+        assert_eq!(g.world.cash, 20);
+    }
+
+    #[test]
+    fn test_004b_negative_vanish_and_0052_positive_vanish() {
+        let mut g = test_game();
+        g.prog
+            .load_block("v_short", &json!([{"op": "npc_vanish_short"}, {"op": "end"}]))
+            .unwrap();
+        g.prog
+            .load_block("v_ticks", &json!([{"op": "npc_vanish_ticks", "args": [3]}, {"op": "end"}]))
+            .unwrap();
+        g.world.events.push(
+            Event {
+                id: 1,
+                x: 320,
+                y: 160,
+                state: 2,
+                sprite_id: 10,
+                ..Default::default()
+            },
+        );
+        assert!(g.run_script("v_short", 1));
+        run_to_idle(&mut g);
+        assert_eq!(g.world.event(1).unwrap().vanish_time, -15);
+        assert_eq!(g.world.event(1).unwrap().state, 2);
+
+        // Increments unconditionally toward 0 even on-screen
+        for _ in 0..15 {
+            g.tick_auto_scripts();
+        }
+        assert_eq!(g.world.event(1).unwrap().vanish_time, 0);
+
+        // 0x0052 negates state and sets positive vanish_time
+        assert!(g.run_script("v_ticks", 1));
+        run_to_idle(&mut g);
+        assert_eq!(g.world.event(1).unwrap().state, -2);
+        assert_eq!(g.world.event(1).unwrap().vanish_time, 3);
+        for _ in 0..5 {
+            g.tick_auto_scripts();
+        }
+        // Still on-screen -> stays hidden (state < 0)
+        assert_eq!(g.world.event(1).unwrap().vanish_time, 0);
+        assert_eq!(g.world.event(1).unwrap().state, -2);
+
+        // Move off-screen -> restores state = 2 and current_frame = 0
+        g.world.event_mut(1).unwrap().x = 1800;
+        g.world.event_mut(1).unwrap().current_frame = 2;
+        g.tick_auto_scripts();
+        assert_eq!(g.world.event(1).unwrap().state, 2);
+        assert_eq!(g.world.event(1).unwrap().current_frame, 0);
+    }
+
+    #[test]
+    fn test_0014_0015_0043_006e_0062_001c_opcodes_and_push_aside() {
+        let mut g = test_game();
+        g.world.party_layer = 2;
+        g.world.chase_alert_cycles = 100;
+        g.world.chase_alert_range = 3;
+        g.world.events.push(
+            Event {
+                id: 1,
+                x: 400,
+                y: 200,
+                state: 2,
+                direction: 3,
+                current_frame: 1,
+                ..Default::default()
+            },
+        );
+        g.prog
+            .load_block(
+                "ops_check",
+                &json!([
+                    {"op": "npc_set_frame", "args": [5]},
+                    {"op": "party_set_dir_frame", "args": [1, 2, 1]},
+                    {"op": "music_play", "args": [12, 2]},
+                    {"op": "music_play", "args": [13, 1]},
+                    {"op": "party_walk_step", "args": [-16, 8, 0]},
+                    {"op": "npc_chase_stop_ticks", "args": [30]},
+                    {"op": "party_heal_mp", "args": [1, 40]},
+                    {"op": "end"}
+                ]),
+            )
+            .unwrap();
+        assert!(g.run_script("ops_check", 1));
+        run_to_idle(&mut g);
+
+        // 0x0014: resets direction to 0
+        let ev1 = g.world.event(1).unwrap();
+        assert_eq!(ev1.current_frame, 5);
+        assert_eq!(ev1.direction, 0);
+
+        // 0x0015: only slot 1 updated, slot 0 preserved dir=2 (and 0x006E preserved dir=2!)
+        assert_eq!(g.world.party[0].dir, 2);
+        assert_eq!(g.world.party_layer, 0);
+
+        // 0x0043: a[1]==2 loops, a[1]==1 does not loop
+        let cmds = g.drain_cmds();
+        assert!(cmds.contains(&HostCmd::PlayMusic { track: 12, looped: true }));
+        assert!(cmds.contains(&HostCmd::PlayMusic { track: 13, looped: false }));
+
+        // 0x0062: clears alert boost
+        assert_eq!(g.world.chase_disabled_ticks, 30);
+        assert_eq!(g.world.chase_alert_cycles, 0);
+        assert_eq!(g.world.chase_alert_range, 1);
+
+        // 0x001C: role 0 (hp=100) gained MP, role 1 (hp=0 KO'd) did NOT gain MP
+        assert_eq!(g.world.roles[0].mp, 90);
+        assert_eq!(g.world.roles[1].mp, 10);
+
+        // Solid NPC push-aside: place solid visible NPC on leader's exact tile
+        let lx = g.world.leader().x;
+        let ly = g.world.leader().y;
+        g.world.events.push(
+            Event {
+                id: 2,
+                x: lx,
+                y: ly,
+                state: 2,
+                sprite_id: 20,
+                direction: 0,
+                ..Default::default()
+            },
+        );
+        g.tick_auto_scripts();
+        // (ev.direction + 1) % 4 == 1 => (-16, -8)
+        assert_eq!((g.world.leader().x, g.world.leader().y), (lx - 16, ly - 8));
+        assert!(g.world.party.iter().all(|m| m.frame == 0));
     }
 }

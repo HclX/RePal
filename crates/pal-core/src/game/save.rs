@@ -110,6 +110,7 @@ impl Game {
             "objectScripts": w.object_scripts.iter().map(|(&k, &v)| json!([k, self.prog.label_name(v)])).collect::<Vec<_>>(),
             "magicScriptPos": magic_pos.into_iter().map(|(id, lbl, idx)| json!([id, lbl, idx])).collect::<Vec<_>>(),
             "gourdEssences": w.gourd_essences,
+            "collectValue": w.collect_value,
             "followerSprites": w.follower_sprites,
             "nightPalette": w.night_palette,
             "paletteId": w.palette_id,
@@ -188,9 +189,10 @@ impl Game {
         w.night_palette = data.get("nightPalette").and_then(Value::as_bool).unwrap_or(false);
         w.palette_id = data.get("paletteId").map(i).unwrap_or(0);
         w.screen_wave = data.get("screenWave").map(i).unwrap_or(0);
-        w.chase_alert_range = data.get("chaseAlertRange").map(i).filter(|&v| v != 0).unwrap_or(3);
+        w.chase_alert_range = data.get("chaseAlertRange").map(i).unwrap_or(3).max(0);
         w.chase_alert_cycles = data.get("chaseAlertCycles").map(i).unwrap_or(0).max(0);
         w.chase_disabled_ticks = data.get("chaseDisabledTicks").map(i).unwrap_or(0).max(0);
+        w.collect_value = data.get("collectValue").map(i).unwrap_or(0).clamp(0, u16::MAX as i32) as u16;
         w.party = parsed_party;
         w.trail.clear();
         if let Some(arr) = data.get("trail").and_then(Value::as_array) {
@@ -417,7 +419,10 @@ impl Game {
         w.battlefield_id = gs.battlefield_id as i32;
         w.screen_wave = gs.screen_wave as i32;
         w.cash = gs.cash;
-        w.chase_alert_range = if gs.chase_range > 0 { gs.chase_range as i32 } else { 3 };
+        w.collect_value = gs.collect_value;
+        w.party_layer = gs.party_layer;
+        w.chase_alert_range = gs.chase_range as i32;
+        w.chase_alert_cycles = gs.chase_speed_change_cycles as i32;
         if !gs.party.is_empty() {
             w.party = gs.party.iter().map(|p| PartyMember { role_id: p.role_id, x: p.x, y: p.y, dir: p.dir, frame: p.frame }).collect();
         }
@@ -428,6 +433,7 @@ impl Game {
         for (dst, src) in w.roles.iter_mut().zip(gs.roles.iter()) {
             dst.avatar_rgm = src.avatar_rgm;
             dst.battle_sprite_f = src.battle_sprite_f;
+            dst.base_battle_sprite_f = src.battle_sprite_f;
             dst.walk_sprite_mgo = src.walk_sprite_mgo;
             dst.level = src.level as i32;
             dst.exp = src.exp as i32;
@@ -603,7 +609,7 @@ fn role_json(r: &Role) -> Value {
     let effects: Vec<Value> = r.equip_effects.iter().map(|(&(s, a), &v)| json!([s, a, v])).collect();
     json!({
         "roleId": r.role_id, "name": r.name, "nameHant": r.name_hant,
-        "avatarRgm": r.avatar_rgm, "battleSpriteF": r.battle_sprite_f, "walkSpriteMgo": r.walk_sprite_mgo,
+        "avatarRgm": r.avatar_rgm, "battleSpriteF": r.battle_sprite_f, "baseBattleSpriteF": r.base_battle_sprite_f, "walkSpriteMgo": r.walk_sprite_mgo,
         "level": r.level, "exp": r.exp, "maxHp": r.max_hp, "maxMp": r.max_mp, "hp": r.hp, "mp": r.mp,
         "equipment": eq, "stats": st, "baseStats": bst, "magics": r.magics,
         "coopMagic": r.coop_magic, "baseCoopMagic": r.base_coop_magic,
@@ -616,6 +622,7 @@ fn apply_role_json(dst: &mut Role, r: &Value) -> bool {
     let n = |k: &str, d: i32| r.get(k).map(i).unwrap_or(d);
     dst.avatar_rgm = n("avatarRgm", dst.avatar_rgm as i32) as u16;
     dst.battle_sprite_f = n("battleSpriteF", dst.battle_sprite_f as i32) as u16;
+    dst.base_battle_sprite_f = n("baseBattleSpriteF", dst.battle_sprite_f as i32) as u16;
     dst.walk_sprite_mgo = n("walkSpriteMgo", dst.walk_sprite_mgo as i32) as u16;
     dst.level = n("level", dst.level);
     dst.exp = n("exp", 0);

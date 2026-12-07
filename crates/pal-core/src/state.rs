@@ -83,8 +83,12 @@ pub struct GameState {
     pub object_scripts: BTreeMap<u16, u16>,
     pub ending_triggered: bool,
     pub game_quit: bool,
-    /// `wChaseRange` from DOS saves (monster alert range multiplier).
+    /// `wCollectValue` from DOS saves (purple gourd essence points).
+    pub collect_value: u16,
+    /// `wChaseRange` from DOS saves (monster alert range multiplier; 0 = Exorcism Fragrance).
     pub chase_range: u16,
+    /// `wChasespeedChangeCycles` from DOS saves (remaining incense ticks).
+    pub chase_speed_change_cycles: u16,
 }
 
 impl Default for GameState {
@@ -145,7 +149,9 @@ impl GameState {
             object_scripts: BTreeMap::new(),
             ending_triggered: false,
             game_quit: false,
+            collect_value: 0,
             chase_range: 0,
+            chase_speed_change_cycles: 0,
         };
         st.reset_new_game();
         st
@@ -193,6 +199,10 @@ impl GameState {
         self.object_scripts.clear();
         self.ending_triggered = false;
         self.game_quit = false;
+        self.party_layer = 0;
+        self.collect_value = 0;
+        self.chase_range = 0;
+        self.chase_speed_change_cycles = 0;
     }
 
     #[inline]
@@ -320,7 +330,10 @@ impl GameState {
                 }
             }
         }
+        self.collect_value = Self::u16_le(buf, 24);
+        self.party_layer = Self::u16_le(buf, 26) as i32;
         self.chase_range = Self::u16_le(buf, 28);
+        self.chase_speed_change_cycles = Self::u16_le(buf, 30);
 
         // Inventory[256] (`256 * 6` bytes at offset 1728)
         self.inventory.clear();
@@ -398,6 +411,11 @@ mod tests {
         buf[4..6].copy_from_slice(&256u16.to_le_bytes());
         buf[6..8].copy_from_slice(&0u16.to_le_bytes());
         buf[8..10].copy_from_slice(&3u16.to_le_bytes());
+        // wCollectValue=17, wLayer=2, wChaseRange=0 (Exorcism Fragrance), wChasespeedChangeCycles=42
+        buf[24..26].copy_from_slice(&17u16.to_le_bytes());
+        buf[26..28].copy_from_slice(&2u16.to_le_bytes());
+        buf[28..30].copy_from_slice(&0u16.to_le_bytes());
+        buf[30..32].copy_from_slice(&42u16.to_le_bytes());
         buf[40..44].copy_from_slice(&777u32.to_le_bytes());
         // Party[0]: role=0, relX=32, relY=16
         buf[46..48].copy_from_slice(&32i16.to_le_bytes());
@@ -410,6 +428,10 @@ mod tests {
         st.load_dos_rpg(&buf).unwrap();
         assert_eq!(st.scene_id, 3);
         assert_eq!(st.cash, 777);
+        assert_eq!(st.collect_value, 17);
+        assert_eq!(st.party_layer, 2);
+        assert_eq!(st.chase_range, 0);
+        assert_eq!(st.chase_speed_change_cycles, 42);
         assert_eq!(st.party[0].x, 1312);
         assert_eq!(st.party[0].y, 272);
         assert_eq!(st.inventory.get(&272), Some(&3));

@@ -63,7 +63,7 @@ impl Game {
                     self.try_manual_step(dir);
                     self.move_cd = MOVE_TICKS;
                 } else {
-                    self.world.leader_mut().frame = 0;
+                    self.reset_party_frames();
                 }
             } else if let Some((x, y)) = self.auto_walk.pop_front() {
                 let lead = self.world.leader().clone();
@@ -76,7 +76,7 @@ impl Game {
                     self.talk_if_close(id, 56.0);
                 }
             } else {
-                self.world.leader_mut().frame = 0;
+                self.reset_party_frames();
             }
         }
         if self.fg.is_some() {
@@ -88,8 +88,45 @@ impl Game {
         }
         if self.auto_cd == 0 {
             self.auto_cd = AUTO_TICKS;
+            // Authentic SDLPAL `play.c:107-166`: check standing touch triggers at 10 Hz even
+            // when the player is not moving.
+            self.check_proximity_triggers();
+            if self.fg.is_some() {
+                return;
+            }
             self.tick_auto_scripts();
         }
+    }
+
+    fn reset_party_frames(&mut self) {
+        for m in &mut self.world.party {
+            m.frame = 0;
+        }
+    }
+
+    /// Authentic SDLPAL `play.c:120-148`: on touch trigger (`trigger_mode >= 4`), reset directional
+    /// NPC to standing frame 0, turn it to face the party, and reset all party members' frames.
+    pub(crate) fn face_event_on_touch(&mut self, id: u16) {
+        let lead = self.world.leader().clone();
+        let should_face = self.world.event(id).map(|ev| ev.sprite_frames > 0).unwrap_or(false);
+        if !should_face {
+            return;
+        }
+        if let Some(ev) = self.world.event_mut(id) {
+            if ev.sprite_frames * 4 > ev.current_frame {
+                ev.current_frame = 0;
+            }
+            let x_off = lead.x - ev.x;
+            let y_off = lead.y - ev.y;
+            ev.direction = if x_off > 0 {
+                if y_off > 0 { 3 } else { 2 }
+            } else if y_off > 0 {
+                0
+            } else {
+                1
+            };
+        }
+        self.reset_party_frames();
     }
 
     /// Face and trigger event `id` if it is within `max_dist` and no intermediate wall blocks it.
@@ -183,14 +220,14 @@ impl Game {
         let (nx, ny, nh) = step_half_tile(x, y, h, dir & 3);
         let (wx, wy) = half_tile_to_world(nx, ny, nh);
         if self.grid.is_blocked(nx, ny, nh) || wx < 0 || wy < 0 {
-            self.world.leader_mut().frame = 0;
+            self.reset_party_frames();
             return false;
         }
         // When a script places the party on a blocked wall/ladder tile (e.g. Scene #1 secret
         // passage landing at `(640, 608)`), refuse stepping across the wall into an eventless
         // enclosed void pocket (`(624, 600)`) from which the player could never step back (#150).
         if self.grid.is_blocked(x, y, h) && self.is_trapped_void_pocket((x, y, h), nx, ny, nh) {
-            self.world.leader_mut().frame = 0;
+            self.reset_party_frames();
             return false;
         }
         self.world.step_party_to(wx, wy, dir);
@@ -198,42 +235,64 @@ impl Game {
         true
     }
 
-    /// Talk to / search the event in front of the leader (legacy `interactInFront`).
+    /// Talk to / search the event in front of the leader using authentic SDLPAL 13-point forward
+    /// cone (`PAL_GetSearchTriggerRange` + `PAL_Search`, `play.c:361-420, 447-510`).
     pub fn interact_in_front(&mut self) -> bool {
         if self.fg.is_some() {
             return false;
         }
         let lead = self.world.leader().clone();
-        let (dx, dy) = match lead.dir & 3 {
+        let (x_off, y_off) = match lead.dir & 3 {
             0 => (-16, 8),
             1 => (-16, -8),
             2 => (16, -8),
             _ => (16, 8),
         };
-        let (px, py) = (lead.x + dx, lead.y + dy);
-        let mut best: Option<(i32, i32, i32, u16)> = None;
-        for id in self.world.current_event_ids() {
-            let Some(ev) = self.world.event(id) else { continue };
-            if ev.state <= 0 || ev.vanish_time > 0 || ev.trigger.is_none() || !(1..=3).contains(&ev.trigger_mode) {
-                continue;
-            }
-            let max = (ev.trigger_mode - 1) * 32 + 16;
-            let d_probe = (ev.x - px).abs() + (ev.y - py).abs() * 2;
-            if d_probe < max {
-                let d_lead = (ev.x - lead.x).abs() + (ev.y - lead.y).abs() * 2;
-                let key = (d_probe, i32::from(ev.state < 2), d_lead, id);
-                if best.map(|b| key < b).unwrap_or(true) {
-                    best = Some(key);
+        let mut range = [(0i32, 0i32); 13];
+        let (mut rx, mut ry) = (lead.x, lead.y);
+        range[0] = (rx, ry);
+        for i in 0..4 {
+            range[i * 3 + 1] = (rx + x_off, ry + y_off);
+            range[i * 3 + 2] = (rx, ry + y_off * 2);
+            range[i * 3 + 3] = (rx + 2 * x_off, ry);
+            rx += x_off;
+            ry += y_off;
+        }
+        let ids = self.world.current_event_ids();
+        for (i, &(px, py)) in range.iter().enumerate() {
+            let dx = px.div_euclid(32);
+            let dy = py.div_euclid(16);
+            let dh = i32::from(px.rem_euclid(32) != 0);
+            for &id in &ids {
+                let Some(ev) = self.world.event(id) else { continue };
+                if ev.state <= 0
+                    || ev.vanish_time != 0
+                    || ev.trigger.is_none()
+                    || !(1..=3).contains(&ev.trigger_mode)
+                    || ev.trigger_mode * 6 - 4 <= i as i32
+                {
+                    continue;
                 }
+                let ex = ev.x.div_euclid(32);
+                let ey = ev.y.div_euclid(16);
+                let eh = i32::from(ev.x.rem_euclid(32) != 0);
+                if dx != ex || dy != ey || dh != eh {
+                    continue;
+                }
+                if let Some(ev) = self.world.event_mut(id) {
+                    if ev.sprite_frames * 4 > ev.current_frame {
+                        ev.current_frame = 0;
+                        ev.direction = ((lead.dir + 2) & 3) as i32;
+                        for m in &mut self.world.party {
+                            m.dir = lead.dir & 3;
+                            m.frame = 0;
+                        }
+                    }
+                }
+                return self.trigger_event(id);
             }
         }
-        let Some((_, _, _, id)) = best else { return false };
-        if let Some(ev) = self.world.event_mut(id) {
-            if ev.sprite_frames > 0 {
-                ev.direction = ((lead.dir + 2) & 3) as i32;
-            }
-        }
-        self.trigger_event(id)
+        false
     }
 
     /// Plan a portal-aware A* path to `(wx, wy)` and enqueue it into `self.auto_walk` without
@@ -261,7 +320,7 @@ impl Game {
             }
             for id in self.world.current_event_ids() {
                 let Some(ev) = self.world.event(id) else { continue };
-                if ev.state <= 0 || ev.vanish_time > 0 || ev.trigger.is_none() || ev.trigger_mode < 4 {
+                if ev.state <= 0 || ev.vanish_time != 0 || ev.trigger.is_none() || ev.trigger_mode < 4 {
                     continue;
                 }
                 let should_avoid = if avoid_displacement {
@@ -441,7 +500,7 @@ impl Game {
             if let Some(id) = finished_event {
                 if let Some(ev) = self.world.event(id) {
                     if ev.state > 0
-                        && ev.vanish_time <= 0
+                        && ev.vanish_time == 0
                         && !ev.trigger.is_none()
                         && ev.trigger_mode >= 4
                         && self.is_within_proximity(id)
@@ -455,7 +514,7 @@ impl Game {
         }
         for id in self.world.current_event_ids() {
             let Some(ev) = self.world.event(id) else { continue };
-            if ev.state > 0 && ev.vanish_time <= 0 && !ev.trigger.is_none() && ev.trigger_mode >= 4 && self.is_within_proximity(id) {
+            if ev.state > 0 && ev.vanish_time == 0 && !ev.trigger.is_none() && ev.trigger_mode >= 4 && self.is_within_proximity(id) {
                 // After a scene transition only doorway triggers are suppressed, so story cutscenes
                 // the party lands inside still fire immediately.
                 if !self.is_scene_change_portal(id) {
@@ -484,7 +543,7 @@ impl Game {
                 continue;
             }
             let Some(ev) = self.world.event(id) else { continue };
-            if ev.state <= 0 || ev.vanish_time > 0 || ev.trigger.is_none() || ev.trigger_mode < 4 {
+            if ev.state <= 0 || ev.vanish_time != 0 || ev.trigger.is_none() || ev.trigger_mode < 4 {
                 continue;
             }
             let iso = self.proximity_dist(id);
@@ -498,6 +557,7 @@ impl Game {
         if let Some((_, _, id)) = best {
             self.auto_walk.clear();
             self.pending_click_event = 0;
+            self.face_event_on_touch(id);
             self.trigger_event(id);
         }
     }

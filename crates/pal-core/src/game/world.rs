@@ -29,7 +29,14 @@ pub struct Role {
     pub name: String,
     pub name_hant: String,
     pub avatar_rgm: u16,
+    /// Effective battle sprite (`extra_battle_sprite.or(equip_battle_sprite).unwrap_or(base_battle_sprite_f)`).
     pub battle_sprite_f: u16,
+    /// Permanent base battle sprite (excluding equipment/temporary `0x0031` overrides).
+    pub base_battle_sprite_f: u16,
+    /// Weapon-granted battle sprite override (e.g. Lin Yueru whip=6, A-Nu blade=7).
+    pub equip_battle_sprite: Option<u16>,
+    /// Whether an equipped weapon grants attack-all (`rgwAttackAll`, e.g. whips/sabers/staves).
+    pub attack_all: bool,
     pub walk_sprite_mgo: u16,
     pub level: i32,
     pub exp: i32,
@@ -39,12 +46,16 @@ pub struct Role {
     pub mp: i32,
     /// `[hat, cloak, armor, weapon, boots, ornament]`
     pub equipment: [u16; 6],
-    /// Effective `[attack, magic_power, defense, dexterity, flee]` = `(base_stats + equip_stat_bonuses).clamp(1, u16::MAX)`.
+    /// Effective `[attack, magic_power, defense, dexterity, flee]` = `(base_stats + equip_stat_bonuses + extra_stat_bonuses).clamp(1, u16::MAX)`.
     pub stats: [i32; 5],
     /// Base `[attack, magic_power, defense, dexterity, flee]` excluding equipment bonuses (#253).
     pub base_stats: [i32; 5],
     /// Cached sum of equipped item stat bonuses `[atk, mag, def, dex, flee]` (#253).
     pub equip_stat_bonuses: [i32; 5],
+    /// Battle-only temporary stat bonuses (`rgEquipmentEffect[kBodyPartExtra]` from `0x0030`), cleared at battle end.
+    pub extra_stat_bonuses: [i32; 5],
+    /// Battle-only temporary battle sprite (`rgEquipmentEffect[kBodyPartExtra]` from `0x0031`), cleared at battle end.
+    pub extra_battle_sprite: Option<u16>,
     pub magics: Vec<u16>,
     /// Effective co-op magic (`equip_coop_override.unwrap_or(base_coop_magic)`).
     pub coop_magic: u16,
@@ -64,12 +75,20 @@ impl Role {
         v.clamp(0, u16::MAX as i32)
     }
 
-    /// Recompute derived effective `stats` and `coop_magic` from base + equipment bonuses (#253, #264).
+    /// Recompute derived effective `stats`, `coop_magic`, and `battle_sprite_f` from base +
+    /// equipment + temporary `kBodyPartExtra` bonuses (#253, #264).
     pub fn recompute_effective_stats(&mut self) {
         for k in 0..5 {
-            self.stats[k] = (self.base_stats[k] + self.equip_stat_bonuses[k]).clamp(1, u16::MAX as i32);
+            self.stats[k] = (self.base_stats[k]
+                + self.equip_stat_bonuses[k]
+                + self.extra_stat_bonuses[k])
+                .clamp(1, u16::MAX as i32);
         }
         self.coop_magic = self.equip_coop_override.unwrap_or(self.base_coop_magic);
+        self.battle_sprite_f = self
+            .extra_battle_sprite
+            .or(self.equip_battle_sprite)
+            .unwrap_or(self.base_battle_sprite_f);
     }
 
     /// Legacy `GameState::apply_role_attr` (`role_add_attr` / `role_set_attr`).
@@ -77,7 +96,10 @@ impl Role {
         let upd = |cur: i32| Self::clamp16(if is_set { val } else { cur + val });
         match attr_idx {
             0 => self.avatar_rgm = upd(self.avatar_rgm as i32) as u16,
-            1 => self.battle_sprite_f = upd(self.battle_sprite_f as i32) as u16,
+            1 => {
+                self.base_battle_sprite_f = upd(self.base_battle_sprite_f as i32) as u16;
+                self.recompute_effective_stats();
+            }
             2 => self.walk_sprite_mgo = upd(self.walk_sprite_mgo as i32) as u16,
             6 => self.level = upd(self.level).max(1),
             7 => self.max_hp = upd(self.max_hp).max(1),
@@ -101,13 +123,65 @@ impl Role {
         }
     }
 
+    /// SDLPAL `0x0030` (`script.c:1406-1427`): store `base_stat * pct / 100` in the battle-only
+    /// `kBodyPartExtra` slot without mutating `base_stats`.
     pub fn boost_attr_pct(&mut self, attr_idx: i32, pct: i32) {
         if (17..=21).contains(&attr_idx) {
             let i = (attr_idx - 17) as usize;
-            let eff = self.stats[i];
-            let delta = ((eff * (100 + pct)) / 100).clamp(1, u16::MAX as i32) - eff;
-            self.base_stats[i] = (self.base_stats[i] + delta).clamp(-32768, u16::MAX as i32);
+            self.extra_stat_bonuses[i] = (self.base_stats[i] * pct) / 100;
             self.recompute_effective_stats();
+        }
+    }
+
+    /// SDLPAL `0x0031` (`script.c:1429-1435`): temporarily override battle sprite in `kBodyPartExtra`.
+    pub fn set_extra_battle_sprite(&mut self, sprite: Option<u16>) {
+        self.extra_battle_sprite = sprite.filter(|&s| s > 0);
+        self.recompute_effective_stats();
+    }
+
+    /// Clear battle-only `kBodyPartExtra` stat boosts and temporary sprite override (`battle.c:1813`).
+    pub fn clear_extra_equip(&mut self) {
+        self.extra_stat_bonuses = [0; 5];
+        self.extra_battle_sprite = None;
+        self.recompute_effective_stats();
+    }
+
+    /// SDLPAL `PAL_SetPlayerStatus` (`global.c:2172-2277`).
+    /// Returns `false` when `STATUS_PUPPET` (4) is attempted on a living hero (`hp != 0`).
+    pub fn set_status_sdlpal(&mut self, status_id: u16, turns: i32) -> bool {
+        let cur = self.statuses.get(&status_id).copied().unwrap_or(0);
+        match status_id {
+            // Debuffs (Confused/Paralyzed/Sleep/Silence): do not refresh an active debuff.
+            0 | 1 | 2 | 3 => {
+                if cur == 0 && turns > 0 {
+                    self.statuses.insert(status_id, turns);
+                }
+                true
+            }
+            // Puppet: only valid on KO'd players (`hp == 0`), extends only if `turns > cur`.
+            4 => {
+                if self.hp == 0 {
+                    if cur < turns {
+                        self.statuses.insert(status_id, turns);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            // Buffs (Bravery/Protect/Haste/DualAttack): only on living players (`hp != 0`), extends if `turns > cur`.
+            5 | 6 | 7 | 8 => {
+                if self.hp != 0 && cur < turns {
+                    self.statuses.insert(status_id, turns);
+                }
+                true
+            }
+            _ => {
+                if turns > 0 {
+                    self.statuses.insert(status_id, turns);
+                }
+                true
+            }
         }
     }
 
@@ -140,10 +214,12 @@ impl Role {
         }
     }
 
+    /// SDLPAL `PAL_RemovePlayerStatus` / `PAL_ClearAllPlayerStatus` (`global.c:2280-2344`):
+    /// preserves permanent equipment statuses (`> 999`, e.g. `kStatusDualAttack = 32760`).
     pub fn clear_status(&mut self, status_id: u16) {
         if status_id == 0xFFFF {
-            self.statuses.clear();
-        } else {
+            self.statuses.retain(|_, turns| *turns > 999);
+        } else if self.statuses.get(&status_id).copied().unwrap_or(0) <= 999 {
             self.statuses.remove(&status_id);
         }
     }
@@ -305,6 +381,8 @@ pub struct World {
     /// Persistent `script_player` resume position per `(role_id, poison_id)` for `pause_yield` poisons.
     pub hero_poison_pos: HashMap<(usize, u16), ScriptPos>,
     pub gourd_essences: Vec<u16>,
+    /// Authentic SDLPAL `gpGlobals->wCollectValue` (紫金葫芦灵葫值).
+    pub collect_value: u16,
     pub night_palette: bool,
     pub palette_id: i32,
     pub screen_wave: i32,
@@ -342,6 +420,7 @@ impl World {
             magic_script_pos: HashMap::new(),
             hero_poison_pos: HashMap::new(),
             gourd_essences: Vec::new(),
+            collect_value: 0,
             night_palette: false,
             palette_id: 0,
             screen_wave: 0,
@@ -374,6 +453,7 @@ impl World {
                 name_hant: r.name_hant.clone(),
                 avatar_rgm: r.avatar_rgm,
                 battle_sprite_f: r.battle_sprite_f,
+                base_battle_sprite_f: r.battle_sprite_f,
                 walk_sprite_mgo: r.walk_sprite_mgo,
                 level: r.level,
                 exp: 0,
@@ -676,6 +756,30 @@ impl World {
 
     pub fn party_role_ids(&self) -> Vec<usize> {
         self.party.iter().map(|m| m.role_id as usize).collect()
+    }
+
+    /// SDLPAL `PAL_CurePoisonByLevel`: remove all poisons with `poison_level <= max_level`
+    /// on `role_id` (preserving level-99 beneficial equipment poisons like 寿葫芦).
+    pub fn cure_role_poisons_by_level(&mut self, data: &GameData, role_id: usize, max_level: i32) {
+        let Some(r) = self.roles.get_mut(role_id) else {
+            return;
+        };
+        let mut cured = Vec::new();
+        r.poisons.retain(|&pid| {
+            let lv = data
+                .poisons
+                .get(&pid)
+                .map(|p| p.poison_level)
+                .unwrap_or_else(|| if matches!(pid, 563 | 564) { 99 } else { 1 });
+            let keep = lv > max_level;
+            if !keep {
+                cured.push(pid);
+            }
+            keep
+        });
+        for pid in cured {
+            self.hero_poison_pos.remove(&(role_id, pid));
+        }
     }
 
     /// Verbatim SDLPAL `PAL_PlayerLevelUp` (`global.c:2347-2409`): randomized stat growth
