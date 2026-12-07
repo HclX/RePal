@@ -56,6 +56,34 @@ mod tests {
     }
 
     #[test]
+    fn test_sdlpal_party_border_band_blocks_party_but_not_npcs() {
+        use crate::isometric::{find_path_party_world, PARTY_MAX_X, PARTY_MIN_X, PARTY_MIN_Y};
+        let grid = CollisionGrid::empty();
+        // Inside SDLPAL border band (x < 5, x >= 58, y < 7): blocked for party, open for NPCs.
+        for &(x, y) in &[
+            (PARTY_MIN_X - 1, 20),
+            (PARTY_MAX_X, 20),
+            (20, PARTY_MIN_Y - 1),
+        ] {
+            assert!(!grid.is_blocked(x, y, 0), "NPCs/monsters must remain unblocked at ({x},{y})");
+            assert!(grid.is_party_blocked(x, y, 0), "Party must be blocked at ({x},{y})");
+        }
+        // Playable interior boundary is open for both.
+        assert!(!grid.is_party_blocked(PARTY_MIN_X, PARTY_MIN_Y, 0));
+        assert!(!grid.is_party_blocked(PARTY_MAX_X - 1, PARTY_MIN_Y, 0));
+
+        // Party A* stops at the inner border edge rather than entering x < 5.
+        let (sx, sy) = half_tile_to_world(7, 20, 0);
+        let (tx, ty) = half_tile_to_world(2, 20, 0);
+        let path = find_path_party_world(&grid, sx, sy, tx, ty, 512);
+        assert!(!path.is_empty());
+        for &(px, py) in &path {
+            let (hx, hy, _) = world_to_half_tile(px, py);
+            assert!(!CollisionGrid::is_party_out_of_range(hx, hy), "party A* entered border at ({hx},{hy})");
+        }
+    }
+
+    #[test]
     fn test_upscale_4x_dimensions_and_alpha_boundary() {
         let mut img = RgbaImage::new(8, 8);
         // Transparent background with opaque red diamond in center

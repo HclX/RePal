@@ -601,7 +601,7 @@ impl Game {
                             let (dx, dy) = STEP_DELTAS[w_dir as usize];
                             let (nx, ny) = (lead_now.x + dx, lead_now.y + dy);
                             let (hx, hy, hh) = crate::isometric::world_to_half_tile(nx, ny);
-                            if nx >= 0 && ny >= 0 && !self.grid.is_blocked(hx, hy, hh) {
+                            if nx >= 0 && ny >= 0 && !self.grid.is_party_blocked(hx, hy, hh) {
                                 self.world.step_party_to(nx, ny, lead_now.dir);
                                 for m in &mut self.world.party {
                                     m.frame = 0;

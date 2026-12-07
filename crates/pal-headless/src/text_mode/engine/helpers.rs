@@ -157,11 +157,13 @@ pub(super) fn find_goto_blockers(
             scratch.set_blocked(hx, hy, h, g.base_grid().is_blocked(hx, hy, h));
         }
     }
-    let path = pal_core::isometric::find_path_world(&scratch, sx, sy, tx, ty, 200);
+    let path = pal_core::isometric::find_path_party_world(&scratch, sx, sy, tx, ty, 200);
     let end = path.last().copied().unwrap_or((sx, sy));
     let end_dist = iso_dist(end.0, end.1, tx, ty);
     let cur_dist = iso_dist(sx, sy, tx, ty);
-    let reach_thresh = if is_touch_exit { 16 } else { 48 };
+    let (ttx, tty, _) = pal_core::isometric::world_to_half_tile(tx, ty);
+    let target_in_border = pal_core::isometric::CollisionGrid::is_party_out_of_range(ttx, tty);
+    let reach_thresh = if is_touch_exit && !target_in_border { 16 } else { 48 };
     if end_dist > reach_thresh || end_dist >= cur_dist {
         return Vec::new();
     }
@@ -182,7 +184,7 @@ pub(super) fn is_target_region_disconnected(
     let Some(g) = rt.game.as_ref() else {
         return false;
     };
-    let path = pal_core::isometric::find_path_world(
+    let path = pal_core::isometric::find_path_party_world(
         g.base_grid(),
         from_pos.0,
         from_pos.1,
@@ -192,7 +194,9 @@ pub(super) fn is_target_region_disconnected(
     );
     let end = path.last().copied().unwrap_or(from_pos);
     let end_dist = (end.0 - target_xy.0).abs() + (end.1 - target_xy.1).abs() * 2;
-    let thresh = if is_touch_exit { 16 } else { 48 };
+    let (ttx, tty, _) = pal_core::isometric::world_to_half_tile(target_xy.0, target_xy.1);
+    let target_in_border = pal_core::isometric::CollisionGrid::is_party_out_of_range(ttx, tty);
+    let thresh = if is_touch_exit && !target_in_border { 16 } else { 48 };
     end_dist > thresh
 }
 
@@ -223,7 +227,7 @@ pub(super) fn find_reachable_exits_and_stairs(
         if !is_exit {
             continue;
         }
-        let path = pal_core::isometric::find_path_world(
+        let path = pal_core::isometric::find_path_party_world(
             &g.grid,
             from_pos.0,
             from_pos.1,

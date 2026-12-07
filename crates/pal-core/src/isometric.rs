@@ -15,6 +15,14 @@ pub const MAP_WIDTH: usize = 64;
 pub const MAP_HEIGHT: usize = 128;
 pub const HALF_COLS: usize = MAP_WIDTH * 2; // 128 half-columns (hx = x * 2 + h)
 
+/// Authentic SDLPAL `PAL_CheckObstacleWithRange(..., fCheckRange = TRUE)` (`scene.c:557-573`)
+/// party-walking border band (`blockX = 160/32 = 5`, `blockY = 112/16 = 7`):
+/// the party cannot walk into `x < 5`, `x >= 58` (`64 - 5 - 1`), or `y < 7` (NPCs/monsters pass
+/// `fCheckRange = FALSE` and may still enter from outside the border).
+pub const PARTY_MIN_X: i32 = 5;
+pub const PARTY_MAX_X: i32 = MAP_WIDTH as i32 - PARTY_MIN_X - 1; // 58 (exclusive)
+pub const PARTY_MIN_Y: i32 = 7;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DecodedTile {
     pub bottom_sprite: u16,
@@ -188,6 +196,18 @@ impl CollisionGrid {
         self.blocked[(y as usize) * HALF_COLS + (x as usize) * 2 + (h as usize)] != 0
     }
 
+    /// True when `(x, y)` lies inside SDLPAL's outer border margin (`x < 5 || x >= 58 || y < 7`).
+    #[inline]
+    pub fn is_party_out_of_range(x: i32, y: i32) -> bool {
+        x < PARTY_MIN_X || x >= PARTY_MAX_X || y < PARTY_MIN_Y
+    }
+
+    /// SDLPAL `PAL_CheckObstacleWithRange(..., fCheckRange = TRUE)` for party movement & party A*.
+    #[inline]
+    pub fn is_party_blocked(&self, x: i32, y: i32, h: i32) -> bool {
+        Self::is_party_out_of_range(x, y) || self.is_blocked(x, y, h)
+    }
+
     #[inline]
     pub fn is_occluded(&self, x: i32, y: i32, h: i32) -> bool {
         if x < 0 || x >= MAP_WIDTH as i32 || y < 0 || y >= MAP_HEIGHT as i32 || (h != 0 && h != 1) {
@@ -242,9 +262,10 @@ impl PartialOrd for AStarNode {
     }
 }
 
-/// Find a walkable diagonal path of world `(px, py)` waypoints from `(sx, sy)` to `(tx, ty)`.
+/// Find a walkable diagonal path of world `(px, py)` waypoints from `(sx, sy)` to `(tx, ty)`
+/// without SDLPAL's party border band (`fCheckRange = FALSE`, suitable for NPCs/monsters).
 /// If target half-tile itself is blocked (e.g. player clicked an NPC/chest), searches to the closest
-/// adjacent walkable half-tile within `max_nodes` expansions.
+/// adjacent walkable half-tile within `max_steps` expansions.
 pub fn find_path_world(
     grid: &CollisionGrid,
     sx: i32,
@@ -252,6 +273,32 @@ pub fn find_path_world(
     tx: i32,
     ty: i32,
     max_steps: usize,
+) -> Vec<(i32, i32)> {
+    find_path_world_inner(grid, sx, sy, tx, ty, max_steps, false)
+}
+
+/// Same as [`find_path_world`], enforcing SDLPAL's `fCheckRange = TRUE` party border band
+/// (`x < 5 || x >= 58 || y < 7`) so party click-to-walk / Text Mode A* cannot route through
+/// outer map-edge gaps.
+pub fn find_path_party_world(
+    grid: &CollisionGrid,
+    sx: i32,
+    sy: i32,
+    tx: i32,
+    ty: i32,
+    max_steps: usize,
+) -> Vec<(i32, i32)> {
+    find_path_world_inner(grid, sx, sy, tx, ty, max_steps, true)
+}
+
+fn find_path_world_inner(
+    grid: &CollisionGrid,
+    sx: i32,
+    sy: i32,
+    tx: i32,
+    ty: i32,
+    max_steps: usize,
+    party_range: bool,
 ) -> Vec<(i32, i32)> {
     let (shx, shy, sh) = world_to_half_tile(sx, sy);
     let (thx, thy, th) = world_to_half_tile(tx, ty);
@@ -325,7 +372,12 @@ pub fn find_path_world(
             }
             let nidx = to_idx(nx, ny, nh);
             // Allow stepping onto goal if goal is walkable, otherwise stop adjacent to goal
-            if grid.is_blocked(nx, ny, nh) {
+            let blocked = if party_range {
+                grid.is_party_blocked(nx, ny, nh)
+            } else {
+                grid.is_blocked(nx, ny, nh)
+            };
+            if blocked {
                 if nidx == goal_idx && ch_est <= 1 {
                     best_fallback = node.idx;
                     heap.clear();

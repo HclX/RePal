@@ -2,7 +2,10 @@
 //! Port of the legacy `PalRemakeApp.frameLoop` / `checkProximityTriggers` (`site/js/main.js`).
 
 use super::{Game, TickInput, AUTO_TICKS, MOVE_TICKS};
-use crate::isometric::{direction_between, find_path_world, half_tile_to_world, step_half_tile, world_to_half_tile};
+use crate::isometric::{
+    direction_between, find_path_party_world, half_tile_to_world, step_half_tile,
+    world_to_half_tile,
+};
 use crate::script::op;
 
 /// Check whether any intermediate obstacle separates `(x0, y0)` from an interactive event at
@@ -219,7 +222,7 @@ impl Game {
         let (x, y, h) = world_to_half_tile(lead.x, lead.y);
         let (nx, ny, nh) = step_half_tile(x, y, h, dir & 3);
         let (wx, wy) = half_tile_to_world(nx, ny, nh);
-        if self.grid.is_blocked(nx, ny, nh) || wx < 0 || wy < 0 {
+        if self.grid.is_party_blocked(nx, ny, nh) || wx < 0 || wy < 0 {
             self.reset_party_frames();
             return false;
         }
@@ -363,12 +366,12 @@ impl Game {
 
         let start_ht = world_to_half_tile(lead.x, lead.y);
         let path_grid = build_avoid_grid(true);
-        let mut path = find_path_world(&path_grid, lead.x, lead.y, wx, wy, 1200);
+        let mut path = find_path_party_world(&path_grid, lead.x, lead.y, wx, wy, 1200);
         if path.is_empty() {
             // Fallback: only avoid scene-change doorways if avoiding same-scene displacement
             // triggers left no route at all.
             let scene_only_grid = build_avoid_grid(false);
-            path = find_path_world(&scene_only_grid, lead.x, lead.y, wx, wy, 1200);
+            path = find_path_party_world(&scene_only_grid, lead.x, lead.y, wx, wy, 1200);
         }
         if !path.is_empty() {
             self.auto_walk = path.into_iter().collect();
@@ -377,7 +380,7 @@ impl Game {
             self.auto_walk.clear();
             let dir = direction_between(lead.x, lead.y, wx, wy);
             let (nx, ny, nh) = step_half_tile(start_ht.0, start_ht.1, start_ht.2, dir & 3);
-            if !path_grid.is_blocked(nx, ny, nh) {
+            if !path_grid.is_party_blocked(nx, ny, nh) {
                 self.try_manual_step(dir)
             } else {
                 false
