@@ -179,8 +179,8 @@ impl Game {
                 let saved_hp_mp = self.world.roles.get(rid).map(|r| (r.hp, r.mp));
                 self.world.apply_level_up(&self.data, rid, gain, true);
                 if let (Some(r), Some((hp, mp))) = (self.world.roles.get_mut(rid), saved_hp_mp) {
-                    r.hp = hp;
-                    r.mp = mp;
+                    r.hp = hp.min(r.max_hp);
+                    r.mp = mp.min(r.max_mp);
                     r.exp = 0;
                 }
                 Flow::Next

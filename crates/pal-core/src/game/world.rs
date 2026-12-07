@@ -127,8 +127,20 @@ impl Role {
             }
             2 => self.walk_sprite_mgo = upd(self.walk_sprite_mgo as i32) as u16,
             6 => self.level = upd(self.level).max(1),
-            7 => self.max_hp = upd(self.max_hp).clamp(1, 999),
-            8 => self.max_mp = upd(self.max_mp).clamp(0, 999),
+            7 => {
+                // SDLPAL 0x001A (`script.c:838-843`) does NOT cap MaxHP at 999 (only `PAL_PlayerLevelUp`
+                // caps at 999), so high-HP DOS saves (e.g. `8.rpg` at 8738) and fruit items preserve u16 MaxHP.
+                self.max_hp = upd(self.max_hp).max(1);
+                if self.hp > self.max_hp {
+                    self.hp = self.max_hp;
+                }
+            }
+            8 => {
+                self.max_mp = upd(self.max_mp);
+                if self.mp > self.max_mp {
+                    self.mp = self.max_mp;
+                }
+            }
             9 => self.hp = upd(self.hp).min(self.max_hp),
             10 => self.mp = upd(self.mp).min(self.max_mp),
             17..=21 => {
@@ -970,18 +982,20 @@ mod tests {
     }
 
     #[test]
-    fn d2_apply_attr_caps_max_hp_mp_at_999_and_halve_hp_allows_zero() {
-        let mut r = Role { max_hp: 950, max_mp: 960, hp: 5, mp: 10, ..Default::default() };
-        r.apply_attr(7, 100, false); // +100 max_hp -> capped at 999
-        r.apply_attr(8, 100, false); // +100 max_mp -> capped at 999
-        assert_eq!(r.max_hp, 999);
-        assert_eq!(r.max_mp, 999);
-        r.apply_attr(7, 5000, true); // set max_hp -> capped at 999
-        r.apply_attr(8, 2500, true); // set max_mp -> capped at 999
-        assert_eq!(r.max_hp, 999);
-        assert_eq!(r.max_mp, 999);
+    fn d2_apply_attr_preserves_u16_max_hp_mp_and_halve_hp_allows_zero() {
+        let mut r = Role { max_hp: 8738, max_mp: 960, hp: 8738, mp: 960, ..Default::default() };
+        r.apply_attr(7, 100, false); // +100 max_hp -> preserves >999 (DOS 8.rpg / fruit items)
+        r.apply_attr(8, 100, false); // +100 max_mp -> preserves >999
+        assert_eq!(r.max_hp, 8838);
+        assert_eq!(r.max_mp, 1060);
+        // Reducing max_hp/max_mp below current hp/mp must clamp hp/mp down to maintain invariant.
+        r.apply_attr(7, 500, true);
+        r.apply_attr(8, 400, true);
+        assert_eq!((r.max_hp, r.hp), (500, 500));
+        assert_eq!((r.max_mp, r.mp), (400, 400));
 
         // 0x005A halve_hp: 5 -> 2 -> 1 -> 0
+        r.hp = 5;
         r.halve_hp();
         assert_eq!(r.hp, 2);
         r.halve_hp();

@@ -702,14 +702,17 @@ impl Game {
                                 dw_exp -= need;
                                 let inc = self.world.rng.random_long(1, 2);
                                 let r = &mut self.world.roles[role];
+                                // Authentic SDLPAL `battle.c:1239-1265`: hidden stat EXP gains are
+                                // NOT capped at 999 (preserving >999 DOS save stats like `5.rpg`/`8.rpg`).
+                                let cap = u16::MAX as i32;
                                 match k {
-                                    0 => r.max_hp = (r.max_hp + inc).min(999),
-                                    1 => r.max_mp = (r.max_mp + inc).min(999),
-                                    2 => r.base_stats[0] = (r.base_stats[0] + inc).min(999),
-                                    3 => r.base_stats[1] = (r.base_stats[1] + inc).min(999),
-                                    4 => r.base_stats[2] = (r.base_stats[2] + inc).min(999),
-                                    5 => r.base_stats[3] = (r.base_stats[3] + inc).min(999),
-                                    6 => r.base_stats[4] = (r.base_stats[4] + inc).min(999),
+                                    0 => r.max_hp = (r.max_hp + inc).min(cap),
+                                    1 => r.max_mp = (r.max_mp + inc).min(cap),
+                                    2 => r.base_stats[0] = (r.base_stats[0] + inc).min(cap),
+                                    3 => r.base_stats[1] = (r.base_stats[1] + inc).min(cap),
+                                    4 => r.base_stats[2] = (r.base_stats[2] + inc).min(cap),
+                                    5 => r.base_stats[3] = (r.base_stats[3] + inc).min(cap),
+                                    6 => r.base_stats[4] = (r.base_stats[4] + inc).min(cap),
                                     _ => {}
                                 }
                                 if r.hidden_exp_level[k] < 99 {
