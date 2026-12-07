@@ -136,42 +136,64 @@ fn monsters_wander_chase_and_respect_incense() {
     }
     h.enter_scene(40, false);
     h.game.world.set_party_world_pos(240, 1480);
-    let (mut g, mut f) = (BTreeSet::new(), BTreeSet::new());
-    for _ in 0..25 {
+    // Authentic SDLPAL `PAL_MonsterChasePlayer`: far monsters stay in place and animate
+    // continuously (no unauthentic random roaming outside alert range).
+    let pos_638_0 = {
+        let e = h.game.world.event(638).unwrap();
+        (e.x, e.y)
+    };
+    let pos_641_0 = {
+        let e = h.game.world.event(641).unwrap();
+        (e.x, e.y)
+    };
+    let (mut f638, mut f641) = (BTreeSet::new(), BTreeSet::new());
+    for _ in 0..10 {
         h.auto_tick();
         let e = h.game.world.event(638).unwrap();
-        g.insert((e.x, e.y));
+        assert_eq!((e.x, e.y), pos_638_0, "far monster Ev#638 must stay in place");
+        f638.insert(e.current_frame);
         let e = h.game.world.event(641).unwrap();
-        f.insert((e.x, e.y));
+        assert_eq!((e.x, e.y), pos_641_0, "far monster Ev#641 must stay in place");
+        f641.insert(e.current_frame);
     }
-    assert!(g.len() >= 2 && f.len() >= 2, "far monsters wander: {} / {}", g.len(), f.len());
+    assert!(f638.len() >= 2 && f641.len() >= 2, "far monsters must still animate in place");
 
-    // Put the player two half-tiles from Ev#638.
+    // Put the player two half-tiles (iso >= 64, outside touch trigger 48, inside alert range 256) from Ev#638.
     h.game.sync_scene_obstacles();
     let m = h.game.world.event(638).unwrap().clone();
-    let pick = |h: &NativeHost, x, y, min| (0..4).filter_map(|d| try_step(h, x, y, d)).find(|&(sx, sy)| iso(sx, sy, m.x, m.y) >= min);
-    let s1 = pick(&h, m.x, m.y, 32).expect("open step near Ev#638");
-    let s2 = pick(&h, s1.0, s1.1, 64).or_else(|| pick(&h, s1.0, s1.1, 32)).unwrap_or(s1);
+    let href = &h;
+    let s2 = (0..4)
+        .filter_map(|d1| try_step(href, m.x, m.y, d1))
+        .flat_map(|(x1, y1)| (0..4).filter_map(move |d2| try_step(href, x1, y1, d2)))
+        .find(|&(sx, sy)| iso(sx, sy, m.x, m.y) >= 64)
+        .expect("open tile 2 half-tiles from Ev#638");
     h.game.world.set_party_world_pos(s2.0, s2.1);
     let before = iso(s2.0, s2.1, m.x, m.y);
-    assert!(before > 0 && before <= 96, "within alert range: {before}");
+    assert!(before >= 64 && before <= 96, "within alert range and outside touch radius: {before}");
 
-    // 驱魔香 (#90) disables chasing for 600 ticks and is consumed.
+    // 驱魔香 (#90) disables chasing for 600 ticks, is consumed, and makes nearby monsters spin in place.
     h.game.world.add_item(90, 1);
     assert!(h.use_item(90, 0));
     assert_eq!(h.game.world.chase_disabled_ticks, 600);
     assert_eq!(h.game.world.item_count(90), 0);
-    h.auto_tick();
-    assert_eq!(h.game.world.chase_disabled_ticks, 599);
+    let mut dirs = BTreeSet::new();
+    for _ in 0..6 {
+        h.auto_tick();
+        let e = h.game.world.event(638).unwrap();
+        assert_eq!((e.x, e.y), (m.x, m.y), "incense monster must spin in place, not move");
+        dirs.insert(e.direction);
+    }
+    assert!(dirs.len() >= 2, "incense monster must spin clockwise in place: {dirs:?}");
+    assert_eq!(h.game.world.chase_disabled_ticks, 594);
 
-    // Without incense the monster closes in and its touch starts a battle.
+    // Without incense the monster closes in at authentic speed and its touch starts a battle.
     h.game.world.chase_disabled_ticks = 0;
     let e = h.game.world.event_mut(638).unwrap();
     e.x = m.x;
     e.y = m.y;
     let battles = h.battles.len();
     let mut closest = before;
-    for _ in 0..8 {
+    for _ in 0..16 {
         h.auto_tick();
         let e = h.game.world.event(638).unwrap();
         let l = h.game.world.leader();
@@ -279,11 +301,11 @@ fn walking_npcs_respect_walls() {
         assert!(!h.event_on_blocked_tile(27), "Ev#27 entered a wall at tick {t}");
     }
     let e = h.game.world.event(27).unwrap();
-    assert_eq!((e.x, e.y), (1296, 1032));
+    assert_eq!((e.x, e.y), (1328, 1048));
     assert_eq!(e.current_frame, 0, "Ev#27 must finish 8-step s_135d walk on standing frame 0 (#5)");
 
     // Solid NPCs facing a wall turn and animate but do not move.
-    for (d, sx, sy) in [(0u8, 1360, 960), (1, 1360, 960), (1, 1256, 1012), (2, 1312, 984), (3, 1296, 968)] {
+    for (d, sx, sy) in [(0u8, 1360, 960), (1, 1360, 960), (1, 1256, 1012), (2, 1312, 984), (3, 1300, 970)] {
         let l = h.game.prog.load_block("_t_walk", &serde_json::json!([{"op": format!("npc_walk_dir_{d}")}, {"op": "end"}])).unwrap();
         set(&mut h, 27, 2, sx, sy, l);
         h.auto_tick();
@@ -294,7 +316,7 @@ fn walking_npcs_respect_walls() {
     set(&mut h, 17, 1, 1256, 1012, s135d);
     h.auto_tick();
     let e = h.game.world.event(17).unwrap();
-    assert_eq!((e.x, e.y), (1248, 1008));
+    assert_eq!((e.x, e.y), (1252, 1010));
 }
 
 /// Put event `ev` at `(x, y)` running a one-instruction auto script and tick until it completes.
@@ -350,8 +372,8 @@ fn npc_walk_to_detours_and_converges() {
     }
     // Unreachable goal across a wall must give up instead of oscillating forever in auto mode.
     for op in ["npc_walk_to", "npc_walk_to_slow", "npc_walk_to_fast_2"] {
-        let (ticks, done, ..) = auto_walk_case(1, 27, op, json!([43, 64, 0]), 1152, 960, 150);
-        assert!(done == 1 && ticks < 150, "{op}: done={done} after {ticks} ticks");
+        let (ticks, done, ..) = auto_walk_case(1, 27, op, json!([43, 64, 0]), 1152, 960, 400);
+        assert!(done == 1 && ticks < 400, "{op}: done={done} after {ticks} ticks");
     }
     // Foreground scripted `npc_walk_to` snaps to exact `(gx, gy)` on stall/budget exhaustion
     // (SDLPAL `PAL_NPCWalkTo` convergence guarantee, #200).
@@ -362,14 +384,15 @@ fn npc_walk_to_detours_and_converges() {
     );
 
     // Long detours (legacy "Challenger 1" repros): (scene, ev, start, goal, args, ticks, ops, fg).
+    // Tick budgets reflect authentic SDLPAL speeds (`npc_walk_to_slow` steps 4px at half-rate).
     let cases: [(u16, u16, (i32, i32), (i32, i32), [i32; 3], u32, &[&str], bool); 7] = [
-        (4, 77, (1472, 1600), (1280, 1584), [40, 99, 0], 120, &["npc_walk_to", "npc_walk_to_slow"], true),
-        (1, 27, (1152, 752), (1696, 784), [53, 49, 0], 200, &["npc_walk_to_slow"], false),
-        (1, 27, (640, 1168), (1024, 1152), [32, 72, 0], 150, &["npc_walk_to", "npc_walk_to_slow"], true),
-        (4, 77, (928, 1040), (896, 800), [28, 50, 0], 150, &["npc_walk_to", "npc_walk_to_slow"], false),
-        (4, 77, (1344, 1632), (768, 1472), [24, 92, 0], 200, &["npc_walk_to_slow"], false),
-        (1, 27, (1648, 1608), (576, 1152), [18, 72, 0], 350, &["npc_walk_to", "npc_walk_to_slow", "npc_walk_to_fast_2"], false),
-        (1, 27, (1696, 528), (592, 1352), [18, 84, 1], 450, &["npc_walk_to_slow"], false),
+        (4, 77, (1472, 1600), (1280, 1584), [40, 99, 0], 360, &["npc_walk_to", "npc_walk_to_slow"], true),
+        (1, 27, (1152, 752), (1696, 784), [53, 49, 0], 600, &["npc_walk_to_slow"], false),
+        (1, 27, (640, 1168), (1024, 1152), [32, 72, 0], 450, &["npc_walk_to", "npc_walk_to_slow"], true),
+        (4, 77, (928, 1040), (896, 800), [28, 50, 0], 450, &["npc_walk_to", "npc_walk_to_slow"], false),
+        (4, 77, (1344, 1632), (768, 1472), [24, 92, 0], 600, &["npc_walk_to_slow"], false),
+        (1, 27, (1648, 1608), (576, 1152), [18, 72, 0], 1050, &["npc_walk_to", "npc_walk_to_slow", "npc_walk_to_fast_2"], false),
+        (1, 27, (1696, 528), (592, 1352), [18, 84, 1], 1350, &["npc_walk_to_slow"], false),
     ];
     for (scene, ev, s, g, args, max, ops, fg) in cases {
         for op in ops {
@@ -415,7 +438,7 @@ fn scene4_patrols_complete_full_loops_and_scene5_patrol() {
     let mut seen = [BTreeSet::new(), BTreeSet::new()];
     let mut loops = [0, 0];
     let mut prev = [0u32, 0];
-    for t in 0..400 {
+    for t in 0..1200 {
         h.auto_tick();
         for (k, (id, lbl)) in [(77u16, l77), (84, l84)].into_iter().enumerate() {
             assert!(!h.event_on_blocked_tile(id), "Ev#{id} blocked at tick {t}");
@@ -465,7 +488,7 @@ fn npcs_pass_each_other_and_repath_around_blockers() {
     assert!(path.len() > 12);
     place_auto(&mut h, 26, path[10].0, path[10].1, None);
     place_auto(&mut h, 27, 1152, 752, Some(("_t_r", walk("npc_walk_to_slow", json!([53, 49, 0])))));
-    for t in 0..220 {
+    for t in 0..600 {
         if h.game.world.event(27).unwrap().auto.idx == 1 {
             break;
         }

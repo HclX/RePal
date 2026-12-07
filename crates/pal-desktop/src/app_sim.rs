@@ -5,17 +5,17 @@ use crate::*;
 /// Redraw interval for an unfocused, idle window (~10 fps).
 const BACKGROUND_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Foreground draw cap. The game logic ticks at 50 Hz, but the picture changes at most every
-/// 4 ticks (party steps at 12.5 Hz; NPC scripts every 6; the original DOS game drew ~10 fps), so
-/// 15 fps cuts HD software rendering to under a third with no visible difference in play testing.
-/// `REPAL_MAX_FPS` overrides (1..=50; 50 = draw every tick).
+/// Foreground draw cap. The game logic ticks at 50 Hz, while `RenderKey` frame-skipping drops
+/// unchanged ticks to ~0-1 fps when idle and ~10 fps during 10 Hz overworld walking. Defaulting
+/// to 50 fps (dirty-present) eliminates the 15 fps / 10 Hz beat-frequency walking hitch (#72)
+/// and removes 60-80 ms keypress-to-display latency. `REPAL_MAX_FPS` overrides (1..=50).
 fn foreground_frame_interval() -> Duration {
     static INTERVAL: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *INTERVAL.get_or_init(|| {
         let fps = std::env::var("REPAL_MAX_FPS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .unwrap_or(15)
+            .unwrap_or(50)
             .clamp(1, 50);
         Duration::from_micros(1_000_000 / fps as u64)
     })
@@ -120,10 +120,33 @@ impl DesktopApp {
                 self.pending_click = None;
                 agent_input
             } else {
+                let can_step_this_tick = !self.ui_active()
+                    && !self.core_busy()
+                    && self
+                        .rt
+                        .as_ref()
+                        .and_then(|rt| rt.game.as_ref())
+                        .is_some_and(|g| g.move_cooldown() <= 1);
+                if self.ui_active() || self.core_busy() {
+                    self.pending_tap_dir = None;
+                }
                 let held = if agent_input.held_dir >= 0 {
                     agent_input.held_dir
                 } else {
-                    self.held_direction()
+                    let h = self.held_direction();
+                    if h >= 0 {
+                        if can_step_this_tick {
+                            self.pending_tap_dir = None;
+                        }
+                        h
+                    } else if let Some(tap) = self.pending_tap_dir {
+                        if can_step_this_tick {
+                            self.pending_tap_dir = None;
+                        }
+                        tap as i8
+                    } else {
+                        -1
+                    }
                 };
                 let steer = if held < 0 && self.pointer_drag && !self.ui_active() {
                     let (lx, ly) = self.phys_to_logical(self.pointer_phys.0, self.pointer_phys.1);

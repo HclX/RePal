@@ -1,8 +1,7 @@
 //! Pure-Rust NPC movement, line-of-sight, and A* waypoint-following AI.
 
 use crate::isometric::{
-    direction_between, find_path_world, half_tile_to_world, step_half_tile, world_to_half_tile,
-    CollisionGrid,
+    direction_between, find_path_world, half_tile_to_world, world_to_half_tile, CollisionGrid,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -393,26 +392,6 @@ pub struct MonsterStepOutcome {
 }
 
 #[inline]
-fn try_monster_move_dir(
-    grid: &CollisionGrid,
-    ev_x: i32,
-    ev_y: i32,
-    dir: u8,
-    floating: bool,
-) -> Option<(i32, i32)> {
-    let (x, y, h) = world_to_half_tile(ev_x, ev_y);
-    let (nx, ny, nh) = step_half_tile(x, y, h, dir & 3);
-    if !floating && grid.is_blocked(nx, ny, nh) {
-        return None;
-    }
-    let (wx, wy) = half_tile_to_world(nx, ny, nh);
-    if !(16..=2032).contains(&wx) || !(16..=2032).contains(&wy) {
-        return None;
-    }
-    Some((wx, wy))
-}
-
-#[inline]
 fn xorshift32(s: &mut u32) -> u32 {
     let mut x = if *s == 0 { 0x9e3779b9 } else { *s };
     x ^= x << 13;
@@ -422,116 +401,108 @@ fn xorshift32(s: &mut u32) -> u32 {
     x
 }
 
-/// Pure-Rust monster chase / territory-wander / repel AI step (`npc_chase_player`).
+/// Authentic SDLPAL `0x004C` (`PAL_MonsterChasePlayer`, `script.c:310-501`) + `PAL_NPCWalkOneStep`:
+/// - When `chase_disabled` (Exorcism Fragrance): monster stays put and spins clockwise every 2
+///   frames (`auto_frame_num & 1 != 0`).
+/// - Outside `alert_dist` (`wChaseRange * 32 * mult`): `monster_speed = 0`, animates in place.
+/// - Inside `alert_dist`: faces the leader, probes `(±16, ±8)` ahead, moves by `(±2*speed, ±speed)`
+///   if clear (or `floating`), otherwise snaps back to nearest half-tile `(prevx, prevy)` with
+///   SDLPAL's 4-direction `(±4, ±2)` anti-snag wall nudge. Always animates (`animate = true`).
+#[allow(clippy::too_many_arguments)]
 pub fn npc_monster_step(
     grid: &CollisionGrid,
     ev_x: i32,
     ev_y: i32,
     ev_dir: u8,
-    spawn_x: i32,
-    spawn_y: i32,
     has_leader: bool,
     lead_x: i32,
     lead_y: i32,
     alert_dist: i32,
-    non_chasing_patrol: bool,
+    speed: i32,
     chase_disabled: bool,
     floating: bool,
+    auto_frame_num: u32,
     mut rng_seed: u32,
 ) -> MonsterStepOutcome {
-    let iso_dist = if has_leader {
-        (lead_x - ev_x).abs() + (lead_y - ev_y).abs() * 2
-    } else {
-        i32::MAX
-    };
+    let mut dir = ev_dir & 3;
+    let mut cur_x = ev_x;
+    let mut cur_y = ev_y;
+    let mut monster_speed = 0i32;
 
-    if !non_chasing_patrol && !chase_disabled && has_leader && iso_dist <= alert_dist {
-        if iso_dist == 0 {
-            return MonsterStepOutcome {
-                moved: false,
-                x: ev_x,
-                y: ev_y,
-                dir: ev_dir & 3,
-                animate: true,
-            };
+    if chase_disabled {
+        // SDLPAL `script.c:488-497`: Exorcism Fragrance makes monsters spin in place every 2 frames.
+        if (auto_frame_num & 1) != 0 {
+            dir = (dir + 1) & 3;
         }
-        let p_dir = direction_between(ev_x, ev_y, lead_x, lead_y);
-        let side_a = (p_dir + 1) & 3;
-        let side_b = (p_dir + 3) & 3;
-        let n_a = try_monster_move_dir(grid, ev_x, ev_y, side_a, floating);
-        let n_b = try_monster_move_dir(grid, ev_x, ev_y, side_b, floating);
-        let (second, third) = match (n_a, n_b) {
-            (Some((ax, ay)), Some((bx, by))) => {
-                let da = (lead_x - ax).abs() + (lead_y - ay).abs() * 2;
-                let db = (lead_x - bx).abs() + (lead_y - by).abs() * 2;
-                if da <= db {
-                    (side_a, side_b)
+    } else if has_leader {
+        let mut dx = lead_x - ev_x;
+        let mut dy = lead_y - ev_y;
+        if dx == 0 {
+            dx = if (xorshift32(&mut rng_seed) & 1) != 0 { -1 } else { 1 };
+        }
+        if dy == 0 {
+            dy = if (xorshift32(&mut rng_seed) & 1) != 0 { -1 } else { 1 };
+        }
+
+        let (hx, hy, hh) = world_to_half_tile(ev_x, ev_y);
+        let (prev_x, prev_y) = half_tile_to_world(hx, hy, hh);
+
+        if dx.abs() + dy.abs() * 2 < alert_dist {
+            dir = match (dx < 0, dy < 0) {
+                (true, true) => 1,   // kDirWest (NW)
+                (true, false) => 0,  // kDirSouth (SW)
+                (false, true) => 2,  // kDirNorth (NE)
+                (false, false) => 3, // kDirEast (SE)
+            };
+
+            let probe_x = ev_x + dx.signum() * 16;
+            let probe_y = ev_y + dy.signum() * 8;
+
+            if floating {
+                monster_speed = speed.max(1);
+            } else {
+                if !is_world_blocked(grid, probe_x, probe_y) {
+                    monster_speed = speed.max(1);
                 } else {
-                    (side_b, side_a)
+                    cur_x = prev_x;
+                    cur_y = prev_y;
+                }
+
+                // SDLPAL `script.c:452-482`: 4-direction (±4, ±2) anti-corner-snag nudge.
+                for (ox, oy) in [(-4, 2), (-4, -2), (4, -2), (4, 2)] {
+                    cur_x += ox;
+                    cur_y += oy;
+                    if is_world_blocked(grid, cur_x, cur_y) {
+                        cur_x = prev_x;
+                        cur_y = prev_y;
+                    }
                 }
             }
-            _ => (side_a, side_b),
-        };
-        for d in [p_dir, second, third] {
-            if let Some((nx, ny)) = try_monster_move_dir(grid, ev_x, ev_y, d, floating) {
-                return MonsterStepOutcome {
-                    moved: true,
-                    x: nx,
-                    y: ny,
-                    dir: d,
-                    animate: true,
-                };
-            }
         }
-        return MonsterStepOutcome {
-            moved: false,
-            x: ev_x,
-            y: ev_y,
-            dir: p_dir,
-            animate: true,
-        };
     }
 
-    if (xorshift32(&mut rng_seed) % 100) < 60 {
-        let mut dir = ev_dir & 3;
-        if chase_disabled && has_leader && iso_dist <= alert_dist {
-            dir = (direction_between(ev_x, ev_y, lead_x, lead_y) + 2) & 3;
-        } else if ((ev_x - spawn_x) as f64).hypot((ev_y - spawn_y) as f64) > 160.0 {
-            dir = direction_between(ev_x, ev_y, spawn_x, spawn_y);
-        } else if (xorshift32(&mut rng_seed) % 100) < 30 {
-            dir = (xorshift32(&mut rng_seed) & 3) as u8;
-        }
-        for cand in [dir, (dir + 1) & 3, (dir + 3) & 3, (dir + 2) & 3] {
-            if let Some((nx, ny)) = try_monster_move_dir(grid, ev_x, ev_y, cand, floating) {
-                return MonsterStepOutcome {
-                    moved: true,
-                    x: nx,
-                    y: ny,
-                    dir: cand,
-                    animate: true,
-                };
-            }
-        }
-    } else if floating {
-        return MonsterStepOutcome {
-            moved: false,
-            x: ev_x,
-            y: ev_y,
-            dir: ev_dir & 3,
-            animate: true,
+    // SDLPAL `PAL_NPCWalkOneStep(id, wMonsterSpeed)` (`scene.c:893-894`):
+    if monster_speed > 0 {
+        let (sx, sy) = match dir & 3 {
+            0 => (-2 * monster_speed, monster_speed),
+            1 => (-2 * monster_speed, -monster_speed),
+            2 => (2 * monster_speed, -monster_speed),
+            _ => (2 * monster_speed, monster_speed),
         };
+        cur_x = (cur_x + sx).clamp(16, 2032);
+        cur_y = (cur_y + sy).clamp(16, 2032);
     }
 
     MonsterStepOutcome {
-        moved: false,
-        x: ev_x,
-        y: ev_y,
-        dir: ev_dir & 3,
-        animate: false,
+        moved: cur_x != ev_x || cur_y != ev_y,
+        x: cur_x,
+        y: cur_y,
+        dir,
+        animate: true,
     }
 }
 
-/// Quarter-tile isometric NPC walk step (`npc_walk_dir_0..3`).
+/// SDLPAL `0x000B..0x000E` (`PAL_NPCWalkOneStep(id, 2)`): `dx = ±4, dy = ±2`.
 pub fn npc_walk_dir(
     grid: &CollisionGrid,
     ev_x: i32,
@@ -540,10 +511,10 @@ pub fn npc_walk_dir(
     is_solid: bool,
 ) -> (i32, i32) {
     let (dx, dy) = match dir & 3 {
-        0 => (-8, 4),
-        1 => (-8, -4),
-        2 => (8, -4),
-        _ => (8, 4),
+        0 => (-4, 2),
+        1 => (-4, -2),
+        2 => (4, -2),
+        _ => (4, 2),
     };
     let nx = ev_x + dx;
     let ny = ev_y + dy;
@@ -551,5 +522,43 @@ pub fn npc_walk_dir(
         (nx, ny)
     } else {
         (ev_x, ev_y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdlpal_monster_chase_speed_idle_incense_and_wall_snap() {
+        let mut grid = CollisionGrid::empty();
+        // 1. Outside alert_dist: stays put and keeps animating.
+        let idle = npc_monster_step(&grid, 320, 320, 0, true, 900, 900, 256, 4, false, false, 1, 7);
+        assert_eq!((idle.x, idle.y, idle.dir, idle.moved, idle.animate), (320, 320, 0, false, true));
+
+        // 2. Inside alert_dist: honors speed=2 (±4,±2), speed=4 (±8,±4), speed=8 (±16,±8).
+        for (spd, dx, dy) in [(2, 4, 2), (4, 8, 4), (8, 16, 8)] {
+            let s = npc_monster_step(&grid, 320, 320, 0, true, 400, 360, 256, spd, false, false, 1, 7);
+            assert_eq!((s.x, s.y, s.dir, s.moved, s.animate), (320 + dx, 320 + dy, 3, true, true));
+        }
+
+        // 3. Exorcism Fragrance: stays in place, spins clockwise only on odd auto_frame_num.
+        let inc_even = npc_monster_step(&grid, 320, 320, 1, true, 352, 336, 256, 4, true, false, 2, 7);
+        assert_eq!((inc_even.x, inc_even.y, inc_even.dir, inc_even.moved, inc_even.animate), (320, 320, 1, false, true));
+        let inc_odd = npc_monster_step(&grid, 320, 320, 1, true, 352, 336, 256, 4, true, false, 3, 7);
+        assert_eq!((inc_odd.x, inc_odd.y, inc_odd.dir, inc_odd.moved, inc_odd.animate), (320, 320, 2, false, true));
+
+        // 4. Blocked probe tile ahead: does NOT side-slide around walls, stays on half-tile center.
+        let (bx, by, bh) = world_to_half_tile(336, 328);
+        grid.set_blocked(bx, by, bh, true);
+        let blk = npc_monster_step(&grid, 320, 320, 0, true, 400, 360, 256, 4, false, false, 1, 7);
+        assert_eq!((blk.x, blk.y, blk.dir, blk.moved, blk.animate), (320, 320, 3, false, true));
+
+        // 5. npc_walk_dir moves exact SDLPAL (±4, ±2) per step.
+        let open = CollisionGrid::empty();
+        assert_eq!(npc_walk_dir(&open, 320, 320, 0, true), (316, 322));
+        assert_eq!(npc_walk_dir(&open, 320, 320, 1, true), (316, 318));
+        assert_eq!(npc_walk_dir(&open, 320, 320, 2, true), (324, 318));
+        assert_eq!(npc_walk_dir(&open, 320, 320, 3, true), (324, 322));
     }
 }

@@ -34,10 +34,13 @@ pub use vm::{FgKind, Wait};
 
 /// Duration of one logic tick in milliseconds (50 Hz).
 pub const TICK_MS: u32 = 20;
-/// Player walking cadence (legacy JS: one step per 85 ms).
-pub const MOVE_TICKS: u32 = 4;
-/// Background NPC auto-script cadence (legacy JS: every 120 ms).
-pub const AUTO_TICKS: u32 = 6;
+/// Authentic 1995 DOS PAL1 / SDLPAL overworld frame duration (`FRAME_TIME = 100 ms` = 10 Hz,
+/// `game.h:27-28`), expressed in 50 Hz core ticks (`5 * 20 ms = 100 ms`).
+pub const FRAME_TICKS: u32 = 5;
+/// Player walking cadence: 1 half-tile step per SDLPAL `FRAME_TIME` (`100 ms` = 10 steps/sec).
+pub const MOVE_TICKS: u32 = FRAME_TICKS;
+/// Background NPC auto-script cadence (`PAL_GameUpdate`): once per SDLPAL `FRAME_TIME` (`100 ms`).
+pub const AUTO_TICKS: u32 = FRAME_TICKS;
 
 /// Convert a legacy millisecond delay into whole ticks (at least one).
 pub const fn ms_to_ticks(ms: u32) -> u32 {
@@ -167,6 +170,9 @@ pub struct Game {
     loading_scene: bool,
     move_cd: u32,
     auto_cd: u32,
+    /// Monotonic 10 Hz overworld frame counter matching SDLPAL `gpGlobals->dwFrameNum`
+    /// (used for odd/even frame gating on `0x0011` / `0x007C` NPC walks).
+    pub(crate) auto_frame_num: u32,
     auto_walk: VecDeque<(i32, i32)>,
     pending_click_event: u16,
     suppressed: BTreeMap<u16, (i32, bool)>,
@@ -218,6 +224,7 @@ impl Game {
             loading_scene: false,
             move_cd: 0,
             auto_cd: 0,
+            auto_frame_num: 0,
             auto_walk: VecDeque::new(),
             pending_click_event: 0,
             suppressed: BTreeMap::new(),
@@ -695,6 +702,7 @@ impl Game {
     fn perform_segment_split(&mut self, note: &str) {
         self.pending_manual_split = false;
         self.auto_cd = 0;
+        self.auto_frame_num = 0;
         self.npc_walks.clear();
         let sid = self.world.scene_id;
         let label = self.scene_label(sid);
@@ -872,6 +880,7 @@ impl Game {
         self.tick_count = 0;
         self.move_cd = 0;
         self.auto_cd = 0;
+        self.auto_frame_num = 0;
         self.auto_walk.clear();
         self.pending_click_event = 0;
         self.suppressed.clear();
@@ -1036,5 +1045,43 @@ impl Game {
         self.start_foreground(FgKind::UseItem(item_id));
         self.run_foreground_tick();
         true
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn sdlpal_10hz_frame_time_and_replay_compat_constants() {
+        assert_eq!(TICK_MS * FRAME_TICKS, 100, "SDLPAL FRAME_TIME must be 100 ms (10 Hz)");
+        assert_eq!(MOVE_TICKS, FRAME_TICKS);
+        assert_eq!(AUTO_TICKS, FRAME_TICKS);
+        assert_eq!(replay_rec::ENGINE_VERSION, "0.5.0");
+        assert_eq!(replay_rec::MIN_COMPAT_REPLAY_VERSION, "0.5.0");
+        assert!(!replay_rec::is_replay_engine_compatible("0.4.0"));
+        assert!(replay_rec::is_replay_engine_compatible("0.5.0"));
+    }
+
+    #[test]
+    fn held_walk_and_auto_scripts_step_at_exact_10hz_cadence() {
+        let mut g = Game::new(GameData::default());
+        g.in_title = false;
+        g.world.party = vec![world::PartyMember {
+            role_id: 0,
+            x: 320,
+            y: 320,
+            dir: 3,
+            frame: 0,
+        }];
+        let mut input = TickInput::IDLE;
+        input.held_dir = 3; // SE (+16, +8) per half-tile step
+
+        // 10 ticks = 200 ms -> steps at ticks 0 and 5 (exactly 2 steps at 10 Hz, not 3).
+        for _ in 0..10 {
+            g.tick(&input);
+        }
+        assert_eq!((g.world.leader().x, g.world.leader().y), (352, 336));
+        assert_eq!(g.auto_frame_num, 2, "auto_scripts must run at 10 Hz (ticks 0 and 5)");
     }
 }

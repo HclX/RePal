@@ -10,7 +10,7 @@ This document records the major CPU and memory optimizations implemented in RePa
 |---|---|---|---|
 | **Eliminate idle PNG encoding on event-loop wake** | `3359ad4f` | Saved ~50% of a CPU core while idle in 4× HD mode (`flush_archived_replays` previously PNG-encoded the 1280×800 framebuffer unconditionally on every `about_to_wait`, even when no replay was archived). | `crates/pal-desktop/src/session_io.rs` |
 | **Background / occluded window throttling** | `8ae151bc` | Throttles unfocused idle windows to ~10 fps and hidden/occluded windows to 0 fps while keeping simulation at 50 Hz. Stays at foreground rate when watched (active replay, RNG cutscene, attached Text Mode/LAN server, or boot splash). | `crates/pal-desktop/src/app_sim.rs`, `crates/pal-desktop/src/app_events.rs` |
-| **15 fps foreground draw cap + draw-rate-independent effects** | `c322b52f`, `19b3e613` | Caps software rendering at 15 fps on Desktop and Web (50 Hz simulation unchanged; party steps at 12.5 Hz, DOS PAL1 drew ~10 fps). Focused HD CPU dropped ~80% → ~30%. Screen wave tracks 50 Hz `tick_count`; click ripples track wall clock. | `crates/pal-desktop/src/app_sim.rs`, `crates/pal-runtime/src/lib.rs`, `site/js/host/core-host.js` |
+| **Dirty-present foreground draw cap (`50 fps`) + skip-safe timer** | `c322b52f`, `19b3e613` | Originally capped software rendering at 15 fps before `RenderKey` frame-skipping landed. Updated to default `50 fps` dirty-present and only advance `last_present` on actual draws (never on skipped frames), eliminating the 15 fps / 10 Hz walking beat-frequency hitch (`#72`) and 60–80 ms keypress-to-display lag while keeping idle at ~0–1 fps and 10 Hz overworld walking at ~10 fps via `RenderKey` skipping. | `crates/pal-desktop/src/app_sim.rs`, `crates/pal-desktop/src/app_events.rs`, `site/js/host/core-host.js`, `site/js/host/wasm-runtime.js` |
 | **Run-based 1:1 blending & cached 2×→4× HD chunk upscaling** | `79ba758b` | `blend_row_over` copies opaque runs with `memcpy` and skips transparent runs. HD map chunks (stored at 2×) are bilinear-upscaled once instead of every frame (~1M pixels/frame saved). HD frame time (Scene #34, 1280×800): **9.4 ms → 4.2 ms**. | `crates/pal-render/src/framebuffer.rs`, `crates/pal-render/src/cache.rs`, `crates/pal-render/src/world.rs` |
 | **Viewport-scoped frame skipping (`RenderKey`)** | `f3d6f0c9`, `558b698f` | `PalRuntime::frame_unchanged()` skips redraw+present when all on-screen inputs (map, camera origin, viewport-culled visible sprites, `WorldRenderState`, HD mode, `AssetCache::generation`, UI dirty flags) are unchanged, with a 1 s safety net. Off-screen NPCs no longer trigger redraws. Idle HD CPU: **11.6% → 3.7%** (title screen **~3%**). | `crates/pal-runtime/src/lib.rs`, `crates/pal-render/src/world.rs`, `crates/pal-wasm/src/lib.rs`, `site/js/host/wasm-presenter.js` |
 
@@ -34,8 +34,8 @@ This document records the major CPU and memory optimizations implemented in RePa
 ## 3. Profiling & Runtime Knobs
 
 ### Environment Variables & Query Params
-- `REPAL_MAX_FPS=<1..=50>`: Override Desktop foreground draw cap (default `15`; `50` draws every simulation tick).
-- `?fps=<1..=60>`: Override Web foreground draw cap (default `15`).
+- `REPAL_MAX_FPS=<1..=50>`: Override Desktop foreground draw cap (default `50` dirty-present; `RenderKey` skips unchanged ticks).
+- `?fps=<1..=60>`: Override Web foreground draw cap (default `50` dirty-present).
 - `REPAL_TEXTURE_CACHE_MB=<N>`: Override Desktop texture cache budget in MiB (default `320`).
 - `REPAL_PERF=1`: Print 5-second main-thread timing breakdown (`sim`, `render`, `blit_present`, `wait`, `skipped/s`), texture bytes per asset family, cache uploads/evictions/re-decodes, and process RSS to `stderr`.
 

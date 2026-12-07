@@ -217,7 +217,7 @@ export class WasmRendererAdapter {
         w.wasm_set_click_ripple(1, r.x | 0, r.y | 0, Math.round(r.age * 1000) >>> 0);
       }
     }
-    this.presenter.presentFrame();
+    return this.presenter.presentFrame();
   }
 
   /**

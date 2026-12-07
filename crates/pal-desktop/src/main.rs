@@ -161,6 +161,12 @@ pub(crate) struct DesktopApp {
     sx_lut_key: (usize, usize),
     next_frame_at: Instant,
     keys_down: HashSet<KeyCode>,
+    /// SDLPAL `dwKeyOrder` press-sequence per diagonal direction (0=SW, 1=NW, 2=NE, 3=SE) so
+    /// rolling between direction keys always prefers the most recently pressed direction (#72).
+    dir_key_order: [u64; 4],
+    dir_key_seq: u64,
+    /// Single-step buffer for quick directional taps pressed and released during `move_cd` (#72).
+    pending_tap_dir: Option<u8>,
     /// True if another key was pressed while Alt was held (e.g. Alt+Enter fullscreen),
     /// suppressing the standalone-Alt Menu/Cancel release trigger (#274).
     alt_used_combo: bool,
@@ -225,7 +231,7 @@ impl DesktopApp {
             audio.set_paused(paused);
         }
         if paused {
-            self.keys_down.clear();
+            self.clear_movement_keys();
             self.pending_interact = false;
             self.pending_click = None;
             self.pointer_drag = false;
@@ -291,6 +297,9 @@ impl DesktopApp {
             sx_lut_key: (0, 0),
             next_frame_at: Instant::now(),
             keys_down: HashSet::new(),
+            dir_key_order: [0; 4],
+            dir_key_seq: 0,
+            pending_tap_dir: None,
             alt_used_combo: false,
             pending_interact: false,
             pending_click: None,
@@ -699,28 +708,74 @@ impl DesktopApp {
             .unwrap_or(false)
     }
 
-    pub(crate) fn held_direction(&self) -> i8 {
+    pub(crate) fn clear_movement_keys(&mut self) {
+        self.keys_down.clear();
+        self.dir_key_order = [0; 4];
+        self.pending_tap_dir = None;
+    }
+
+    pub(crate) fn map_keycode_to_dir(code: KeyCode) -> Option<u8> {
         // Classic 1995 DOS/SDLPAL movement keys: Arrows + Numpad 2/4/8/6 (#274).
         // WASD are intentionally NOT bound to movement so A/D/W/S work as battle shortcuts.
-        if self.keys_down.contains(&KeyCode::ArrowDown)
-            || self.keys_down.contains(&KeyCode::Numpad2)
-        {
-            0
-        } else if self.keys_down.contains(&KeyCode::ArrowLeft)
-            || self.keys_down.contains(&KeyCode::Numpad4)
-        {
-            1
-        } else if self.keys_down.contains(&KeyCode::ArrowUp)
-            || self.keys_down.contains(&KeyCode::Numpad8)
-        {
-            2
-        } else if self.keys_down.contains(&KeyCode::ArrowRight)
-            || self.keys_down.contains(&KeyCode::Numpad6)
-        {
-            3
-        } else {
-            -1
+        match code {
+            KeyCode::ArrowDown | KeyCode::Numpad2 => Some(0),
+            KeyCode::ArrowLeft | KeyCode::Numpad4 => Some(1),
+            KeyCode::ArrowUp | KeyCode::Numpad8 => Some(2),
+            KeyCode::ArrowRight | KeyCode::Numpad6 => Some(3),
+            _ => None,
         }
+    }
+
+    pub(crate) fn press_movement_key(&mut self, code: KeyCode) {
+        let freshly_pressed = self.keys_down.insert(code);
+        if let Some(dir) = Self::map_keycode_to_dir(code) {
+            if freshly_pressed {
+                self.dir_key_seq = self.dir_key_seq.wrapping_add(1).max(1);
+                self.dir_key_order[dir as usize] = self.dir_key_seq;
+                self.pending_tap_dir = Some(dir);
+            }
+        }
+    }
+
+    pub(crate) fn release_movement_key(&mut self, code: KeyCode) {
+        self.keys_down.remove(&code);
+        if let Some(dir) = Self::map_keycode_to_dir(code) {
+            let still_held = match dir {
+                0 => {
+                    self.keys_down.contains(&KeyCode::ArrowDown)
+                        || self.keys_down.contains(&KeyCode::Numpad2)
+                }
+                1 => {
+                    self.keys_down.contains(&KeyCode::ArrowLeft)
+                        || self.keys_down.contains(&KeyCode::Numpad4)
+                }
+                2 => {
+                    self.keys_down.contains(&KeyCode::ArrowUp)
+                        || self.keys_down.contains(&KeyCode::Numpad8)
+                }
+                _ => {
+                    self.keys_down.contains(&KeyCode::ArrowRight)
+                        || self.keys_down.contains(&KeyCode::Numpad6)
+                }
+            };
+            if !still_held {
+                self.dir_key_order[dir as usize] = 0;
+            }
+        }
+    }
+
+    /// SDLPAL `PAL_GetCurrDirection` (`input.c:180-189`): pick the held direction with the
+    /// largest press-order counter so corner-turning feels immediate rather than sticky (#72).
+    pub(crate) fn held_direction(&self) -> i8 {
+        let mut best_dir: i8 = -1;
+        let mut best_ord: u64 = 0;
+        for (d, &ord) in self.dir_key_order.iter().enumerate() {
+            if ord > best_ord {
+                best_ord = ord;
+                best_dir = d as i8;
+            }
+        }
+        best_dir
     }
 
     /// Map physical window coordinates into logical `320x200` coordinates respecting 16:10 letterboxing.

@@ -529,17 +529,19 @@ class PalRemakeApp {
     };
   }
 
-  /** Classic DOS PAL diagonal mapping: Down/Num2=SW(0), Left/Num4=NW(1), Up/Num8=NE(2), Right/Num6=SE(3) (#274). */
+  /** Classic DOS PAL diagonal mapping with SDLPAL last-pressed-wins order (#274, #72). */
   getHeldDirection() {
     if (this.touchWalkDir >= 0) return this.touchWalkDir;
     const gpDir = this.gamepad?.getHeldDirection?.() ?? -1;
     if (gpDir >= 0) return gpDir;
-    const k = this.keysDown;
-    if (k.has("arrowdown") || k.has("numpad2")) return 0;
-    if (k.has("arrowleft") || k.has("numpad4")) return 1;
-    if (k.has("arrowup") || k.has("numpad8")) return 2;
-    if (k.has("arrowright") || k.has("numpad6")) return 3;
-    return -1;
+    let best = -1;
+    for (const key of this.keysDown) {
+      if (key === "arrowdown" || key === "numpad2") best = 0;
+      else if (key === "arrowleft" || key === "numpad4") best = 1;
+      else if (key === "arrowup" || key === "numpad8") best = 2;
+      else if (key === "arrowright" || key === "numpad6") best = 3;
+    }
+    return best;
   }
 
   uiActive() {

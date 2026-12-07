@@ -10,7 +10,7 @@ mod opcodes_core;
 mod opcodes_rpg;
 
 use super::world::{CounterKey, DialogueStyle};
-use super::{ms_to_ticks, BattleOutcome, Game, HostCmd, HostReply};
+use super::{ms_to_ticks, BattleOutcome, Game, HostCmd, HostReply, FRAME_TICKS};
 use crate::isometric::direction_between;
 use crate::npc_ai::{is_world_blocked, npc_advance_walk, npc_monster_step, npc_walk_dir, NpcWalkOutcome};
 use crate::script::{opcode_name, Instr, LabelId, Program, ScriptPos, NO_LABEL};
@@ -72,8 +72,8 @@ pub enum Wait {
     Modal,
     Battle { on_defeat: LabelId, on_flee: LabelId, prev_music: i32 },
     Timeline(VecDeque<Tl>),
-    WalkParty { gx: i32, gy: i32, interval: u32, cd: u32, guard: u32, ride: u16 },
-    WalkNpc { ev: u16, gx: i32, gy: i32, spd: i32, leg_key: u64, iter: u32, stall_iters: u32, cd: u32 },
+    WalkParty { gx: i32, gy: i32, speed: i32, interval: u32, cd: u32, guard: u32, ride: u16 },
+    WalkNpc { ev: u16, gx: i32, gy: i32, spd: i32, interval: u32, leg_key: u64, iter: u32, stall_iters: u32, cd: u32 },
 }
 
 #[derive(Clone, Debug)]
@@ -575,25 +575,22 @@ impl Game {
         };
         let done = match &mut wait {
             Wait::Timeline(q) => self.advance_timeline(q, consume),
-            Wait::WalkParty { gx, gy, interval, cd, guard, ride } => {
+            Wait::WalkParty { gx, gy, speed, interval, cd, guard, ride } => {
                 if *cd > 0 && (!consume || { *cd -= 1; *cd > 0 }) {
                     false
                 } else {
-                    let is_ride = *ride > 0;
-                    let finished = self.walk_party_iteration(*gx, *gy, *ride, guard);
-                    // Authentic SDLPAL `PAL_PartyRideEventObject` calls `PAL_GameUpdate(FALSE)`
-                    // every ride step so companion auto-scripts (e.g. Zhang Sige ev#118 rowing
-                    // `s_020d` alongside boat ev#117) move & animate in lockstep with the party.
-                    if is_ride {
-                        self.tick_auto_scripts();
-                    }
+                    let finished = self.walk_party_iteration(*gx, *gy, *speed, *ride, guard);
+                    // Authentic SDLPAL `PAL_PartyWalkTo` & `PAL_PartyRideEventObject` both call
+                    // `PAL_GameUpdate(FALSE)` once per `FRAME_TIME` (100 ms) step so companion
+                    // auto-scripts (e.g. Zhang Sige rowing alongside the boat) animate in lockstep.
+                    self.tick_auto_scripts();
                     if !finished {
                         *cd = *interval;
                     }
                     finished
                 }
             }
-            Wait::WalkNpc { ev, gx, gy, spd, leg_key, iter, stall_iters, cd } => {
+            Wait::WalkNpc { ev, gx, gy, spd, interval, leg_key, iter, stall_iters, cd } => {
                 if *cd > 0 && (!consume || { *cd -= 1; *cd > 0 }) {
                     false
                 } else {
@@ -606,10 +603,9 @@ impl Game {
                     } else {
                         *stall_iters = 0;
                     }
-                    // Cap scripted stall window to ~2.7 s (60 × 45 ms) and unconditionally snap
-                    // foreground scripted `npc_walk_to` (0x007C/7D/81/82) to `(gx, gy)` on arrival,
-                    // stall, or budget exhaustion so cutscenes match SDLPAL `PAL_NPCWalkTo` (#200).
-                    let finished = r == 1 || *stall_iters >= 60 || *iter >= 4096;
+                    // Cap scripted stall window (~3-6 s at 100-200 ms/step) and snap foreground
+                    // scripted `npc_walk_to` (0x0010/11/7C/82) to `(gx, gy)` on arrival or stall.
+                    let finished = r == 1 || *stall_iters >= 30 || *iter >= 4096;
                     if finished {
                         if let Some(e) = self.world.event_mut(ev_id) {
                             e.x = *gx;
@@ -618,7 +614,7 @@ impl Game {
                         }
                         self.clear_walk_state(ev_id);
                     } else {
-                        *cd = ms_to_ticks(45);
+                        *cd = *interval;
                     }
                     finished
                 }

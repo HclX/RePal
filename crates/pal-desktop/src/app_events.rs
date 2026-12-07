@@ -89,7 +89,7 @@ impl ApplicationHandler for DesktopApp {
             }
             WindowEvent::Focused(false) => {
                 self.window_focused = false;
-                self.keys_down.clear();
+                self.clear_movement_keys();
                 self.alt_used_combo = false;
                 self.pointer_drag = false;
             }
@@ -100,7 +100,7 @@ impl ApplicationHandler for DesktopApp {
                 if event.state == ElementState::Released {
                     let was_alt = matches!(code, KeyCode::AltLeft | KeyCode::AltRight)
                         && self.keys_down.contains(&code);
-                    self.keys_down.remove(&code);
+                    self.release_movement_key(code);
                     // Standalone Alt release acts as SDLPAL Menu / Cancel (#274) unless Alt was
                     // used in a modifier combo such as Alt+Enter (fullscreen) or Alt+Tab.
                     if was_alt && !self.alt_used_combo {
@@ -110,14 +110,14 @@ impl ApplicationHandler for DesktopApp {
                             && !self.agent_task_active()
                         {
                             if self.ui_active() {
-                                self.keys_down.clear();
+                                self.clear_movement_keys();
                                 let act = self.rt.as_mut().and_then(|rt| rt.on_key(UiKey::Cancel));
                                 if let Some(act) = act {
                                     self.handle_ui_action(act);
                                 }
                                 self.service_host_cmds();
                             } else if !self.core_busy() {
-                                self.keys_down.clear();
+                                self.clear_movement_keys();
                                 if let Some(rt) = self.rt.as_mut() {
                                     rt.ui.set_view(UiView::RootMenu);
                                     rt.compositor.mark_ui_dirty();
@@ -288,7 +288,7 @@ impl ApplicationHandler for DesktopApp {
                     return;
                 }
                 if self.ui_active() {
-                    self.keys_down.clear();
+                    self.clear_movement_keys();
                     let uk = if code == KeyCode::Tab
                         && matches!(
                             self.rt.as_ref().map(|rt| &rt.ui.view),
@@ -309,7 +309,7 @@ impl ApplicationHandler for DesktopApp {
                 }
                 if matches!(code, KeyCode::Escape | KeyCode::Insert | KeyCode::Numpad0) {
                     if !self.core_busy() {
-                        self.keys_down.clear();
+                        self.clear_movement_keys();
                         if let Some(rt) = self.rt.as_mut() {
                             rt.ui.set_view(UiView::RootMenu);
                             rt.compositor.mark_ui_dirty();
@@ -328,7 +328,7 @@ impl ApplicationHandler for DesktopApp {
                     self.pending_interact = true;
                     return;
                 }
-                self.keys_down.insert(code);
+                self.press_movement_key(code);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer_phys = (position.x, position.y);
@@ -453,13 +453,15 @@ impl ApplicationHandler for DesktopApp {
                 let mut present = self.should_present_frame();
                 let mut skipped = false;
                 if present {
-                    // Measure the cap from the start of a frame, not its end (drawing takes ~10-25 ms).
-                    self.last_present = Instant::now();
                     if self.frame_skippable() {
-                        // Nothing visible changed: the window keeps showing the last frame.
+                        // Nothing visible changed: keep the last frame and do NOT advance
+                        // `last_present`, so the next real change (walk step or keypress)
+                        // presents immediately with zero extra cap latency (#72).
                         skipped = true;
                         present = false;
                     } else {
+                        // Measure the cap from the start of a real draw, not its end.
+                        self.last_present = Instant::now();
                         self.render_and_present();
                         self.last_real_present = self.last_present;
                     }
@@ -581,6 +583,38 @@ mod tests {
 
         // Tab is NOT bound in gameplay UI
         assert_eq!(map_keycode_to_ui(KeyCode::Tab), None);
+    }
+
+    #[test]
+    fn held_direction_prefers_most_recently_pressed_key_72() {
+        let mut dir_order = [0u64; 4];
+        let mut seq = 0u64;
+        let pick = |o: &[u64; 4]| -> i8 {
+            let mut best_d = -1;
+            let mut best_o = 0;
+            for (d, &ord) in o.iter().enumerate() {
+                if ord > best_o {
+                    best_o = ord;
+                    best_d = d as i8;
+                }
+            }
+            best_d
+        };
+        assert_eq!(DesktopApp::map_keycode_to_dir(KeyCode::ArrowDown), Some(0));
+        assert_eq!(DesktopApp::map_keycode_to_dir(KeyCode::ArrowRight), Some(3));
+        // Press Down (0), then roll onto Right (3) while still holding Down -> Right must win.
+        seq += 1;
+        dir_order[0] = seq;
+        assert_eq!(pick(&dir_order), 0);
+        seq += 1;
+        dir_order[3] = seq;
+        assert_eq!(pick(&dir_order), 3);
+        // Release Right (3) while still holding Down -> falls back to Down (0).
+        dir_order[3] = 0;
+        assert_eq!(pick(&dir_order), 0);
+        // Release Down -> idle (-1).
+        dir_order[0] = 0;
+        assert_eq!(pick(&dir_order), -1);
     }
 }
 

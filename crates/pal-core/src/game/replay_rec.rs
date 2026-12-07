@@ -15,10 +15,11 @@ use serde_json::{json, Value};
 
 pub const REPLAY_FORMAT_KIND: &str = "RePal_CoreReplay_v3";
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Minimum `engine_version` whose deterministic simulation (battle/RNG/VM) is compatible with the
-/// current engine. Replays recorded on older versions (e.g. `v0.3.x` prior to the `v0.4.0` strict
-/// SDLPAL `fight.c` battle formula overhaul) display an incompatibility warning during playback.
-pub const MIN_COMPAT_REPLAY_VERSION: &str = "0.4.0";
+/// Minimum `engine_version` whose deterministic simulation (battle/RNG/VM/timing) is compatible
+/// with the current engine. Replays recorded on older versions (prior to the `v0.5.0` strict
+/// SDLPAL 10 Hz `FRAME_TIME = 100 ms` movement & script timing alignment) display an
+/// incompatibility warning during playback.
+pub const MIN_COMPAT_REPLAY_VERSION: &str = "0.5.0";
 
 /// Parse a `major.minor.patch` semver triple (ignoring any leading `v` or `-prerelease` suffix).
 pub fn parse_semver_triple(raw: &str) -> Option<(u32, u32, u32)> {

@@ -335,12 +335,12 @@ export class RustCoreHost {
         this.pumpCmds();
       }
     }
-    // Draw at most ~15 fps (the game logic still ticks at 50 Hz): the picture changes at most every
-    // 4 ticks, and requestAnimationFrame runs at 60-144 Hz, so drawing every rAF wasted most of the
-    // CPU/battery on identical HD frames. `?fps=N` (1..60) overrides for testing.
+    // Dirty-present up to 50 fps (`wasm_frame_unchanged` skips idle ticks so walking still draws
+    // ~10 fps without the 15 fps / 10 Hz beat-frequency stutter, #72). `?fps=N` (1..60) overrides.
     if (now - (this.lastPresentAt || 0) + 4 >= this.frameIntervalMs()) {
-      this.lastPresentAt = now;
-      this.app.renderer.present();
+      if (this.app.renderer.present()) {
+        this.lastPresentAt = now;
+      }
     }
     this.app.replayTheater?.renderOverlay?.(now);
   }
@@ -348,7 +348,7 @@ export class RustCoreHost {
   frameIntervalMs() {
     if (this._frameIntervalMs === undefined) {
       const q = Number(new URLSearchParams(globalThis.location?.search || "").get("fps"));
-      const fps = Number.isFinite(q) && q > 0 ? Math.min(60, Math.max(1, q)) : 15;
+      const fps = Number.isFinite(q) && q > 0 ? Math.min(60, Math.max(1, q)) : 50;
       this._frameIntervalMs = 1000 / fps;
     }
     return this._frameIntervalMs;

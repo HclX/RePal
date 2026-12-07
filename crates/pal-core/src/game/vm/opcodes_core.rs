@@ -238,7 +238,7 @@ impl Game {
                 if auto {
                     return Flow::Next;
                 }
-                let ms = (ins.arg_nz(0, 1) * 75).clamp(40, 2000) as u32;
+                let ms = (ins.arg_nz(0, 1) * 100).clamp(40, 2000) as u32;
                 Flow::Wait(Wait::Timeline(VecDeque::from([Tl::Sleep(ms_to_ticks(ms))])))
             }
             "wait_ticks" => {
@@ -268,7 +268,7 @@ impl Game {
                 let mut q = VecDeque::from([Tl::FadeInIfNeeded]);
                 for _ in 0..ticks {
                     q.push_back(Tl::AutoTick);
-                    q.push_back(Tl::Sleep(ms_to_ticks(65)));
+                    q.push_back(Tl::Sleep(FRAME_TICKS));
                 }
                 Flow::Wait(Wait::Timeline(q))
             }
@@ -304,16 +304,22 @@ impl Game {
                 }
                 let gx = a[0] * 32 + a[2] * 16;
                 let gy = a[1] * 16 + a[2] * 8;
-                let ms = if name.contains("fastest") { 28 } else if name.contains("fast") { 45 } else { 65 };
+                // Authentic SDLPAL `PAL_PartyWalkTo` (0x0070/7A/7B -> iSpeed 2/4/8) &
+                // `PAL_PartyRideEventObject` (0x003F/44/97 -> iSpeed 2/4/8), all at FRAME_TIME (100 ms).
+                let speed = match name {
+                    "party_walk_to" | "ride_npc_to" => 2,
+                    "party_walk_to_fast" | "ride_npc_to_normal" => 4,
+                    _ => 8,
+                };
                 let ride = if name.starts_with("ride_npc") { self.resolve_event(0, ev_id).unwrap_or(0) } else { 0 };
-                let interval = if ride > 0 { 1 } else { ms_to_ticks(ms) };
+                let interval = FRAME_TICKS;
                 if auto {
                     // Background chains cannot suspend: finish the walk immediately.
                     let mut guard = 0;
-                    while !self.walk_party_iteration(gx, gy, ride, &mut guard) {}
+                    while !self.walk_party_iteration(gx, gy, speed, ride, &mut guard) {}
                     return Flow::Next;
                 }
-                Flow::Wait(Wait::WalkParty { gx, gy, interval, cd: 0, guard: 0, ride })
+                Flow::Wait(Wait::WalkParty { gx, gy, speed, interval, cd: 0, guard: 0, ride })
             }
             "party_set_roles" => {
                 let prev = self.world.party.first().cloned().unwrap_or_default();
@@ -608,12 +614,26 @@ impl Game {
                 self.sync_obstacles(id);
                 let gx = tx * 32 + th * 16;
                 let gy = ty * 16 + th * 8;
-                let spd = if name.contains("slow") { 6 } else if name.contains("fast") { 18 } else { 11 };
+                // Authentic SDLPAL `script.c` (`PAL_NPCWalkTo`, `sqrt(5)*iSpeed` px/step):
+                // - 0x0011 (`npc_walk_to_slow`): iSpeed=2 (~4.5 px), odd/even half-rate (200 ms)
+                // - 0x0010 (`npc_walk_to`):      iSpeed=3 (~6.7 px), every frame (100 ms)
+                // - 0x007C (`npc_walk_to_2`):    iSpeed=4 (~8.9 px), odd/even half-rate (200 ms)
+                // - 0x0082 (`npc_walk_to_fast_2`): iSpeed=8 (~17.9 px), every frame (100 ms)
+                let (spd, half_rate) = match name {
+                    "npc_walk_to_slow" => (4, true),
+                    "npc_walk_to" => (7, false),
+                    "npc_walk_to_2" => (9, true),
+                    _ => (18, false),
+                };
                 let key_str = format!("{}:{}:{gx},{gy}", self.prog.label_name(cur.label), cur.idx);
                 let leg_key = fnv_leg_key(&key_str);
                 let e = self.world.event(id).unwrap();
                 let initial = ((gx - e.x) as f64).hypot((gy - e.y) as f64);
                 if auto {
+                    if half_rate && initial > 0.0 && (((id as u32) & 1) ^ (self.auto_frame_num & 1)) == 0 {
+                        self.update_caller(caller, cur);
+                        return Flow::End(true);
+                    }
                     let r = self.npc_walk_step(id, gx, gy, spd, leg_key);
                     if r == 1 {
                         self.clear_walk_state(id);
@@ -626,7 +646,8 @@ impl Game {
                     self.update_caller(caller, cur);
                     return Flow::End(true);
                 }
-                Flow::Wait(Wait::WalkNpc { ev: id, gx, gy, spd, leg_key, iter: 0, stall_iters: 0, cd: 0 })
+                let interval = if half_rate { FRAME_TICKS * 2 } else { FRAME_TICKS };
+                Flow::Wait(Wait::WalkNpc { ev: id, gx, gy, spd, interval, leg_key, iter: 0, stall_iters: 0, cd: 0 })
             }
             "npc_chase_stop_ticks" => {
                 self.world.chase_disabled_ticks = a[0].max(0);

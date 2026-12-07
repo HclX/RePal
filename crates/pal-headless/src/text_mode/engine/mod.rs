@@ -626,10 +626,18 @@ impl TextEngine {
             .map(|g| g.is_auto_walking())
             .unwrap_or(false);
 
-        if post_scene != start_scene || post_mode != "explore" {
+        let click_had_effects = pre_snap
+            .as_ref()
+            .is_some_and(|s| !s.diff_effects(host.runtime(), post_mode).is_empty());
+
+        if post_scene != start_scene || post_mode != "explore" || click_had_effects {
             self.active_task = Some(ActiveTask::Settle {
                 cmd: raw.to_string(),
-                min_ticks: self.pace_ticks.min(6),
+                min_ticks: if click_had_effects && post_mode == "explore" {
+                    self.pace_ticks.min(6).max(pal_core::game::AUTO_TICKS)
+                } else {
+                    self.pace_ticks.min(6)
+                },
                 max_ticks: 180,
                 elapsed: 0,
                 show_events_on_explore: true,

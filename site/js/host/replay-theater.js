@@ -14,7 +14,7 @@ import { L } from "./l10n.js";
 
 const IDLE_HIDE_MS = 3000;
 // Must stay in sync with `pal_core::game::replay_rec::MIN_COMPAT_REPLAY_VERSION`.
-const MIN_COMPAT_REPLAY_VERSION = "0.4.0";
+const MIN_COMPAT_REPLAY_VERSION = "0.5.0";
 
 function parseSemverTriple(raw) {
   const clean = String(raw || "").trim().replace(/^v/i, "").split(/[-+]/)[0].trim();

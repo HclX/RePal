@@ -3,18 +3,27 @@
 use super::*;
 
 impl Game {
-    /// One iteration of legacy `walkPartyDirectly`. Returns `true` when the walk is over.
-    pub(super) fn walk_party_iteration(&mut self, gx: i32, gy: i32, ride: u16, guard: &mut u32) -> bool {
+    /// One iteration of SDLPAL `PAL_PartyWalkTo` / `PAL_PartyRideEventObject`.
+    /// Moves up to `(speed * 2, speed)` px per `FRAME_TIME` (100 ms) step; returns `true` on arrival.
+    pub(super) fn walk_party_iteration(
+        &mut self,
+        gx: i32,
+        gy: i32,
+        speed: i32,
+        ride: u16,
+        guard: &mut u32,
+    ) -> bool {
         *guard += 1;
-        if *guard > 256 {
+        if *guard > 1024 {
             self.world.leader_mut().frame = 0;
             return true;
         }
         let lead = self.world.leader().clone();
         let dx = gx - lead.x;
         let dy = gy - lead.y;
-        let (snap_dx, snap_dy) = if ride > 0 { (4, 2) } else { (12, 6) };
-        if dx.abs() <= snap_dx && dy.abs() <= snap_dy {
+        let s = speed.max(1);
+        let (max_dx, max_dy) = (s * 2, s);
+        if dx.abs() <= max_dx && dy.abs() <= max_dy {
             if ride > 0 {
                 let step_dx = gx - lead.x;
                 let step_dy = gy - lead.y;
@@ -35,7 +44,6 @@ impl Game {
             return true;
         }
         let dir = direction_between(lead.x, lead.y, gx, gy);
-        let (max_dx, max_dy) = if ride > 0 { (4, 2) } else { (16, 8) };
         let step_dx = dx.signum() * dx.abs().min(max_dx);
         let step_dy = dy.signum() * dy.abs().min(max_dy);
         let sx = lead.x + step_dx;
@@ -428,14 +436,15 @@ impl Game {
 
     // =====================================================================================
 
-    /// SDLPAL `0x004C` (`PAL_MonsterChasePlayer`): a[0]=chase range (default 8), a[1]=speed (default 4), a[2]=floating.
+    /// SDLPAL `0x004C` (`PAL_MonsterChasePlayer`): a[0]=chase range (0 -> default 8),
+    /// a[1]=speed (0 -> default 4), a[2]=floating.
     pub(super) fn monster_chase_step(&mut self, id: u16, ins: &Instr) {
         self.sync_obstacles(id);
         let a = ins.a;
         let lead = self.world.leader().clone();
         let range = if a[0] > 0 { a[0] } else { 8 };
+        let speed = if a[1] > 0 { a[1] } else { 4 };
         let floating = a[2] != 0;
-        let non_chasing = ins.argc >= 1 && a[0] == 0;
         let mult = if self.world.chase_alert_cycles > 0 {
             self.world.chase_alert_range.max(1)
         } else {
@@ -443,19 +452,32 @@ impl Game {
         };
         let eff = range.saturating_mul(mult).min(128);
         let disabled = self.world.chase_disabled_ticks > 0;
-        // Same derivation as legacy JS: `((Math.random() * 0x7fffffff) | 0) ^ (id * 2654435761)`.
-        let seed = ((self.world.rng.next_f64() * 2_147_483_647.0) as i32 as u32) ^ (id as u32).wrapping_mul(2_654_435_761);
+        let frame_num = self.auto_frame_num;
+        let seed = ((self.world.rng.next_f64() * 2_147_483_647.0) as i32 as u32)
+            ^ (id as u32).wrapping_mul(2_654_435_761);
         let Some(e) = self.world.event_mut(id) else { return };
-        let total = e.anim_frames(2);
-        let (sx, sy) = *e.spawn.get_or_insert((e.x, e.y));
         let (ex, ey, ed) = (e.x, e.y, e.direction);
-        let res = npc_monster_step(&self.grid, ex, ey, ed as u8, sx, sy, true, lead.x, lead.y, eff * 32, non_chasing, disabled, floating, seed);
+        let res = npc_monster_step(
+            &self.grid,
+            ex,
+            ey,
+            ed as u8,
+            true,
+            lead.x,
+            lead.y,
+            eff * 32,
+            speed,
+            disabled,
+            floating,
+            frame_num,
+            seed,
+        );
         if let Some(e) = self.world.event_mut(id) {
             e.direction = res.dir as i32;
             e.x = res.x;
             e.y = res.y;
             if res.animate {
-                e.current_frame = (e.current_frame + 1) % total;
+                e.advance_frame(2);
             }
         }
     }
@@ -509,8 +531,9 @@ impl Game {
         }
     }
 
-    /// Run every current-scene auto script once (legacy `_tickAutoScriptsInner`).
+    /// Run every current-scene auto script once (SDLPAL `PAL_GameUpdate`, 10 Hz / `100 ms`).
     pub(crate) fn tick_auto_scripts(&mut self) {
+        self.auto_frame_num = self.auto_frame_num.wrapping_add(1);
         if self.world.chase_disabled_ticks > 0 {
             self.world.chase_disabled_ticks -= 1;
         }

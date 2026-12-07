@@ -665,8 +665,9 @@ mod tests {
     fn min_compat_replay_version_check() {
         assert!(!is_replay_engine_compatible("0.3.8"));
         assert!(!is_replay_engine_compatible("v0.3.11"));
+        assert!(!is_replay_engine_compatible("0.4.0"));
         assert!(!is_replay_engine_compatible(""));
-        assert!(is_replay_engine_compatible("0.4.0"));
+        assert!(is_replay_engine_compatible("0.5.0"));
         assert!(is_replay_engine_compatible("v0.5.4"));
         assert!(is_replay_engine_compatible(ENGINE_VERSION));
     }
