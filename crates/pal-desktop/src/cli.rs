@@ -56,6 +56,7 @@ pub(crate) enum LaunchMode {
         packs_dir: Option<PathBuf>,
         user_dir: PathBuf,
         assets_cache_dir: PathBuf,
+        lang: Option<pal_core::Language>,
     },
 }
 
@@ -182,7 +183,7 @@ fn help_text() -> String {
            --replay <FILE>        Auto-play a recorded .cmd/.repal.gz replay file\n\
            --replay-export-srt <IN.repal.gz> <OUT.srt>  Export AI thought subtitles to SubRip (.srt)\n\
            --replay-export-video <IN.repal.gz> <OUT.mp4|OUT.gif|DIR>  Render .repal.gz to video/PNG sequence\n\
-             [--hd|--retro] [--stride N] [--with-thought] [--no-audio] [--start-tick N] [--end-tick M] [--assets DIR] [--packs-dir DIR]\n\
+             [--hd|--retro] [--lang hans|hant|en] [--stride N] [--with-thought] [--no-audio] [--start-tick N] [--end-tick M] [--assets DIR] [--packs-dir DIR]\n\
            --scene <ID>           Jump to a scene ID after loading\n\
            --hd / --retro         Start in 4x HD (1280x800) or 1x Retro (320x200)\n\
            --lang <hans|hant|en>  Initial UI & script language\n\
@@ -315,16 +316,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
             }
             "--lang" => {
                 let raw = next_arg(args, &mut i, "--lang")?;
-                lang_override = Some(match raw.to_ascii_lowercase().as_str() {
-                    "en" | "english" => pal_core::Language::En,
-                    "hant" | "zh-tw" | "tw" => pal_core::Language::ZhHant,
-                    "hans" | "zh-cn" | "cn" => pal_core::Language::ZhHans,
-                    _ => {
-                        return Err(CliExit::Error(format!(
-                            "[repal] invalid --lang '{raw}' (expected hans|hant|en)"
-                        )));
-                    }
-                });
+                lang_override = Some(parse_language_arg(&raw)?);
             }
             "--assets" => {
                 assets_arg = Some(next_arg(args, &mut i, "--assets")?.to_string());
@@ -363,7 +355,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
             "--replay-export-video" => {
                 if i + 2 >= args.len() {
                     return Err(CliExit::Error(
-                        "[repal] usage: --replay-export-video <in.repal.gz> <out.mp4|out.gif|dir> [--hd|--retro] [--stride N] [--with-thought] [--no-audio] [--start-tick N] [--end-tick M] [--assets dir] [--packs-dir dir]".to_string(),
+                        "[repal] usage: --replay-export-video <in.repal.gz> <out.mp4|out.gif|dir> [--hd|--retro] [--lang hans|hant|en] [--stride N] [--with-thought] [--no-audio] [--start-tick N] [--end-tick M] [--assets dir] [--packs-dir dir]".to_string(),
                     ));
                 }
                 let input = PathBuf::from(&args[i + 1]);
@@ -374,6 +366,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                 };
                 let mut export_assets: Option<PathBuf> = assets_arg.as_ref().map(PathBuf::from);
                 let mut export_packs: Option<PathBuf> = packs_dir_arg.clone();
+                let mut export_lang: Option<pal_core::Language> = lang_override;
                 let mut j = i + 3;
                 while j < args.len() {
                     match args[j].as_str() {
@@ -384,6 +377,10 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                         "--retro" => {
                             opts.hd_mode = false;
                             j += 1;
+                        }
+                        "--lang" => {
+                            let raw = next_arg(args, &mut j, "--lang")?;
+                            export_lang = Some(parse_language_arg(&raw)?);
                         }
                         "--with-thought" | "--thought" => {
                             opts.with_thought = true;
@@ -435,6 +432,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                     packs_dir: export_packs,
                     user_dir,
                     assets_cache_dir,
+                    lang: export_lang,
                 });
             }
             "--scene" => {
@@ -637,6 +635,17 @@ pub(crate) fn parse_cli() -> LaunchMode {
     }
 }
 
+fn parse_language_arg(raw: &str) -> Result<pal_core::Language, CliExit> {
+    match raw.to_ascii_lowercase().as_str() {
+        "en" | "english" => Ok(pal_core::Language::En),
+        "hant" | "zh-tw" | "tw" => Ok(pal_core::Language::ZhHant),
+        "hans" | "zh-cn" | "cn" => Ok(pal_core::Language::ZhHans),
+        _ => Err(CliExit::Error(format!(
+            "[repal] invalid --lang '{raw}' (expected hans|hant|en)"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -779,6 +788,35 @@ mod tests {
                 assert_eq!(packs_dir, Some(PathBuf::from("/tmp/p2")));
             }
             _ => panic!("expected trailing --packs-dir to override"),
+        }
+
+        match parse_cli_from(&argv(&[
+            "repal",
+            "--lang",
+            "hans",
+            "--replay-export-video",
+            "in.repal.gz",
+            "out.mp4",
+        ])) {
+            Ok(LaunchMode::ExportVideo { lang, .. }) => {
+                assert_eq!(lang, Some(pal_core::Language::ZhHans));
+            }
+            _ => panic!("expected ExportVideo inheriting --lang"),
+        }
+        match parse_cli_from(&argv(&[
+            "repal",
+            "--lang",
+            "hans",
+            "--replay-export-video",
+            "in.repal.gz",
+            "out.mp4",
+            "--lang",
+            "en",
+        ])) {
+            Ok(LaunchMode::ExportVideo { lang, .. }) => {
+                assert_eq!(lang, Some(pal_core::Language::En));
+            }
+            _ => panic!("expected trailing --lang to override"),
         }
     }
 
