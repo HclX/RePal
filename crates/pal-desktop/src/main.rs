@@ -1031,6 +1031,7 @@ fn main() {
             packs_dir,
             user_dir,
             assets_cache_dir,
+            lang,
         } => {
             let open_packs = |pdir: &std::path::Path, overlay: Option<PathBuf>| -> pal_headless::HeadlessApp {
                 let key = match load_pack_key_for_packs(Some(&user_dir), pdir) {
@@ -1071,6 +1072,9 @@ fn main() {
                 );
                 std::process::exit(1);
             };
+            if let Some(lang) = lang {
+                app.rt.set_lang(lang);
+            }
             match pal_headless::capture::export_repal_video(&mut app, &input, &output, &opts) {
                 Ok(sum) => {
                     println!(
