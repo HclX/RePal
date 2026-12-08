@@ -652,6 +652,14 @@ impl World {
     }
 
     pub fn set_party_world_pos(&mut self, px: i32, py: i32) {
+        if let (Some(lead), Some((cx, cy))) = (self.party.first(), self.view.cam_override) {
+            let dx = px - lead.x;
+            let dy = py - lead.y;
+            self.view.cam_override = Some((
+                (cx + dx).clamp(0, 2048 - 320),
+                (cy + dy).clamp(0, 2048 - 200),
+            ));
+        }
         let lead_dir = self.party.first().map(|m| m.dir).unwrap_or(0);
         self.trail.clear();
         self.trail.push_front((px, py, lead_dir));
@@ -667,6 +675,18 @@ impl World {
     /// Move the leader one step and let followers trail behind (SDLPAL `scene.c:669-749, 829-836`).
     pub fn step_party_to(&mut self, nx: i32, ny: i32, dir: u8) {
         let lead = self.party[0].clone();
+        // Authentic SDLPAL `viewport + partyoffset` invariant (#75):
+        // When `0x007F` (`camera_pan`) has offset the camera, `0x006E` (`party_walk_step`)
+        // and `PAL_PartyWalkTo` (`0x0070`/`0x007A`/`0x007B`) shift `viewport` by the same
+        // leader delta while keeping `partyoffset` constant.
+        if let Some((cx, cy)) = self.view.cam_override {
+            let dx = nx - lead.x;
+            let dy = ny - lead.y;
+            self.view.cam_override = Some((
+                (cx + dx).clamp(0, 2048 - 320),
+                (cy + dy).clamp(0, 2048 - 200),
+            ));
+        }
         let new_dir = dir & 3;
         // SDLPAL `scene.c:834-836`: store the NEW movement direction in `rgTrail[0]`.
         self.trail.push_front((lead.x, lead.y, new_dir));

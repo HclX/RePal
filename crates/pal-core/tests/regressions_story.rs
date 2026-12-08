@@ -267,3 +267,60 @@ fn issue52_scene_change_and_fg_exit_reset_cam_override() {
     assert!(h.settle(500));
     assert_eq!(h.game.world.view.cam_override, None, "foreground exit must reset cam_override");
 }
+
+/// #75: Authentic SDLPAL `viewport + partyoffset` invariant: once `0x007F` (`camera_pan`) offsets
+/// the viewport, subsequent `0x006E` (`party_walk_step`) calls must shift `cam_override` by the
+/// same delta so Scene #32's tournament stage leap frames Lin Yueru & Li Xiaoyao on stage instead
+/// of stranding the camera down in the crowd.
+#[test]
+fn issue75_camera_override_follows_party_walk_steps() {
+    let mut h = NativeHost::new();
+    h.reset_new_game();
+    h.enter_scene(1, false);
+    h.game.world.set_party_world_pos(1200, 776);
+
+    // Reproduce Scene #32 (`s_2f4f`) camera_pan + stage-climb sequence, pausing on dialogue before
+    // foreground exit so `cam_override` can be inspected mid-cutscene (and post-battle).
+    h.game.prog.load_block("_t_sc32_cam", &serde_json::json!([
+        {"op": "camera_pan", "args": [65534, 65535, 72]},  // (-144, -72)
+        {"op": "camera_pan", "args": [8, 4, 16]},          // (+128, +64)
+        {"op": "camera_pan", "args": [65528, 65532, 12]},  // (-96, -48)
+        {"op": "camera_pan", "args": [16, 8, 4]},          // (+64, +32) -> net offset (-48, -24)
+        // 4 steps paired with counter-pans (+8, +4): camera stays steady on steps
+        {"op": "party_walk_step", "args": [65528, 65532, 0]},
+        {"op": "camera_pan", "args": [8, 4, 0]},
+        {"op": "party_walk_step", "args": [65528, 65532, 0]},
+        {"op": "camera_pan", "args": [8, 4, 0]},
+        {"op": "party_walk_step", "args": [65528, 65528, 0]},
+        {"op": "camera_pan", "args": [8, 4, 0]},
+        {"op": "party_walk_step", "args": [65528, 65528, 0]},
+        {"op": "camera_pan", "args": [8, 4, 0]},
+        // 6 un-countered leaps onto the stage (-48, -32): camera must follow leader onto stage!
+        {"op": "party_walk_step", "args": [65528, 65528, 0]},
+        {"op": "party_walk_step", "args": [65528, 65528, 0]},
+        {"op": "party_walk_step", "args": [65528, 65532, 0]},
+        {"op": "party_walk_step", "args": [65528, 65532, 0]},
+        {"op": "party_walk_step", "args": [65528, 65532, 0]},
+        {"op": "party_walk_step", "args": [65528, 65532, 0]},
+        {"op": "wait_ticks", "args": [50]},
+        {"op": "end"}
+    ])).unwrap();
+
+    assert!(h.game.run_script("_t_sc32_cam", 1));
+    // Run until the script reaches the `"hold"` dialogue pause on stage
+    for _ in 0..2000 {
+        h.tick(pal_core::game::TickInput::IDLE);
+        let l = h.game.world.leader();
+        if (l.x, l.y) == (1120, 720) {
+            break;
+        }
+    }
+    let lead = h.game.world.leader();
+    assert_eq!((lead.x, lead.y), (1120, 720));
+    // Exact SDLPAL viewport: (1200-160 - 48 - 32 + 32 - 48, 776-112 - 24 - 24 + 16 - 32) = (944, 600)
+    assert_eq!(
+        h.game.world.view.cam_override,
+        Some((944, 600)),
+        "camera must follow party onto the arena stage (framing Lin Yueru at y=88, not y=32)"
+    );
+}

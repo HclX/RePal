@@ -355,8 +355,17 @@ impl Game {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }
-            // Scene #46 (隐龙窟·中层大厅): ev#764 corridor wall gap at (1504, 1520) leaking 14,051 void tiles (#45).
-            70 => grid.set_blocked(47, 95, 1, true),
+            // Scene #46 (隐龙窟·中层大厅):
+            // - (47, 95, 1) = (1504, 1520): ev#764 corridor wall gap leaking 14,051 void tiles (#45).
+            // - (42, 48, 1) = (1360, 776): NW void tile adjacent to blocked spawn wall (43, 49, 0) (#77).
+            70 => {
+                grid.set_blocked(47, 95, 1, true);
+                grid.set_blocked(42, 48, 1, true);
+            }
+            // Scene #85 (扬州·城墙西段): s_43f6 lands on blocked boundary wall (28, 22, 0) = (896, 352);
+            // block NW void neighbor (27, 21, 1) = (880, 344) so stepping NW cannot fall into the
+            // 9,957-tile exterior void instead of stepping SE onto the inn balcony (912, 360) (#77).
+            92 => grid.set_blocked(27, 21, 1, true),
             // Scene #129 (京城·澡堂): SE counter-back floor edge missing wall boundary (#49).
             116 => {
                 for (tx, ty, h) in [(35, 40, 0), (35, 41, 0), (35, 42, 0), (34, 40, 0)] {
@@ -423,9 +432,13 @@ impl Game {
             }
             // Scene #214 (大理城外·郊野山路): cliff wall gap at (672, 624) leaking 2,212 exterior void tiles.
             212 => grid.set_blocked(21, 39, 0, true),
+            // Scene #274: NW void tile (43, 107, 1) adjacent to blocked spawn wall (44, 108, 0) (#77).
+            163 => grid.set_blocked(43, 107, 1, true),
             // Scene #219 (试炼窟·四层): west walkway SW cliff-rim 1-tile gap at (18, 64, 0) = (576, 1024).
             // Bridge tile (18, 63, 1) remains open.
             217 => grid.set_blocked(18, 64, 0, true),
+            // Scene #221: NW void tile (6, 98, 1) adjacent to blocked spawn wall (7, 99, 0) (#77).
+            219 => grid.set_blocked(6, 98, 1, true),
             _ => {}
         }
     }

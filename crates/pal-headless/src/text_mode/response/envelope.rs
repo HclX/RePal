@@ -132,12 +132,11 @@ pub fn build_response_json_ex(
     let mut walkable_dist_map = serde_json::Map::new();
     for dir in 0..4u8 {
         let (nx, ny, nh) = step_half_tile(hx, hy, hh, dir);
-        // Immediate 1-step walkability uses authoritative collision grid (for fair mode, player
-        // knows immediately if an adjacent step is walkable when standing right next to it,
-        // except occluded cells stay opaque in ray-length scan).
+        // Immediate 1-step walkability uses authoritative party collision grid (including SDLPAL
+        // `fCheckRange` border band, #77) so `walkable_dist` matches manual movement.
         walkable_map.insert(
             dir_code(dir).to_string(),
-            serde_json::Value::Bool(!g.grid.is_blocked(nx, ny, nh)),
+            serde_json::Value::Bool(!g.grid.is_party_blocked(nx, ny, nh)),
         );
         // Per-direction clear ray length strictly within the 320x200 viewport (max 10 steps, #234).
         let mut cx = hx;
@@ -153,7 +152,10 @@ pub fn build_response_json_ex(
             if fair && g.base_grid().is_occluded(tx, ty, th) {
                 break;
             }
-            if is_tile_blocked_fair_aware(tx, ty, th) || !reach.tiles.contains(&(tx, ty, th)) {
+            if is_tile_blocked_fair_aware(tx, ty, th)
+                || g.grid.is_party_blocked(tx, ty, th)
+                || !reach.tiles.contains(&(tx, ty, th))
+            {
                 break;
             }
             steps += 1;
