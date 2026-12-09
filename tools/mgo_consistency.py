@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+import numpy as np
 from PIL import Image
 
 REPAL_ROOT = Path(__file__).resolve().parent.parent
@@ -377,6 +378,7 @@ def run_bake(mid: int, ai_path: str) -> None:
     is_chroma_bg = is_magenta_bg or is_green_bg
 
     out_4x = Image.new("RGBA", (meta["w"] * 4, meta["h"] * 4), (0, 0, 0, 0))
+    pending_chroma = []
 
     for cell in layout["cells"]:
         frame_idx = int(cell["frame"])
@@ -539,36 +541,36 @@ def run_bake(mid: int, ai_path: str) -> None:
 
             if min_x <= max_x and min_y <= max_y:
                 # Tight bbox of 1x shadow-stripped target silhouette (mask_4x)
-                t_min_x, t_min_y, t_max_x, t_max_y = w, h, 0, 0
-                for y in range(h):
-                    for x in range(w):
-                        if m_px[x, y][3] >= 128:
-                            if x < t_min_x: t_min_x = x
-                            if y < t_min_y: t_min_y = y
-                            if x > t_max_x: t_max_x = x
-                            if y > t_max_y: t_max_y = y
+                m_arr = np.array(mask_4x, dtype=np.uint8)[:, :, 3] >= 128
+                tys, txs = np.where(m_arr)
+                if len(txs):
+                    t_min_x, t_max_x = int(txs.min()), int(txs.max())
+                    t_min_y, t_max_y = int(tys.min()), int(tys.max())
+                else:
+                    t_min_x, t_max_x, t_min_y, t_max_y = 0, w - 1, 0, h - 1
                 ai_w = max_x - min_x + 1
                 ai_h = max_y - min_y + 1
-                t_h = (t_max_y - t_min_y + 1) if t_min_y <= t_max_y else h
-                t_cx = (t_min_x + t_max_x) * 0.5 if t_min_x <= t_max_x else w * 0.5
-                t_bot = t_max_y if t_min_y <= t_max_y else (h - 1)
-
-                scale = max(0.20, min(2.00, t_h / ai_h))
-                if ai_w * scale > w:
-                    scale = w / ai_w
-                if ai_h * scale > h:
-                    scale = h / ai_h
-                dst_w = max(1, min(w, round(ai_w * scale)))
-                dst_h = max(1, min(h, round(ai_h * scale)))
-
+                t_w = t_max_x - t_min_x + 1
+                t_h = t_max_y - t_min_y + 1
+                # Use dominant axis (width for wide horizontal sprites like fish, height for upright characters)
+                ratio = (t_w / ai_w) if (t_w > t_h * 1.4 and ai_w > 0) else (t_h / ai_h)
                 cropped = clean.crop((min_x, min_y, max_x + 1, max_y + 1))
-                scaled = cropped.resize((dst_w, dst_h), Image.LANCZOS) if (dst_w != ai_w or dst_h != ai_h) else cropped
-                dst_x = max(0, min(w - dst_w, round(t_cx - dst_w * 0.5)))
-                dst_y = max(0, min(h - dst_h, t_bot + 1 - dst_h))
-                out_4x.alpha_composite(scaled, (fx * 4 + dst_x, fy * 4 + dst_y))
-                print(
-                    f"  frame {frame_idx:02d}: ai={ai_w}x{ai_h} -> dst={dst_w}x{dst_h} "
-                    f"(scale={scale:.3f}) placed=({dst_x},{dst_y}) bot={t_bot}"
+                pending_chroma.append(
+                    {
+                        "frame_idx": frame_idx,
+                        "fx": fx,
+                        "fy": fy,
+                        "w": w,
+                        "h": h,
+                        "cropped": cropped,
+                        "ai_w": ai_w,
+                        "ai_h": ai_h,
+                        "ratio": max(0.20, min(2.00, ratio)),
+                        "m_arr": m_arr,
+                        "crop_1x_arr": np.array(crop_1x, dtype=np.int16),
+                        "t_cx": (t_min_x + t_max_x) * 0.5,
+                        "t_bot": t_max_y,
+                    }
                 )
             continue
 
@@ -588,6 +590,122 @@ def run_bake(mid: int, ai_path: str) -> None:
                 sy = max(0, min(canvas_h - 1, oy + y))
                 r, g, b, _ = apx[sx, sy]
                 opx[fx * 4 + x, fy * 4 + y] = (r, g, b, 255 if ma >= 180 else ma)
+
+    if pending_chroma:
+        # Pass 2: ONE unified global scale (median across all frames) + 2D silhouette-IoU registration
+        # so every frame keeps identical character scale and exact 1x-anchored relative position.
+        ratios = sorted(it["ratio"] for it in pending_chroma)
+        s_global = ratios[len(ratios) // 2]
+        max_fit = min(min(it["w"] / it["ai_w"], it["h"] / it["ai_h"]) for it in pending_chroma)
+        if s_global > max_fit * 1.04:
+            s_global = max_fit
+        print(
+            f"  [unified bake] s_global={s_global:.4f} "
+            f"(median of {len(ratios)} frames, range {ratios[0]:.3f}..{ratios[-1]:.3f})"
+        )
+
+        prev_placed = None
+        for it in pending_chroma:
+            frame_idx = it["frame_idx"]
+            fx, fy, w, h = it["fx"], it["fy"], it["w"], it["h"]
+            ai_w, ai_h = it["ai_w"], it["ai_h"]
+            cropped = it["cropped"]
+            m_arr = it["m_arr"]
+
+            scale = min(s_global, w / ai_w, h / ai_h)
+            dst_w = max(1, min(w, round(ai_w * scale)))
+            dst_h = max(1, min(h, round(ai_h * scale)))
+            scaled = cropped.resize((dst_w, dst_h), Image.LANCZOS) if (dst_w != ai_w or dst_h != ai_h) else cropped
+            s_rgba = np.array(scaled, dtype=np.int16)
+            s_arr = s_rgba[:, :, 3] >= 64
+            s_area = int(s_arr.sum())
+            m_area = int(m_arr.sum())
+
+            init_x = max(0, min(w - dst_w, round(it["t_cx"] - dst_w * 0.5)))
+            init_y = max(0, min(h - dst_h, it["t_bot"] + 1 - dst_h))
+            best_x, best_y, best_iou = init_x, init_y, -1.0
+
+            def _eval_pos(px: int, py: int) -> float:
+                inter = int((m_arr[py:py + dst_h, px:px + dst_w] & s_arr).sum())
+                union = m_area + s_area - inter
+                return inter / union if union > 0 else 0.0
+
+            max_x0 = w - dst_w
+            max_y0 = h - dst_h
+            for py in range(0, max_y0 + 1, 2):
+                for px in range(0, max_x0 + 1, 2):
+                    iou = _eval_pos(px, py)
+                    if iou > best_iou:
+                        best_iou, best_x, best_y = iou, px, py
+            cx0, cy0 = best_x, best_y
+            for py in range(max(0, cy0 - 2), min(max_y0, cy0 + 2) + 1):
+                for px in range(max(0, cx0 - 2), min(max_x0, cx0 + 2) + 1):
+                    iou = _eval_pos(px, py)
+                    if iou > best_iou:
+                        best_iou, best_x, best_y = iou, px, py
+
+            # Pass 3: Adjacent-frame static-anchor lock!
+            # Compare 1x adjacent frames to find unchanged static pixels (e.g. seated legs/torso,
+            # stationary prop/post). If >=25% of foreground is unchanged in 1x, lock the 4x frame's
+            # placement directly against the previous placed 4x frame strictly inside that static mask.
+            anchor_note = ""
+            if prev_placed is not None and prev_placed["w"] == w and prev_placed["h"] == h:
+                c1_prev = prev_placed["crop_1x_arr"]
+                c1_cur = it["crop_1x_arr"]
+                if c1_prev.shape == c1_cur.shape:
+                    op_prev = c1_prev[:, :, 3] >= 128
+                    op_cur = c1_cur[:, :, 3] >= 128
+                    both_op = op_prev & op_cur
+                    rgb_diff = np.abs(c1_prev[:, :, :3] - c1_cur[:, :, :3]).sum(axis=2)
+                    static_1x = both_op & (rgb_diff <= 15)
+                    min_fg = min(int(op_prev.sum()), int(op_cur.sum()))
+                    static_cnt = int(static_1x.sum())
+                    if min_fg > 0 and static_cnt >= max(16, int(min_fg * 0.25)):
+                        # Upscale static_1x by 4x (exact pixel-block repeat) to match 4x cell
+                        static_4x = np.repeat(np.repeat(static_1x, 4, axis=0), 4, axis=1)
+                        # Pad 2px around static_4x so subtle edge shifts are penalized too
+                        ref_canvas = prev_placed["canvas_4x"]
+                        # Search +-8px around Pass-2 (best_x, best_y) to minimize RGBA L1 inside static_4x
+                        ax0, ay0 = best_x, best_y
+                        best_loss = float("inf")
+                        best_ax, best_ay = ax0, ay0
+                        # Precompute masked ref pixels
+                        mask_ys, mask_xs = np.where(static_4x)
+                        ref_vals = ref_canvas[mask_ys, mask_xs]  # (K, 4)
+                        for py in range(max(0, ay0 - 8), min(max_y0, ay0 + 8) + 1):
+                            ly = mask_ys - py
+                            in_y = (ly >= 0) & (ly < dst_h)
+                            for px in range(max(0, ax0 - 8), min(max_x0, ax0 + 8) + 1):
+                                lx = mask_xs - px
+                                inside = in_y & (lx >= 0) & (lx < dst_w)
+                                cur_vals = np.zeros_like(ref_vals)
+                                cur_vals[inside] = s_rgba[ly[inside], lx[inside]]
+                                # Weight alpha difference 2x + RGB difference
+                                diff = np.abs(cur_vals - ref_vals)
+                                loss = float(diff[:, :3].sum() + diff[:, 3].sum() * 2)
+                                if loss < best_loss:
+                                    best_loss = loss
+                                    best_ax, best_ay = px, py
+                        if (best_ax, best_ay) != (best_x, best_y):
+                            anchor_note = f" [static-lock {best_ax - best_x:+d},{best_ay - best_y:+d} on {100*static_cnt//min_fg}% static]"
+                            best_x, best_y = best_ax, best_ay
+                        else:
+                            anchor_note = f" [static-lock +0,+0 on {100*static_cnt//min_fg}% static]"
+
+            cur_canvas = np.zeros((h, w, 4), dtype=np.int16)
+            cur_canvas[best_y:best_y + dst_h, best_x:best_x + dst_w] = s_rgba
+            prev_placed = {
+                "w": w,
+                "h": h,
+                "crop_1x_arr": it["crop_1x_arr"],
+                "canvas_4x": cur_canvas,
+            }
+
+            out_4x.alpha_composite(scaled, (fx * 4 + best_x, fy * 4 + best_y))
+            print(
+                f"  frame {frame_idx:02d}: ai={ai_w}x{ai_h} -> dst={dst_w}x{dst_h} "
+                f"(scale={scale:.3f}) placed=({best_x},{best_y}) iou={best_iou:.3f}{anchor_note}"
+            )
 
     out_webp = MGO_DIR / f"mgo_{mid:03d}_4x.webp"
     out_4x.save(out_webp, "WEBP", lossless=True)
