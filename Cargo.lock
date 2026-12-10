@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "pal-desktop"
-version = "0.6.13"
+version = "0.6.14"
 dependencies = [
  "arboard",
  "cpal",
