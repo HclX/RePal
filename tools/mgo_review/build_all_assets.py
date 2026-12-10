@@ -86,10 +86,12 @@ def build_maps_and_transitions() -> dict:
             im4 = Image.new("RGBA", (tw, th), (0, 0, 0, 255))
             for r in rooms:
                 ch = Image.open(mdir / r["file"]).convert("RGBA")
-                cw = max(1, int(round(r["w"] * s4)))
-                ch_h = max(1, int(round(r["h"] * s4)))
                 dx = int(round((r["x"] - x0) * s4))
                 dy = int(round((r["y"] - y0) * s4))
+                dx1 = int(round((r["x"] + r["w"] - x0) * s4))
+                dy1 = int(round((r["y"] + r["h"] - y0) * s4))
+                cw = max(1, dx1 - dx)
+                ch_h = max(1, dy1 - dy)
                 im4.alpha_composite(ch.resize((cw, ch_h), Image.LANCZOS), (dx, dy))
 
             bg1 = Image.new("RGBA", im1.size, (0, 0, 0, 255))
