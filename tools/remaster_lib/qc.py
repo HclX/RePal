@@ -1296,33 +1296,56 @@ def repair_mgo_deterministic(
     locked_a_l1s: list[float] = []
     locked_px_tot = 0
     for grp in frame_groups:
-        # Partition indices in this same-direction group by exact (1x_size, 4x_size)
-        by_shape: dict[tuple[tuple[int, int], tuple[int, int]], list[int]] = {}
-        for fi in grp:
-            im1_f = logical_1x_all[fi]
-            im4_f = logical_4x_all[fi]
-            if im1_f is None or im4_f is None:
-                continue
-            by_shape.setdefault((im1_f.size, im4_f.size), []).append(fi)
-        for sub_idx in by_shape.values():
-            if len(sub_idx) < 2:
-                continue
-            sub_1x = [logical_1x_all[fi] for fi in sub_idx]
-            sub_4x = [logical_4x_all[fi] for fi in sub_idx]
-            g_locked, g_st = lock_static_pixels(
-                sub_1x,
-                sub_4x,
-                tol=static_tol,
-                feather_px=static_feather_px,
-                min_static_ratio=min_static_ratio,
-            )
-            if g_st.get("locked"):
-                for fi, locked_im in zip(sub_idx, g_locked):
-                    logical_4x_all[fi] = locked_im
-                locked_ratios.append(float(g_st["static_ratio"]))
-                locked_b_l1s.append(float(g_st["before_static_l1"]))
-                locked_a_l1s.append(float(g_st["after_static_l1"]))
-                locked_px_tot += int(g_st["static_px_1x"])
+        # On 3-frame walk groups `[stand, step_l, step_r]` where `stand` has an authentic
+        # 1px vertical walk-bob vs the equal-height step pair `[step_l, step_r]`, only lock
+        # the equal-height step pair so standing head bob is never spliced onto walking frames.
+        sub_groups: list[list[int]] = [grp]
+        if len(grp) == 3:
+            a0, a1, a2 = logical_1x_arrs[grp[0]], logical_1x_arrs[grp[1]], logical_1x_arrs[grp[2]]
+            if (
+                a0 is not None
+                and a1 is not None
+                and a2 is not None
+                and a0.shape == a1.shape == a2.shape
+                and a0.size > 0
+            ):
+                y0s = np.where(~_is_1x_shadow_mask(a0))[0]
+                y1s = np.where(~_is_1x_shadow_mask(a1))[0]
+                y2s = np.where(~_is_1x_shadow_mask(a2))[0]
+                if y0s.size and y1s.size and y2s.size:
+                    top0, top1, top2 = int(y0s.min()), int(y1s.min()), int(y2s.min())
+                    if top1 == top2 and top0 != top1:
+                        sub_groups = [[grp[1], grp[2]]]
+
+        for sgrp in sub_groups:
+            # Partition indices in this same-direction group by exact (1x_size, 4x_size)
+            by_shape: dict[tuple[tuple[int, int], tuple[int, int]], list[int]] = {}
+            for fi in sgrp:
+                im1_f = logical_1x_all[fi]
+                im4_f = logical_4x_all[fi]
+                if im1_f is None or im4_f is None:
+                    continue
+                by_shape.setdefault((im1_f.size, im4_f.size), []).append(fi)
+            for sub_idx in by_shape.values():
+                if len(sub_idx) < 2:
+                    continue
+                sub_1x = [logical_1x_all[fi] for fi in sub_idx]
+                sub_4x = [logical_4x_all[fi] for fi in sub_idx]
+                g_locked, g_st = lock_static_pixels(
+                    sub_1x,
+                    sub_4x,
+                    tol=static_tol,
+                    feather_px=static_feather_px,
+                    min_static_ratio=min_static_ratio,
+                    min_lock_l1=10.0,
+                )
+                if g_st.get("locked") or g_st.get("registered"):
+                    for fi, locked_im in zip(sub_idx, g_locked):
+                        logical_4x_all[fi] = locked_im
+                    locked_ratios.append(float(g_st["static_ratio"]))
+                    locked_b_l1s.append(float(g_st["before_static_l1"]))
+                    locked_a_l1s.append(float(g_st["after_static_l1"]))
+                    locked_px_tot += int(g_st["static_px_1x"])
 
     if locked_ratios:
         lock_stats = {

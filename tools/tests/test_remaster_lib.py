@@ -470,6 +470,126 @@ class TestAlignAndStaticLock(unittest.TestCase):
         self.assertEqual(st_b.get("skipped_reason"), "rigid_vertical_translation")
         self.assertTrue(np.array_equal(locked_b[1], b4_1))
 
+    def test_lock_static_pixels_registers_shifted_face_without_overwriting_hair_rim(self) -> None:
+        """mgo_002 f02 regression: 3px horizontally shifted face + dark side-hair strand.
+
+        With rigid pre-registration + outer-rim protection, frame 1 aligns cleanly and keeps
+        its dark side-hair strand intact instead of letting peach skin overwrite the hair rim.
+        """
+        f1_a = np.zeros((30, 22, 4), dtype=np.uint8)
+        f1_b = np.zeros((30, 22, 4), dtype=np.uint8)
+        for a1 in (f1_a, f1_b):
+            a1[2:14, 5:17] = [200, 150, 120, 255]
+            a1[14:22, 6:16] = [80, 90, 110, 255]
+        f1_a[22:28, 6:10] = [40, 40, 40, 255]
+        f1_b[22:28, 12:16] = [40, 40, 40, 255]
+
+        def _make_4x_face(x_shift: int, leg_x0: int) -> np.ndarray:
+            arr = np.zeros((120, 88, 4), dtype=np.uint8)
+            x0 = 20 + x_shift
+            arr[8:56, x0 + 3 : x0 + 48] = [210, 155, 130, 255]
+            arr[24:44, x0 : x0 + 3] = [18, 12, 12, 255]
+            arr[44:56, x0 : x0 + 3] = [0, 0, 0, 0]
+            arr[56:88, x0 + 4 : x0 + 44] = [80, 90, 110, 255]
+            arr[88:112, leg_x0 : leg_x0 + 16] = [40, 40, 40, 255]
+            return arr
+
+        f4_a = _make_4x_face(0, 24)
+        f4_b = _make_4x_face(+3, 48)
+
+        locked, st = align.lock_static_pixels([f1_a, f1_b], [f4_a, f4_b], tol=12, feather_px=2.0)
+        self.assertTrue(st["registered"], f"Expected pre-registration shift, got {st}")
+        self.assertEqual(st["shifts"][1], -3)
+        self.assertLess(st["after_static_l1"], 5.0)
+        hair_luma = float(locked[1][26:42, 20:23, :3].mean())
+        self.assertLess(hair_luma, 45.0, f"Dark hair rim was overwritten with skin! luma={hair_luma}")
+        self.assertEqual(int(locked[1][48, 21, 3]), 0)
+
+    def test_lock_static_pixels_splice_guard_rejects_rim_contrast_flip(self) -> None:
+        """If two aligned frames strongly disagree at a dark rim, splice guard rejects overwrite."""
+        f1_a = np.zeros((24, 20, 4), dtype=np.uint8)
+        f1_b = np.zeros((24, 20, 4), dtype=np.uint8)
+        for a1 in (f1_a, f1_b):
+            a1[2:14, 4:16] = [180, 140, 110, 255]
+        f1_a[16:22, 4:10] = [200, 40, 40, 255]
+        f1_b[16:22, 10:16] = [40, 40, 200, 255]
+
+        f4_a = np.zeros((96, 80, 4), dtype=np.uint8)
+        f4_b = np.zeros((96, 80, 4), dtype=np.uint8)
+        f4_a[8:56, 16:64] = [210, 160, 130, 255]
+        f4_b[8:56, 16:64] = [210, 160, 130, 255]
+        f4_b[11:53, 19:23] = [15, 10, 10, 255]
+        f4_b[11:53, 57:61] = [15, 10, 10, 255]
+        f4_a[64:88, 16:40] = [200, 40, 40, 255]
+        f4_b[64:88, 40:64] = [40, 40, 200, 255]
+
+        locked, st = align.lock_static_pixels(
+            [f1_a, f1_b], [f4_a, f4_b], pre_register=False, edge_margin_px=2, splice_guard=True
+        )
+        self.assertGreaterEqual(st.get("splice_rejected", 0), 1)
+        self.assertLess(float(locked[1][25:40, 20:22, :3].mean()), 40.0)
+
+    def test_lock_static_pixels_splice_guard_rejects_nonrigid_head_warp(self) -> None:
+        """mgo_013 f11 regression: non-rigid head shift relative to torso must NOT double-face splice."""
+        f1_a = np.zeros((32, 20, 4), dtype=np.uint8)
+        f1_b = np.zeros((32, 20, 4), dtype=np.uint8)
+        for a1 in (f1_a, f1_b):
+            a1[2:12, 4:16] = [200, 160, 130, 255]   # static head in 1x
+            a1[12:24, 5:15] = [120, 90, 60, 255]    # static torso in 1x
+        f1_a[24:30, 5:9] = [50, 40, 30, 255]        # moving leg A
+        f1_b[24:30, 11:15] = [50, 40, 30, 255]      # moving leg B
+
+        f4_a = np.zeros((128, 80, 4), dtype=np.uint8)
+        f4_b = np.zeros((128, 80, 4), dtype=np.uint8)
+        # Same torso alignment in both frames
+        for a4 in (f4_a, f4_b):
+            a4[48:96, 20:60] = [120, 90, 60, 255]
+        # Frame A: face on left half, dark hair on right half of head box
+        f4_a[8:48, 16:40] = [220, 175, 145, 255]
+        f4_a[8:48, 40:64] = [20, 18, 18, 255]
+        # Frame B: non-rigidly turned head (dark hair on left, bright face on right)
+        f4_b[8:48, 16:40] = [20, 18, 18, 255]
+        f4_b[8:48, 40:64] = [220, 175, 145, 255]
+        f4_a[96:120, 20:36] = [50, 40, 30, 255]
+        f4_b[96:120, 44:60] = [50, 40, 30, 255]
+
+        locked, st = align.lock_static_pixels([f1_a, f1_b], [f4_a, f4_b], tol=12, feather_px=2.0)
+        self.assertGreaterEqual(st.get("splice_rejected", 0), 1)
+        # Frame B keeps its own intact head orientation (no double-face splice!)
+        self.assertLess(float(locked[1][20:36, 20:34, :3].mean()), 40.0)
+        self.assertGreater(float(locked[1][20:36, 46:60, :3].mean()), 150.0)
+
+    def test_lock_static_pixels_prunes_small_moving_islands_and_guards_feature_dots(self) -> None:
+        """mgo_048/197 regression: tiny 1x static islands inside a moving face must never stamp eyebrow dots."""
+        # 3 frames (32x32 in 1x -> 128x128 in 4x):
+        # - Large stationary tub at y=16..30, x=2..30 (area=392 px) -> MUST lock cleanly!
+        # - Moving head at y=2..14, x=8..24 with a 2x2 (area=4) overlapping skin-tone island at y=6..8, x=14..16.
+        f1_list = []
+        f4_list = []
+        rng = np.random.default_rng(19)
+        for i in range(3):
+            a1 = np.zeros((32, 32, 4), dtype=np.uint8)
+            a1[16:30, 2:30] = [130, 95, 65, 255]                 # stationary tub
+            a1[2:14, 8:24] = [190 + i * 15, 145, 120, 255]       # moving head (changes per frame)
+            a1[6:8, 14:16] = [215, 170, 140, 255]                # 2x2 static island inside moving face!
+            f1_list.append(a1)
+
+            a4 = np.zeros((128, 128, 4), dtype=np.uint8)
+            noise = rng.integers(-25, 26, size=(56, 112, 3))
+            a4[64:120, 8:120, :3] = np.clip(np.array([130, 95, 65]) + noise, 0, 255)
+            a4[64:120, 8:120, 3] = 255
+            # Smooth bright forehead on frame 0; dark eyebrow crossing the 2x2 island on frames 1 & 2
+            a4[8:56, 32:96] = [225, 180, 150, 255]
+            if i >= 1:
+                a4[24:32, 56:64] = [25, 20, 20, 255]             # dark eyebrow at 4x of 1x [6:8, 14:16]
+            f4_list.append(a4)
+
+        locked, st = align.lock_static_pixels(f1_list, f4_list, tol=12, feather_px=2.0)
+        self.assertTrue(st["locked"])
+        self.assertLess(st["after_static_l1"], 1.0)
+        # Frame 0's smooth bright forehead at [24:32, 56:64] MUST stay bright skin (no dark eyebrow dot!)
+        self.assertGreater(float(locked[0][24:32, 56:64, :3].mean()), 170.0)
+
 
 class TestRawStoreAndMetadata(unittest.TestCase):
     def test_raw_store_roundtrip(self) -> None:

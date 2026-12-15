@@ -18,7 +18,7 @@ from typing import Any, Sequence
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, label as nd_label
 
 
 def _to_rgba_u8(im: Image.Image | np.ndarray) -> np.ndarray:
@@ -327,6 +327,115 @@ def _compute_static_l1(f4_stack: np.ndarray, static_4x: np.ndarray) -> float:
     return float(sum(vals) / len(vals)) if vals else 0.0
 
 
+def _shift_rgba_u8(arr: np.ndarray, dx: int, dy: int = 0) -> np.ndarray:
+    """Shift an `(H, W, 4)` RGBA array by integer `(dx, dy)` with transparent zero-fill."""
+    if dx == 0 and dy == 0:
+        return arr.copy()
+    out = np.zeros_like(arr)
+    h, w = arr.shape[:2]
+    sx0, sx1 = max(0, -dx), min(w, w - dx)
+    sy0, sy1 = max(0, -dy), min(h, h - dy)
+    if sx1 > sx0 and sy1 > sy0:
+        out[sy0 + dy : sy1 + dy, sx0 + dx : sx1 + dx] = arr[sy0:sy1, sx0:sx1]
+    return out
+
+
+def _frame_1x_iou(arr1: np.ndarray, arr4: np.ndarray, *, exclude_1x_shadow: bool = True) -> float:
+    """Silhouette IoU of a 4x RGBA array against its 1x reference."""
+    op1 = arr1[:, :, 3] >= 128
+    if exclude_1x_shadow:
+        op1 = op1 & (~_is_1x_shadow_pixel(arr1))
+    h1, w1 = op1.shape
+    h4, w4 = arr4.shape[:2]
+    if h4 % h1 == 0 and w4 % w1 == 0:
+        m1 = np.repeat(np.repeat(op1, h4 // h1, axis=0), w4 // w1, axis=1)
+    else:
+        m1 = np.array(
+            Image.fromarray(op1.astype(np.uint8) * 255, "L").resize((w4, h4), Image.Resampling.NEAREST)
+        ) >= 128
+    m4 = arr4[:, :, 3] >= 64
+    union = int((m1 | m4).sum())
+    if union == 0:
+        return 1.0
+    return float((m1 & m4).sum()) / float(union)
+
+
+def register_static_group_frames(
+    f1_list: list[np.ndarray],
+    f4_list: list[np.ndarray],
+    static_4x: np.ndarray,
+    *,
+    max_dx: int = 6,
+    min_gain_ratio: float = 0.20,
+    max_iou_drop: float = 0.03,
+    exclude_1x_shadow: bool = True,
+) -> tuple[list[np.ndarray], list[int]]:
+    """Rigidly register horizontal AI placement drift (`dx`, preserving `dy=0` walk-bob)
+    across a same-direction static subgroup BEFORE any pixel locking.
+
+    Picks the best 1x-IoU frame in the subgroup as the horizontal anchor so shifted
+    frames snap back onto the canonical DOS position rather than drifting away.
+    """
+    n = len(f4_list)
+    if n < 2 or max_dx <= 0 or not static_4x.any():
+        return [a.copy() for a in f4_list], [0] * n
+
+    ious = [_frame_1x_iou(f1_list[i], f4_list[i], exclude_1x_shadow=exclude_1x_shadow) for i in range(n)]
+    # Pick anchor with best 1x IoU (ties favor index 0 for determinism)
+    anchor_idx = max(range(n), key=lambda i: (round(ious[i], 4), -i))
+    ref = f4_list[anchor_idx].astype(np.float32)
+    ref_op = ref[:, :, 3] >= 64.0
+
+    out = [a.copy() for a in f4_list]
+    shifts = [0] * n
+    for i in range(n):
+        if i == anchor_idx:
+            continue
+        cur = f4_list[i]
+        cur_f = cur.astype(np.float32)
+        m0 = static_4x & (ref_op | (cur_f[:, :, 3] >= 64.0))
+        if int(m0.sum()) < 64:
+            continue
+        err0 = float(np.abs(ref[m0] - cur_f[m0]).mean())
+        if err0 < 6.0:
+            continue
+        best_err = err0
+        best_dx = 0
+        best_arr = cur
+        for dx in range(-int(max_dx), int(max_dx) + 1):
+            if dx == 0:
+                continue
+            cand = _shift_rgba_u8(cur, dx, 0)
+            cand_f = cand.astype(np.float32)
+            mc = static_4x & (ref_op | (cand_f[:, :, 3] >= 64.0))
+            if int(mc.sum()) < 64:
+                continue
+            err = float(np.abs(ref[mc] - cand_f[mc]).mean())
+            if err < best_err:
+                best_err = err
+                best_dx = dx
+                best_arr = cand
+        if best_dx != 0 and best_err <= err0 * (1.0 - float(min_gain_ratio)):
+            new_iou = _frame_1x_iou(f1_list[i], best_arr, exclude_1x_shadow=exclude_1x_shadow)
+            if new_iou >= ious[i] - float(max_iou_drop):
+                out[i] = best_arr
+                shifts[i] = best_dx
+    return out, shifts
+
+
+def _boundary_grad_mean(arr_f32: np.ndarray, ring_mask: np.ndarray) -> float:
+    """Mean spatial RGB gradient magnitude over pixels in `ring_mask`."""
+    if not ring_mask.any():
+        return 0.0
+    rgb = arr_f32[:, :, :3]
+    gx = np.zeros(rgb.shape[:2], dtype=np.float32)
+    gy = np.zeros(rgb.shape[:2], dtype=np.float32)
+    gx[:, :-1] = np.abs(rgb[:, 1:] - rgb[:, :-1]).mean(axis=2)
+    gy[:-1, :] = np.abs(rgb[1:, :] - rgb[:-1, :]).mean(axis=2)
+    g = np.maximum(gx, gy)
+    return float(g[ring_mask].mean())
+
+
 def _lock_group(
     f1_list: list[np.ndarray],
     f4_list: list[np.ndarray],
@@ -338,11 +447,18 @@ def _lock_group(
     exclude_1x_shadow: bool = True,
     skip_rigid_bob: bool = True,
     alpha_gate: int = 64,
+    pre_register: bool = True,
+    max_reg_dx: int = 6,
+    edge_margin_px: int = 3,
+    splice_guard: bool = True,
+    min_lock_l1: float = 0.0,
 ) -> tuple[list[np.ndarray], dict[str, Any]]:
     n = len(f1_list)
     if n < 2:
         return [a.copy() for a in f4_list], {
             "locked": False,
+            "registered": False,
+            "shifts": [0] * n,
             "static_ratio": 0.0,
             "static_px_1x": 0,
             "before_static_l1": 0.0,
@@ -354,6 +470,8 @@ def _lock_group(
     if any(a.shape[:2] != (h1, w1) for a in f1_list) or any(a.shape[:2] != (h4, w4) for a in f4_list):
         return [a.copy() for a in f4_list], {
             "locked": False,
+            "registered": False,
+            "shifts": [0] * n,
             "static_ratio": 0.0,
             "static_px_1x": 0,
             "before_static_l1": 0.0,
@@ -366,6 +484,8 @@ def _lock_group(
             if is_rigid_vertical_bob_pair(f1_list[i], f1_list[i + 1], tol=tol):
                 return [a.copy() for a in f4_list], {
                     "locked": False,
+                    "registered": False,
+                    "shifts": [0] * n,
                     "skipped_reason": "rigid_vertical_translation",
                     "static_ratio": 0.0,
                     "static_px_1x": 0,
@@ -386,6 +506,15 @@ def _lock_group(
     rgb_span = f1[:, :, :, :3].max(axis=0) - f1[:, :, :, :3].min(axis=0)
     max_diff = rgb_span.max(axis=2)
     static_1x = all_op & (max_diff <= int(tol))
+    # Prune tiny isolated 1x static islands (<12 px) embedded inside moving regions
+    # (e.g. a few overlapping skin-tone pixels inside a tilting/moving face like mgo_048/197)
+    # so small moving features never get polka-dot splices stamped onto them.
+    if static_1x.any() and (any_op & (~static_1x)).any():
+        s_lbl, s_ncc = nd_label(static_1x, structure=np.ones((3, 3), dtype=int))
+        if s_ncc > 0:
+            s_counts = np.bincount(s_lbl.ravel())
+            s_counts[0] = 0
+            static_1x = s_counts[s_lbl] >= 12
 
     fg_counts = op_fg.sum(axis=(1, 2))
     mean_fg = float(fg_counts.mean()) if fg_counts.size else 0.0
@@ -395,6 +524,8 @@ def _lock_group(
     if static_px_1x < 8 or static_ratio < float(min_static_ratio):
         return [a.copy() for a in f4_list], {
             "locked": False,
+            "registered": False,
+            "shifts": [0] * n,
             "static_ratio": round(static_ratio, 4),
             "static_px_1x": static_px_1x,
             "before_static_l1": 0.0,
@@ -415,7 +546,35 @@ def _lock_group(
             Image.fromarray(moving_1x.astype(np.uint8) * 255, "L").resize((w4, h4), Image.Resampling.NEAREST)
         ) >= 128
 
-    f4 = np.stack(f4_list, axis=0).astype(np.float32)  # (N, H4, W4, 4)
+    raw_f4 = np.stack(f4_list, axis=0).astype(np.float32)
+    raw_all_op = (raw_f4[:, :, :, 3] >= float(alpha_gate)).all(axis=0)
+    before_l1_raw = _compute_static_l1(raw_f4, static_4x & raw_all_op) if (static_4x & raw_all_op).any() else 0.0
+    if float(min_lock_l1) > 0.0 and before_l1_raw < float(min_lock_l1):
+        return [a.copy() for a in f4_list], {
+            "locked": False,
+            "registered": False,
+            "shifts": [0] * n,
+            "skipped_reason": "already_stable",
+            "static_ratio": round(static_ratio, 4),
+            "static_px_1x": static_px_1x,
+            "before_static_l1": round(before_l1_raw, 3),
+            "after_static_l1": round(before_l1_raw, 3),
+        }
+
+    # Step 1: Rigidly pre-register horizontal AI placement drift BEFORE any pixel locking!
+    if pre_register:
+        reg_list, shifts = register_static_group_frames(
+            f1_list,
+            f4_list,
+            static_4x,
+            max_dx=max_reg_dx,
+            exclude_1x_shadow=exclude_1x_shadow,
+        )
+    else:
+        reg_list, shifts = [a.copy() for a in f4_list], [0] * n
+    any_registered = any(dx != 0 for dx in shifts)
+
+    f4 = np.stack(reg_list, axis=0).astype(np.float32)  # (N, H4, W4, 4)
 
     # Gate static lock on 4x alpha intersection (`alpha >= alpha_gate` across ALL frames in group)
     f4_op = f4[:, :, :, 3] >= float(alpha_gate)
@@ -423,28 +582,51 @@ def _lock_group(
     f4_any_op = f4_op.any(axis=0)
     eff_static_4x = static_4x & f4_all_op
     if not eff_static_4x.any():
-        return [a.copy() for a in f4_list], {
+        return reg_list, {
             "locked": False,
+            "registered": any_registered,
+            "shifts": shifts,
             "static_ratio": round(static_ratio, 4),
             "static_px_1x": static_px_1x,
-            "before_static_l1": 0.0,
-            "after_static_l1": 0.0,
+            "before_static_l1": round(before_l1_raw, 3),
+            "after_static_l1": round(before_l1_raw, 3),
         }
 
-    # Soft distance feather ONLY into moving regions & 4x silhouette-diff zones
-    # (shared outer silhouette edges stay 100% locked!)
-    feather_target = moving_4x | (f4_any_op & (~f4_all_op))
+    # Protect structural 4x silhouette-mismatch rims (e.g. hanging hair strand / cheek contour
+    # where frames genuinely differ in outer silhouette, ignoring isolated 1-3px despill speckles)
+    # so coarse 1x blocks never overwrite dark outer rims with shifted interior skin.
+    has_outer_bg = bool((~f4_all_op).any())
+    sil_diff_raw = (f4_any_op & (~f4_all_op)) & (~moving_4x)
+    sil_diff = np.zeros_like(sil_diff_raw)
+    if sil_diff_raw.any():
+        lbl, n_cc = nd_label(sil_diff_raw, structure=np.ones((3, 3), dtype=int))
+        if n_cc > 0:
+            counts = np.bincount(lbl.ravel())
+            counts[0] = 0
+            sil_diff = counts[lbl] >= 6
+    outer_rim = np.zeros_like(f4_all_op)
+    if edge_margin_px > 0 and sil_diff.any():
+        outer_rim = f4_all_op & binary_dilation(sil_diff, iterations=int(edge_margin_px))
+        if (static_4x & f4_all_op & (~outer_rim)).sum() < max(16, int(eff_static_4x.sum() * 0.20)):
+            outer_rim = np.zeros_like(f4_all_op)
+
+    lock_core = eff_static_4x & (~outer_rim)
+    if not lock_core.any():
+        lock_core = eff_static_4x
+
+    # Soft distance feather into moving regions, structural 4x silhouette-diff zones, AND outer rim
+    feather_target = moving_4x | sil_diff | outer_rim
     if feather_target.any() and feather_px > 0.0:
         dist_to_moving = distance_transform_edt(~feather_target)
         w_static = np.where(
-            eff_static_4x,
+            lock_core,
             np.clip(dist_to_moving / float(feather_px), 0.0, 1.0),
             0.0,
         ).astype(np.float32)
     else:
-        w_static = eff_static_4x.astype(np.float32)
+        w_static = lock_core.astype(np.float32)
 
-    before_l1 = _compute_static_l1(f4, eff_static_4x)
+    before_l1 = before_l1_raw if before_l1_raw > 0.0 else _compute_static_l1(f4, lock_core)
 
     if agg == "mean":
         canon_4x = f4.mean(axis=0)
@@ -452,11 +634,13 @@ def _lock_group(
         canon_4x = f4[0]
     elif agg == "medoid" or (n % 2 == 0):
         # For even N (especially N=2 or N=4), NEVER average two frames via np.median!
-        # Pick an actual single reference frame (frame 0 for N==2; L1 medoid for N>=4).
+        # Pick the best 1x-IoU frame for N==2 (or frame 0 on tie); L1 medoid for N>=4.
         if n == 2:
-            canon_4x = f4[0]
+            ious = [_frame_1x_iou(f1_list[i], reg_list[i], exclude_1x_shadow=exclude_1x_shadow) for i in range(2)]
+            best_idx = 0 if ious[0] >= ious[1] - 0.01 else 1
+            canon_4x = f4[best_idx]
         else:
-            pts = f4[:, eff_static_4x, :3]  # (N, K, 3)
+            pts = f4[:, lock_core, :3]  # (N, K, 3)
             best_idx = 0
             best_cost = float("inf")
             for i in range(n):
@@ -469,7 +653,18 @@ def _lock_group(
         canon_4x = np.median(f4, axis=0)
 
     # Premultiplied RGBA feather blending so semi-transparent edges never darken!
-    w_exp = w_static[None, :, :, None]
+    # When `splice_guard` is active on sprites with moving/outer boundaries, smoothly
+    # attenuate per-pixel lock weight across extreme luma mismatches (>55..85 luma) so
+    # an eyebrow/outline/hand pixel can never stamp a polka-dot onto smooth skin/cloth.
+    w_per_frame = np.broadcast_to(w_static[None, :, :], (n, h4, w4)).copy()
+    if splice_guard and feather_target.any():
+        c_luma = 0.299 * canon_4x[:, :, 0] + 0.587 * canon_4x[:, :, 1] + 0.114 * canon_4x[:, :, 2]
+        f_luma = 0.299 * f4[:, :, :, 0] + 0.587 * f4[:, :, :, 1] + 0.114 * f4[:, :, :, 2]
+        dl = np.abs(f_luma - c_luma[None, :, :])
+        feature_w = np.clip((85.0 - dl) / 30.0, 0.0, 1.0).astype(np.float32)
+        w_per_frame *= feature_w
+
+    w_exp = w_per_frame[:, :, :, None]
     a_c = canon_4x[None, :, :, 3:4] * (1.0 / 255.0)
     a_f = f4[:, :, :, 3:4] * (1.0 / 255.0)
     p_c = canon_4x[None, :, :, :3] * a_c
@@ -480,11 +675,57 @@ def _lock_group(
     rgb_out = np.where(a_out > 1e-4, p_out / np.maximum(a_out, 1e-4), 0.0)
     blended = np.concatenate([rgb_out, a_out * 255.0], axis=-1)
     merged = np.where(w_exp > 0.0, blended, f4)
-    out_stack = np.clip(np.rint(merged), 0.0, 255.0).astype(np.uint8)
-    after_l1 = _compute_static_l1(out_stack.astype(np.float32), eff_static_4x)
 
-    return [out_stack[i] for i in range(n)], {
-        "locked": True,
+    # Splice-tear guard: when locking against moving/outer boundaries on real sprites,
+    # reject any per-frame splice that creates a sharp seam gradient jump OR flips dark
+    # outline/hair pixels (<70 luma) into bright interior skin (>130 luma) near the edge.
+    ring_mask = (w_static > 0.05) & (w_static < 0.95)
+    near_edge = f4_all_op & (~binary_erosion(f4_all_op, iterations=max(2, int(edge_margin_px) + 2))) if has_outer_bg else np.zeros_like(f4_all_op)
+    out_frames: list[np.ndarray] = []
+    spliced_any = False
+    splice_rejected = 0
+    for i in range(n):
+        cand_f = merged[i]
+        reject = False
+        if splice_guard and feather_target.any():
+            # 1. Seam-tear gradient jump across feather boundary
+            if ring_mask.any():
+                g_before = _boundary_grad_mean(f4[i], ring_mask)
+                g_after = _boundary_grad_mean(cand_f, ring_mask)
+                if g_after > max(g_before * 1.45, g_before + 22.0):
+                    reject = True
+            # 2. High-contrast dark-outline/hair overwritten by bright skin near outer edge
+            if not reject and (lock_core & near_edge).any():
+                m_rim = lock_core & near_edge
+                l_b = 0.299 * f4[i, m_rim, 0] + 0.587 * f4[i, m_rim, 1] + 0.114 * f4[i, m_rim, 2]
+                l_a = 0.299 * canon_4x[m_rim, 0] + 0.587 * canon_4x[m_rim, 1] + 0.114 * canon_4x[m_rim, 2]
+                flipped = ((l_b < 70.0) & (l_a > 130.0)) | ((l_b > 130.0) & (l_a < 70.0))
+                if float(flipped.mean()) > 0.06 and int(flipped.sum()) >= 8:
+                    reject = True
+            # 3. Structural non-rigid pose/head warp disagreement even AFTER rigid registration
+            # (e.g. head rotated/shifted relative to torso where >9% of static core jumps >60 luma)
+            if not reject and lock_core.any():
+                lc_b = 0.299 * f4[i, lock_core, 0] + 0.587 * f4[i, lock_core, 1] + 0.114 * f4[i, lock_core, 2]
+                lc_a = 0.299 * canon_4x[lock_core, 0] + 0.587 * canon_4x[lock_core, 1] + 0.114 * canon_4x[lock_core, 2]
+                big_jump = np.abs(lc_b - lc_a) > 60.0
+                if float(big_jump.mean()) > 0.09 and int(big_jump.sum()) >= 32:
+                    reject = True
+        if reject:
+            splice_rejected += 1
+            out_frames.append(reg_list[i].copy())
+        else:
+            if not np.array_equal(np.clip(np.rint(cand_f), 0, 255).astype(np.uint8), reg_list[i]):
+                spliced_any = True
+            out_frames.append(np.clip(np.rint(cand_f), 0.0, 255.0).astype(np.uint8))
+
+    out_stack = np.stack(out_frames, axis=0).astype(np.float32)
+    after_l1 = _compute_static_l1(out_stack, lock_core)
+
+    return out_frames, {
+        "locked": bool(spliced_any or any_registered or (splice_rejected == 0)),
+        "registered": any_registered,
+        "shifts": shifts,
+        "splice_rejected": splice_rejected,
         "static_ratio": round(static_ratio, 4),
         "static_px_1x": static_px_1x,
         "before_static_l1": round(before_l1, 3),
@@ -504,14 +745,20 @@ def lock_static_pixels(
     exclude_1x_shadow: bool = True,
     skip_rigid_bob: bool = True,
     alpha_gate: int = 64,
+    pre_register: bool = True,
+    max_reg_dx: int = 6,
+    edge_margin_px: int = 3,
+    splice_guard: bool = True,
+    min_lock_l1: float = 0.0,
 ) -> tuple[list[Image.Image] | list[np.ndarray], dict[str, Any]]:
-    """Deterministic `1x`-Mask Static-Pixel Locking.
+    """Deterministic `1x`-Mask Static-Pixel Locking with pre-registration & splice-tear guard.
 
-    Computes per-pixel static mask where `1x` frames agree (`max_diff <= tol`),
-    gated by `4x` alpha intersection (`alpha >= alpha_gate`), optional 1x-shadow
-    exclusion, and rigid-body vertical-bob skip. Builds a canonical `4x` reference
-    (selecting a real single frame/medoid for even `N` to prevent ghosting) and
-    composites static pixels via premultiplied RGBA feathering into moving regions.
+    1. Rigidly pre-registers horizontal AI placement drift (`dx`, keeping `dy=0` walk-bob)
+       against the best 1x-IoU anchor in the subgroup before any pixel blending.
+    2. Protects outer `4x` silhouette rims (`edge_margin_px`) so coarse `1x` block boundaries
+       cannot overwrite dark outer outlines or hair strands with shifted interior skin.
+    3. Guards every per-frame splice against boundary seam gradient jumps and high-contrast
+       rim flips (falling back cleanly to the rigidly registered frame when unsafe).
 
     Returns `(locked_frames, stats)` preserving PIL Image vs ndarray element type.
     """
@@ -520,6 +767,8 @@ def lock_static_pixels(
     if not frames_4x:
         return [], {
             "locked": False,
+            "registered": False,
+            "shifts": [],
             "static_ratio": 0.0,
             "static_px_1x": 0,
             "before_static_l1": 0.0,
@@ -533,6 +782,8 @@ def lock_static_pixels(
     if group_size is not None and group_size >= 2 and len(arr1) >= group_size:
         out_all: list[np.ndarray] = []
         any_locked = False
+        any_reg = False
+        all_shifts: list[int] = []
         ratios, px_tot, b_l1s, a_l1s = [], 0, [], []
         for start in range(0, len(arr1), group_size):
             g_out, g_st = _lock_group(
@@ -545,8 +796,16 @@ def lock_static_pixels(
                 exclude_1x_shadow=exclude_1x_shadow,
                 skip_rigid_bob=skip_rigid_bob,
                 alpha_gate=alpha_gate,
+                pre_register=pre_register,
+                max_reg_dx=max_reg_dx,
+                edge_margin_px=edge_margin_px,
+                splice_guard=splice_guard,
+                min_lock_l1=min_lock_l1,
             )
             out_all.extend(g_out)
+            all_shifts.extend(g_st.get("shifts", [0] * len(g_out)))
+            if g_st.get("registered"):
+                any_reg = True
             if g_st["locked"]:
                 any_locked = True
                 ratios.append(g_st["static_ratio"])
@@ -555,6 +814,8 @@ def lock_static_pixels(
                 a_l1s.append(g_st["after_static_l1"])
         stats = {
             "locked": any_locked,
+            "registered": any_reg,
+            "shifts": all_shifts,
             "static_ratio": round(sum(ratios) / len(ratios), 4) if ratios else 0.0,
             "static_px_1x": px_tot,
             "before_static_l1": round(sum(b_l1s) / len(b_l1s), 3) if b_l1s else 0.0,
@@ -571,6 +832,11 @@ def lock_static_pixels(
             exclude_1x_shadow=exclude_1x_shadow,
             skip_rigid_bob=skip_rigid_bob,
             alpha_gate=alpha_gate,
+            pre_register=pre_register,
+            max_reg_dx=max_reg_dx,
+            edge_margin_px=edge_margin_px,
+            splice_guard=splice_guard,
+            min_lock_l1=min_lock_l1,
         )
 
     if return_pil:
