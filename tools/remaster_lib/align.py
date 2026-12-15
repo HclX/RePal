@@ -66,11 +66,12 @@ def compute_global_scale(
     if not ratios:
         return 1.0
 
-    ratios.sort()
-    s_global = float(ratios[len(ratios) // 2])
-    max_fit = min(max_fits)
-    if s_global > max_fit * 1.04:
-        s_global = float(max_fit)
+    # Use median ratio + median max_fit so a single outlier frame never shrinks the entire sheet;
+    # `align_frame_to_anchor` already clamps each individual frame to fit its own slot.
+    s_global = float(np.median(ratios))
+    med_fit = float(np.median(max_fits))
+    if s_global > med_fit * 1.04:
+        s_global = med_fit
     return s_global
 
 
@@ -259,6 +260,62 @@ def align_frames_global(
     return aligned, {"s_global": round(s_global, 4), "frames": per_frame_info}
 
 
+def _is_1x_shadow_pixel(arr1: np.ndarray) -> np.ndarray:
+    """Boolean mask of 1995 DOS ground-shadow pixels in a 1x RGBA frame."""
+    h = arr1.shape[0]
+    r = arr1[:, :, 0].astype(np.int16)
+    g = arr1[:, :, 1].astype(np.int16)
+    b = arr1[:, :, 2].astype(np.int16)
+    a = arr1[:, :, 3]
+    ys = np.arange(h)[:, None]
+    mx = np.maximum(np.maximum(r, g), b)
+    return (a >= 128) & (
+        ((ys >= int(h * 0.65)) & (mx < 28))
+        | ((ys >= int(h * 0.60)) & (g >= r + 3) & (g >= b + 2) & (mx < 52))
+    )
+
+
+def is_rigid_vertical_bob_pair(
+    arr1_a: np.ndarray,
+    arr1_b: np.ndarray,
+    *,
+    tol: int = 12,
+    max_dy: int = 2,
+    min_shifted_match: float = 0.72,
+    min_gain: float = 0.18,
+) -> bool:
+    """Return True if two 1x frames are virtually identical up to a rigid 1..`max_dy` px vertical bob (e.g. `mgo_196` boat)."""
+    if arr1_a.shape != arr1_b.shape or arr1_a.ndim != 3 or arr1_a.shape[2] < 4:
+        return False
+    h, w = arr1_a.shape[:2]
+    if h <= max_dy * 2 + 2 or w < 2:
+        return False
+
+    def _match_ratio(a: np.ndarray, b: np.ndarray) -> float:
+        oa = a[:, :, 3] >= 128
+        ob = b[:, :, 3] >= 128
+        union = oa | ob
+        u_cnt = int(union.sum())
+        if u_cnt < 16:
+            return 0.0
+        rgb_ok = np.abs(a[:, :, :3].astype(np.int16) - b[:, :, :3].astype(np.int16)).max(axis=2) <= int(tol)
+        same = (oa == ob) & ((~union) | rgb_ok)
+        return float(same[union].mean())
+
+    m0 = _match_ratio(arr1_a, arr1_b)
+    best_shifted = 0.0
+    for dy in range(-max_dy, max_dy + 1):
+        if dy == 0:
+            continue
+        if dy > 0:
+            m_dy = _match_ratio(arr1_a[:-dy], arr1_b[dy:])
+        else:
+            m_dy = _match_ratio(arr1_a[-dy:], arr1_b[:dy])
+        if m_dy > best_shifted:
+            best_shifted = m_dy
+    return best_shifted >= float(min_shifted_match) and (best_shifted - m0) >= float(min_gain)
+
+
 def _compute_static_l1(f4_stack: np.ndarray, static_4x: np.ndarray) -> float:
     """Mean adjacent-frame per-channel RGBA L1 diff inside `static_4x`."""
     if f4_stack.shape[0] < 2 or not static_4x.any():
@@ -278,6 +335,9 @@ def _lock_group(
     feather_px: float,
     min_static_ratio: float,
     agg: str,
+    exclude_1x_shadow: bool = True,
+    skip_rigid_bob: bool = True,
+    alpha_gate: int = 64,
 ) -> tuple[list[np.ndarray], dict[str, Any]]:
     n = len(f1_list)
     if n < 2:
@@ -300,15 +360,34 @@ def _lock_group(
             "after_static_l1": 0.0,
         }
 
+    # Skip rigid-body vertical translation (e.g. bobbing boat `mgo_196` shifted 1-2px vertically)
+    if skip_rigid_bob:
+        for i in range(n - 1):
+            if is_rigid_vertical_bob_pair(f1_list[i], f1_list[i + 1], tol=tol):
+                return [a.copy() for a in f4_list], {
+                    "locked": False,
+                    "skipped_reason": "rigid_vertical_translation",
+                    "static_ratio": 0.0,
+                    "static_px_1x": 0,
+                    "before_static_l1": 0.0,
+                    "after_static_l1": 0.0,
+                }
+
     f1 = np.stack(f1_list, axis=0).astype(np.int16)  # (N, H1, W1, 4)
     op = f1[:, :, :, 3] >= 128
-    all_op = op.all(axis=0)
-    any_op = op.any(axis=0)
+    if exclude_1x_shadow:
+        sh = np.stack([_is_1x_shadow_pixel(a) for a in f1_list], axis=0)
+        op_fg = op & (~sh)
+    else:
+        op_fg = op
+
+    all_op = op_fg.all(axis=0)
+    any_op = op_fg.any(axis=0)
     rgb_span = f1[:, :, :, :3].max(axis=0) - f1[:, :, :, :3].min(axis=0)
     max_diff = rgb_span.max(axis=2)
     static_1x = all_op & (max_diff <= int(tol))
 
-    fg_counts = op.sum(axis=(1, 2))
+    fg_counts = op_fg.sum(axis=(1, 2))
     mean_fg = float(fg_counts.mean()) if fg_counts.size else 0.0
     static_px_1x = int(static_1x.sum())
     static_ratio = static_px_1x / max(1.0, mean_fg)
@@ -336,26 +415,73 @@ def _lock_group(
             Image.fromarray(moving_1x.astype(np.uint8) * 255, "L").resize((w4, h4), Image.Resampling.NEAREST)
         ) >= 128
 
-    # Soft distance feather ONLY into moving regions (outer silhouette edge stays 100% locked!)
-    if moving_4x.any() and feather_px > 0.0:
-        dist_to_moving = distance_transform_edt(~moving_4x)
-        w_static = np.where(static_4x, np.clip(dist_to_moving / float(feather_px), 0.0, 1.0), 0.0).astype(np.float32)
-    else:
-        w_static = static_4x.astype(np.float32)
-
     f4 = np.stack(f4_list, axis=0).astype(np.float32)  # (N, H4, W4, 4)
-    before_l1 = _compute_static_l1(f4, static_4x)
+
+    # Gate static lock on 4x alpha intersection (`alpha >= alpha_gate` across ALL frames in group)
+    f4_op = f4[:, :, :, 3] >= float(alpha_gate)
+    f4_all_op = f4_op.all(axis=0)
+    f4_any_op = f4_op.any(axis=0)
+    eff_static_4x = static_4x & f4_all_op
+    if not eff_static_4x.any():
+        return [a.copy() for a in f4_list], {
+            "locked": False,
+            "static_ratio": round(static_ratio, 4),
+            "static_px_1x": static_px_1x,
+            "before_static_l1": 0.0,
+            "after_static_l1": 0.0,
+        }
+
+    # Soft distance feather ONLY into moving regions & 4x silhouette-diff zones
+    # (shared outer silhouette edges stay 100% locked!)
+    feather_target = moving_4x | (f4_any_op & (~f4_all_op))
+    if feather_target.any() and feather_px > 0.0:
+        dist_to_moving = distance_transform_edt(~feather_target)
+        w_static = np.where(
+            eff_static_4x,
+            np.clip(dist_to_moving / float(feather_px), 0.0, 1.0),
+            0.0,
+        ).astype(np.float32)
+    else:
+        w_static = eff_static_4x.astype(np.float32)
+
+    before_l1 = _compute_static_l1(f4, eff_static_4x)
 
     if agg == "mean":
         canon_4x = f4.mean(axis=0)
     elif agg == "first":
         canon_4x = f4[0]
+    elif agg == "medoid" or (n % 2 == 0):
+        # For even N (especially N=2 or N=4), NEVER average two frames via np.median!
+        # Pick an actual single reference frame (frame 0 for N==2; L1 medoid for N>=4).
+        if n == 2:
+            canon_4x = f4[0]
+        else:
+            pts = f4[:, eff_static_4x, :3]  # (N, K, 3)
+            best_idx = 0
+            best_cost = float("inf")
+            for i in range(n):
+                cost = float(np.abs(pts - pts[i : i + 1]).mean())
+                if cost < best_cost:
+                    best_cost = cost
+                    best_idx = i
+            canon_4x = f4[best_idx]
     else:
         canon_4x = np.median(f4, axis=0)
 
-    w_exp = w_static[:, :, None]
-    out_stack = np.clip(np.rint(w_exp * canon_4x[None, :, :, :] + (1.0 - w_exp) * f4), 0.0, 255.0).astype(np.uint8)
-    after_l1 = _compute_static_l1(out_stack.astype(np.float32), static_4x)
+    # Premultiplied RGBA feather blending so semi-transparent edges never darken!
+    w_exp = w_static[None, :, :, None]
+    a_c = canon_4x[None, :, :, 3:4] * (1.0 / 255.0)
+    a_f = f4[:, :, :, 3:4] * (1.0 / 255.0)
+    p_c = canon_4x[None, :, :, :3] * a_c
+    p_f = f4[:, :, :, :3] * a_f
+
+    a_out = w_exp * a_c + (1.0 - w_exp) * a_f
+    p_out = w_exp * p_c + (1.0 - w_exp) * p_f
+    rgb_out = np.where(a_out > 1e-4, p_out / np.maximum(a_out, 1e-4), 0.0)
+    blended = np.concatenate([rgb_out, a_out * 255.0], axis=-1)
+    merged = np.where(w_exp > 0.0, blended, f4)
+    out_stack = np.clip(np.rint(merged), 0.0, 255.0).astype(np.uint8)
+    after_l1 = _compute_static_l1(out_stack.astype(np.float32), eff_static_4x)
 
     return [out_stack[i] for i in range(n)], {
         "locked": True,
@@ -375,13 +501,17 @@ def lock_static_pixels(
     min_static_ratio: float = 0.25,
     group_size: int | None = None,
     agg: str = "median",
+    exclude_1x_shadow: bool = True,
+    skip_rigid_bob: bool = True,
+    alpha_gate: int = 64,
 ) -> tuple[list[Image.Image] | list[np.ndarray], dict[str, Any]]:
     """Deterministic `1x`-Mask Static-Pixel Locking.
 
     Computes per-pixel static mask where `1x` frames agree (`max_diff <= tol`),
-    builds a canonical `4x` median reference for those static pixels, and
-    composites the exact same static `4x` pixels into every frame with a soft
-    `feather_px` distance feather into moving regions.
+    gated by `4x` alpha intersection (`alpha >= alpha_gate`), optional 1x-shadow
+    exclusion, and rigid-body vertical-bob skip. Builds a canonical `4x` reference
+    (selecting a real single frame/medoid for even `N` to prevent ghosting) and
+    composites static pixels via premultiplied RGBA feathering into moving regions.
 
     Returns `(locked_frames, stats)` preserving PIL Image vs ndarray element type.
     """
@@ -412,6 +542,9 @@ def lock_static_pixels(
                 feather_px=feather_px,
                 min_static_ratio=min_static_ratio,
                 agg=agg,
+                exclude_1x_shadow=exclude_1x_shadow,
+                skip_rigid_bob=skip_rigid_bob,
+                alpha_gate=alpha_gate,
             )
             out_all.extend(g_out)
             if g_st["locked"]:
@@ -435,6 +568,9 @@ def lock_static_pixels(
             feather_px=feather_px,
             min_static_ratio=min_static_ratio,
             agg=agg,
+            exclude_1x_shadow=exclude_1x_shadow,
+            skip_rigid_bob=skip_rigid_bob,
+            alpha_gate=alpha_gate,
         )
 
     if return_pil:

@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -20,6 +21,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from remaster_lib import align, matting, metadata, packing, qc, raw_store
+import mgo_consistency
+import track_b_pipeline
 
 
 class TestMatting(unittest.TestCase):
@@ -112,6 +115,62 @@ class TestMatting(unittest.TestCase):
         self.assertGreater(halo_a, 30)
         self.assertLess(halo_a, 220)
 
+    def test_chroma_key_cell_slate_fallback_with_ref_paste_box_zero_bg_leak(self) -> None:
+        """PR #96 Critical #2 regression: narrow sprite in padded 220x140 slate cell."""
+        slate = (46, 62, 72)
+        cell = np.zeros((140, 220, 4), dtype=np.uint8)
+        cell[:, :, :3] = slate
+        cell[:, :, 3] = 255
+        # Narrow 40x100 sprite centered at paste_box = (90, 20, 40, 100)
+        cell[20:120, 90:130] = [200, 150, 90, 255]
+
+        # Tight 1x crop (10x25, fully opaque)
+        ref_1x = np.zeros((25, 10, 4), dtype=np.uint8)
+        ref_1x[:, :] = [200, 150, 90, 255]
+
+        # Verify without ref_paste_box, stretching ref_1x leaks slate background opaque
+        leaked = np.array(matting.chroma_key_cell(cell, bg_rgb=slate, ref_1x=ref_1x, bleed_radius=2))
+        bg_mask = np.ones((140, 220), dtype=bool)
+        bg_mask[20:120, 90:130] = False
+        self.assertGreater(int((leaked[bg_mask, 3] > 0).sum()), 1000)
+
+        # With exact cell-relative ref_paste_box, ZERO background pixels leak opaque!
+        clean = np.array(
+            matting.chroma_key_cell(
+                cell,
+                bg_rgb=slate,
+                ref_1x=ref_1x,
+                ref_paste_box=(90, 20, 40, 100),
+                bleed_radius=2,
+            )
+        )
+        self.assertEqual(int((clean[bg_mask, 3] > 0).sum()), 0)
+        # Sprite interior stays 100% opaque
+        self.assertTrue((clean[24:116, 94:126, 3] == 255).all())
+
+    def test_despill_and_additive_respect_ref_paste_box(self) -> None:
+        # Padded 120x80 cell with purple sprite inside paste_box=(40, 20, 40, 40)
+        ref_1x = np.full((10, 10, 4), [170, 55, 165, 255], dtype=np.uint8)
+        cell = np.zeros((80, 120, 4), dtype=np.uint8)
+        cell[20:60, 40:80] = [170, 55, 165, 255]
+        # Stray neon magenta outside paste_box must be killed, interior purple protected
+        cell[5:10, 5:10] = [255, 0, 255, 255]
+        cleaned = matting.despill_chroma_fringe(
+            cell, ref_1x=ref_1x, mode="magenta", ref_paste_box=(40, 20, 40, 40), bleed_radius=2
+        )
+        self.assertEqual(int(cleaned[7, 7, 3]), 0)
+        self.assertEqual(tuple(cleaned[40, 60]), (170, 55, 165, 255))
+
+        # Additive black VFX with faint noise outside paste_box=(40, 20, 20, 20)
+        vfx = np.zeros((80, 120, 3), dtype=np.uint8)
+        vfx[20:40, 40:60] = [255, 150, 30]
+        vfx[2:8, 2:8] = [30, 20, 15]  # faint background haze far outside ref_paste_box
+        keyed = matting.key_additive_black(
+            vfx, ref_1x=ref_1x, ref_paste_box=(40, 20, 20, 20), bleed_radius=2
+        )
+        self.assertEqual(int(keyed[4, 4, 3]), 0)
+        self.assertGreaterEqual(int(keyed[30, 50, 3]), 245)
+
 
 class TestPacking(unittest.TestCase):
     def test_choose_grid_enforces_cols_divisible_by_3_for_12_frames(self) -> None:
@@ -185,6 +244,59 @@ class TestPacking(unittest.TestCase):
             self.assertIsNotNone(loaded)
             self.assertEqual(loaded.size, (192, 188))
 
+    def test_embed_ref_in_cell_canvas_and_clamping(self) -> None:
+        ref = Image.new("RGBA", (10, 20), (180, 90, 40, 255))
+        emb = packing.embed_ref_in_cell_canvas(ref, (100, 80), (30, 15, 40, 50))
+        arr = np.array(emb, dtype=np.uint8)
+        self.assertEqual(arr.shape, (80, 100, 4))
+        self.assertTrue((arr[15:65, 30:70, 3] == 255).all())
+        self.assertEqual(int(arr[0, 0, 3]), 0)
+        self.assertEqual(int(arr[79, 99, 3]), 0)
+
+        # Partial overhang / negative coordinates clamp cleanly without raising
+        emb_clip = packing.embed_ref_in_cell_canvas(ref, (60, 60), (-10, 40, 30, 30))
+        arr_c = np.array(emb_clip, dtype=np.uint8)
+        self.assertTrue((arr_c[40:60, 0:20, 3] == 255).all())
+        self.assertEqual(int(arr_c[0, 0, 3]), 0)
+        self.assertEqual(int(arr_c[50, 25, 3]), 0)
+
+    def test_save_ui_frames_monolithic_saves_once(self) -> None:
+        """PR #96 Moderate #9 regression: monolithic UI atlas saves ONCE instead of O(N^2) times."""
+        with tempfile.TemporaryDirectory() as td:
+            ui_dir = Path(td) / "ui"
+            ui_dir.mkdir(parents=True)
+            ui_meta = {
+                "w": 32,
+                "h": 16,
+                "frames": [[0, 0, 8, 8], [8, 0, 8, 8], [16, 0, 8, 8], [24, 0, 8, 8]],
+                "split": False,
+            }
+            (ui_dir / "rgm.json").write_text(json.dumps(ui_meta), encoding="utf-8")
+            colors = [(220, 40, 40, 255), (40, 220, 40, 255), (40, 40, 220, 255), (220, 220, 40, 255)]
+            batch = [(i, Image.new("RGBA", (32, 32), col)) for i, col in enumerate(colors)]
+
+            orig_save = Image.Image.save
+            save_calls = []
+
+            def _counting_save(self_im, fp, *args, **kwargs):
+                save_calls.append(str(fp))
+                return orig_save(self_im, fp, *args, **kwargs)
+
+            with mock.patch.object(Image.Image, "save", _counting_save):
+                paths = packing.save_ui_frames(
+                    ui_dir, "rgm", batch, tier="4x", meta=ui_meta, lossless=False, quality=94
+                )
+
+            self.assertEqual(len(save_calls), 1, f"Expected 1 monolithic save, got {len(save_calls)}")
+            self.assertEqual(len(paths), 1)
+            self.assertTrue((ui_dir / "rgm_4x.webp").is_file())
+            for i, col in enumerate(colors):
+                loaded = packing.load_ui_frame(ui_dir, "rgm", i, tier="4x", meta=ui_meta)
+                self.assertIsNotNone(loaded)
+                self.assertEqual(loaded.size, (32, 32))
+                px = loaded.getpixel((16, 16))
+                self.assertLess(max(abs(px[c] - col[c]) for c in range(3)), 10)
+
 
 class TestAlignAndStaticLock(unittest.TestCase):
     def test_global_scale_prevents_per_frame_bounce(self) -> None:
@@ -253,6 +365,110 @@ class TestAlignAndStaticLock(unittest.TestCase):
         for i, im in enumerate(locked):
             px = tuple(np.array(im)[32, 52, :3])
             self.assertEqual(px, arm_colors[i])
+
+    def test_compute_global_scale_ignores_single_outlier_frame(self) -> None:
+        """PR #96 Moderate #6 regression: one outlier frame must not shrink s_global for the sheet."""
+        items = [
+            {"ai_w": 40, "ai_h": 80, "t_w": 40, "t_h": 80, "slot_w": 48, "slot_h": 96}
+            for _ in range(5)
+        ]
+        # Outlier frame 4x too large -> max_fit = 0.24
+        items.append({"ai_w": 200, "ai_h": 240, "t_w": 40, "t_h": 80, "slot_w": 48, "slot_h": 96})
+        s_global = align.compute_global_scale(items)
+        self.assertAlmostEqual(s_global, 1.0, delta=0.01)
+
+        # End-to-end align_frames_global keeps the 5 normal frames at 1.0x and clamps only the outlier
+        refs = []
+        ais = []
+        for i in range(6):
+            r1 = np.zeros((24, 12, 4), dtype=np.uint8)
+            r1[2:22, 1:11] = [100, 120, 140, 255]  # target 4x bbox: 40x80 inside 48x96 slot
+            refs.append(Image.fromarray(r1, "RGBA"))
+            if i < 5:
+                ai = np.zeros((96, 48, 4), dtype=np.uint8)
+                ai[8:88, 4:44] = [100, 120, 140, 255]  # 40x80 -> ratio 1.0
+            else:
+                ai = np.zeros((250, 210, 4), dtype=np.uint8)
+                ai[5:245, 5:205] = [100, 120, 140, 255]  # huge outlier 200x240
+            ais.append(Image.fromarray(ai, "RGBA"))
+
+        _, info = align.align_frames_global(ais, refs, scale_factor=4)
+        self.assertAlmostEqual(info["s_global"], 1.0, delta=0.02)
+        for f in info["frames"][:5]:
+            self.assertAlmostEqual(f["scale"], 1.0, delta=0.02)
+        self.assertLess(info["frames"][5]["scale"], 0.30)
+
+    def test_lock_static_pixels_even_n_no_ghosting_premul_and_bob_skip(self) -> None:
+        """PR #96 Moderate #7 + Wave 2: even-N medoid/frame0, premultiplied feather, 4x alpha gate, bob skip."""
+        # 1. Even N=2: must pick frame 0 verbatim (NEVER 50/50 average ghosting!)
+        f1 = [np.zeros((16, 16, 4), dtype=np.uint8) for _ in range(2)]
+        for a in f1:
+            a[2:14, 2:14] = [120, 120, 120, 255]
+        f4_a = np.zeros((64, 64, 4), dtype=np.uint8)
+        f4_b = np.zeros((64, 64, 4), dtype=np.uint8)
+        f4_a[8:56, 8:56] = [200, 200, 200, 255]
+        f4_b[8:56, 8:56] = [40, 40, 40, 255]
+        locked2, st2 = align.lock_static_pixels(f1, [f4_a, f4_b], tol=10, feather_px=2.0)
+        self.assertTrue(st2["locked"])
+        # Exact frame 0 value (200), NOT averaged 120!
+        self.assertEqual(int(locked2[0][32, 32, 0]), 200)
+        self.assertEqual(int(locked2[1][32, 32, 0]), 200)
+
+        # 2. Even N=4: medoid picks actual inlier frame (not average with outlier!)
+        f1_4 = [f1[0].copy() for _ in range(4)]
+        vals = [180, 182, 179, 20]  # 3 clustered inliers + 1 wild outlier
+        f4_4 = []
+        for v in vals:
+            im = np.zeros((64, 64, 4), dtype=np.uint8)
+            im[8:56, 8:56] = [v, v, v, 255]
+            f4_4.append(im)
+        locked4, st4 = align.lock_static_pixels(f1_4, f4_4, tol=10, feather_px=0.0)
+        self.assertTrue(st4["locked"])
+        self.assertIn(int(locked4[3][32, 32, 0]), (179, 180, 182))
+
+        # 3. Premultiplied RGBA feathering + 4x alpha intersection gate
+        # Static 1x torso [2:14, 2:10], moving arm [6:10, 10:14];
+        # On boundary col x=39 (inside static_4x, 1px from moving_4x at x=40),
+        # give frame 0 alpha=255 and frame 1 alpha=80 with identical bright RGB (240, 200, 160).
+        # Under premultiplied blending RGB stays (240, 200, 160) (zero darkening!).
+        f1_p = []
+        for col in ((220, 40, 40), (40, 40, 220)):
+            a1 = np.zeros((16, 16, 4), dtype=np.uint8)
+            a1[2:14, 2:10] = [240, 200, 160, 255]
+            a1[6:10, 10:14] = [*col, 255]
+            f1_p.append(a1)
+        p0 = np.zeros((64, 64, 4), dtype=np.uint8)
+        p1 = np.zeros((64, 64, 4), dtype=np.uint8)
+        p0[8:56, 8:40] = [240, 200, 160, 255]
+        p1[8:56, 8:40] = [240, 200, 160, 255]
+        # Semi-transparent edge on frame 1 at feather zone x=39
+        p1[24:40, 39] = [240, 200, 160, 80]
+        # 4x silhouette difference: frame 0 has alpha=255 at x=8, frame 1 has alpha=0 at x=8
+        p1[8:56, 8] = [0, 0, 0, 0]
+        p0[24:40, 40:56] = [220, 40, 40, 255]
+        p1[24:40, 40:56] = [40, 40, 220, 255]
+        lp, stp = align.lock_static_pixels(f1_p, [p0, p1], tol=10, feather_px=2.0)
+        self.assertTrue(stp["locked"])
+        # Semi-transparent feathered pixel did NOT darken
+        self.assertEqual(tuple(lp[1][30, 39, :3]), (240, 200, 160))
+        # 4x alpha intersection gate preserved frame 1's transparent x=8 and frame 0's opaque x=8
+        self.assertEqual(int(lp[1][30, 8, 3]), 0)
+        self.assertEqual(int(lp[0][30, 8, 3]), 255)
+
+        # 4. Rigid vertical bobbing (1px vertical translation like mgo_196 boat) -> skipped!
+        boat0 = np.zeros((20, 30, 4), dtype=np.uint8)
+        for y in range(6, 15):
+            # Striped hull so dy=0 has low match while dy=+1 has 100% match
+            c = 80 if (y % 2 == 0) else 190
+            boat0[y, 4:26] = [c, c // 2, 40, 255]
+        boat1 = np.zeros_like(boat0)
+        boat1[7:16, 4:26] = boat0[6:15, 4:26]
+        b4_0 = np.repeat(np.repeat(boat0, 4, axis=0), 4, axis=1)
+        b4_1 = np.repeat(np.repeat(boat1, 4, axis=0), 4, axis=1)
+        locked_b, st_b = align.lock_static_pixels([boat0, boat1], [b4_0, b4_1], tol=12)
+        self.assertFalse(st_b["locked"])
+        self.assertEqual(st_b.get("skipped_reason"), "rigid_vertical_translation")
+        self.assertTrue(np.array_equal(locked_b[1], b4_1))
 
 
 class TestRawStoreAndMetadata(unittest.TestCase):
@@ -486,6 +702,313 @@ class TestQCGatesAndRepair(unittest.TestCase):
             sources = [e["source"] for e in cam_res["out_of_bounds_events"]]
             self.assertTrue(any("ride_npc_to" in s for s in sources))
             self.assertFalse(any("party_set_pos(50,90" in s for s in sources))
+
+    def test_a0_bright_pct_excludes_voronoi_bleed_ring_for_white_robe_sprite(self) -> None:
+        """PR #96 Critical #3 regression: white-robe sprite + voronoi_alpha_bleed(r=2) -> 0.0% & 100/100 PASS."""
+        # White-robe sprite (luma ~ 238) on 16x24 (1x) / 64x96 (4x)
+        im1 = np.zeros((24, 16, 4), dtype=np.uint8)
+        im1[4:20, 4:12] = [242, 238, 234, 255]
+        im4 = np.zeros((96, 64, 4), dtype=np.uint8)
+        im4[16:80, 16:48] = [242, 238, 234, 255]
+        im4_bled = matting.voronoi_alpha_bleed(im4, radius=2)
+
+        # Verify 2px Voronoi ring really has bright RGB with a==0 (prevents black halos)
+        self.assertEqual(tuple(im4_bled[15, 32]), (242, 238, 234, 0))
+        self.assertEqual(tuple(im4_bled[14, 32]), (242, 238, 234, 0))
+        # Gate 1 must ignore the <=2px bleed ring and report 0.0%
+        self.assertEqual(qc.compute_a0_bright_pct(im4_bled, bleed_radius=2), 0.0)
+
+        meta = {"id": 42, "w": 16, "h": 24, "frames": [[0, 0, 16, 24]], "hdTrackB": True}
+        res = qc.audit_sprite_images(
+            "mgo", 42, Image.fromarray(im1, "RGBA"), Image.fromarray(im4_bled, "RGBA"), meta
+        )
+        self.assertEqual(res["a0_bright_pct"], 0.0)
+        self.assertTrue(res["gates"]["a0_bright"])
+        self.assertEqual(res["score"], 100)
+        self.assertEqual(res["status"], "pass")
+
+        # Stray bright a==0 pixels BEYOND radius=2 MUST still fail Gate 1
+        im4_polluted = im4_bled.copy()
+        im4_polluted[0:10, 0:10] = [255, 255, 255, 0]
+        self.assertGreater(qc.compute_a0_bright_pct(im4_polluted, bleed_radius=2), 0.5)
+
+    def test_adjacent_zero_gutter_frames_do_not_bleed_across_boundary(self) -> None:
+        """PR #96 Moderate #5 regression: 0px-gutter frames must not bleed RGB across frame borders."""
+        with tempfile.TemporaryDirectory() as td:
+            assets = Path(td) / "assets"
+            mgo_dir = assets / "graphics" / "mgo"
+            mgo_dir.mkdir(parents=True)
+
+            # Two 16x16 (1x) frames packed tightly at x=0 and x=16 (0px gutter!)
+            frames = [[0, 0, 16, 16], [16, 0, 16, 16]]
+            im1 = np.zeros((16, 32, 4), dtype=np.uint8)
+            im1[2:14, 8:16] = [230, 30, 30, 255]    # Frame 0 touches right border x=15
+            im1[2:14, 24:30] = [30, 60, 220, 255]   # Frame 1 leaves left border x=16..23 empty
+
+            im4 = np.repeat(np.repeat(im1, 4, axis=0), 4, axis=1)
+            Image.fromarray(im1, "RGBA").save(mgo_dir / "mgo_005_1x.webp", format="WEBP", lossless=True, exact=True)
+            Image.fromarray(im4, "RGBA").save(mgo_dir / "mgo_005_4x.webp", format="WEBP", lossless=True, exact=True)
+            (mgo_dir / "mgo_005.json").write_text(
+                json.dumps({"id": 5, "w": 32, "h": 16, "frames": frames, "hdTrackB": True}),
+                encoding="utf-8",
+            )
+
+            qc.repair_mgo_deterministic(5, assets_root=assets, dry_run=False, sprite_frames=0)
+            repaired = np.array(Image.open(mgo_dir / "mgo_005_4x.webp").convert("RGBA"), dtype=np.uint8)
+            # Frame 1's left-edge pixels (x=64, 65) right next to Frame 0's red x=63 MUST remain (0,0,0,0)!
+            self.assertTrue((repaired[8:56, 64:66] == 0).all())
+
+    def test_repair_mgo_deterministic_locks_mixed_dim_directional_subgroups(self) -> None:
+        """Wave 2 refinement: lock same-dim same-direction subgroups without crossing directions."""
+        with tempfile.TemporaryDirectory() as td:
+            assets = Path(td) / "assets"
+            mgo_dir = assets / "graphics" / "mgo"
+            mgo_dir.mkdir(parents=True)
+
+            # 12-frame 4x3 directional MGO: dirs 0..2 are 12x16, dir 3 is 12x18 (mixed height!)
+            frames = []
+            x_cur = 0
+            for i in range(12):
+                fh = 16 if i < 9 else 18
+                frames.append([x_cur, 0, 12, fh])
+                x_cur += 12
+            im1 = np.zeros((18, x_cur, 4), dtype=np.uint8)
+            im4 = np.zeros((72, x_cur * 4, 4), dtype=np.uint8)
+            dir_colors = [(180, 60, 60), (60, 120, 75), (60, 60, 180), (180, 160, 50)]
+            rng = np.random.default_rng(11)
+            for i, (fx, fy, fw, fh) in enumerate(frames):
+                d = i // 3
+                col = np.array(dir_colors[d], dtype=np.int16)
+                im1[2:14, fx + 2:fx + 10, :3] = col
+                im1[2:14, fx + 2:fx + 10, 3] = 255
+                # Boiling noise in 4x
+                noise = rng.integers(-30, 31, size=(48, 32, 3))
+                im4[8:56, fx * 4 + 8:fx * 4 + 40, :3] = np.clip(col + noise, 0, 255)
+                im4[8:56, fx * 4 + 8:fx * 4 + 40, 3] = 255
+
+            Image.fromarray(im1, "RGBA").save(mgo_dir / "mgo_013_1x.webp", format="WEBP", lossless=True, exact=True)
+            Image.fromarray(im4, "RGBA").save(mgo_dir / "mgo_013_4x.webp", format="WEBP", lossless=True, exact=True)
+            (mgo_dir / "mgo_013.json").write_text(
+                json.dumps({"id": 13, "w": x_cur, "h": 18, "frames": frames, "hdTrackB": True}),
+                encoding="utf-8",
+            )
+
+            res = qc.repair_mgo_deterministic(13, assets_root=assets, dry_run=False, sprite_frames=3)
+            self.assertTrue(res["lock_stats"]["locked"])
+            self.assertGreater(res["before"]["static_l1_mean"], 15.0)
+            self.assertLess(res["after"]["static_l1_mean"], 1.0)
+            self.assertEqual(res["after"]["status"], "pass")
+
+            # Verify each direction retained its own distinct color (no cross-direction bleed!)
+            repaired = np.array(Image.open(mgo_dir / "mgo_013_4x.webp").convert("RGBA"), dtype=np.uint8)
+            for d, expected_rgb in enumerate(dir_colors):
+                fx = frames[d * 3][0]
+                mean_rgb = repaired[16:48, fx * 4 + 12:fx * 4 + 36, :3].mean(axis=(0, 1))
+                self.assertLess(float(np.abs(mean_rgb - np.array(expected_rgb)).max()), 20.0)
+
+    def test_qc_baseline_jitter_hard_fail_and_no_empty_ious_shortcut(self) -> None:
+        """PR #96 Moderate #8 regressions: baseline_jitter hard_fail & no empty-ious pass/100 shortcut."""
+        # 1. Pure baseline_jitter > 24 with scale_ratio == 1.0 & good IoU/color -> hard FAIL!
+        frames = [[0, 0, 20, 40], [20, 0, 20, 40]]
+        im1 = np.zeros((40, 40, 4), dtype=np.uint8)
+        im1[10:36, 4:16] = [120, 100, 80, 255]
+        im1[10:36, 24:36] = [120, 100, 80, 255]
+        im4 = np.zeros((160, 160, 4), dtype=np.uint8)
+        # Same exact height (104px -> scale_ratio == 1.0), but frame 1 shifted up by 30px!
+        im4[40:144, 16:64] = [120, 100, 80, 255]
+        im4[10:114, 96:144] = [120, 100, 80, 255]
+        meta = {"id": 8, "w": 40, "h": 40, "frames": frames, "hdTrackB": True}
+        res_jit = qc.audit_sprite_images("mgo", 8, Image.fromarray(im1, "RGBA"), Image.fromarray(im4, "RGBA"), meta, sprite_frames=0)
+        self.assertAlmostEqual(res_jit["scale_ratio_max"], 1.0, delta=0.02)
+        self.assertGreater(res_jit["baseline_jitter_px"], 24)
+        self.assertEqual(res_jit["status"], "fail")
+
+        # 2. Empty 1x (`ious == []`) MUST still evaluate a0_bright, chroma_leak, and metadata_parity!
+        im1_tiny = np.zeros((16, 16, 4), dtype=np.uint8)
+        im1_tiny[0:2, 0:2] = [100, 100, 100, 255]  # only 4 px (< 8) -> `ious` is empty!
+        im4_bad = np.zeros((64, 64, 4), dtype=np.uint8)
+        im4_bad[:, :, :3] = 250  # 100% bright stale a==0!
+        im4_bad[:, :, 3] = 0
+        im4_bad[10:20, 10:20] = [255, 0, 255, 255]  # neon magenta chroma leak!
+        meta_bad = {"id": 9, "w": 16, "h": 16, "frames": [[0, 0, 16, 16]], "hdTrackB": False}
+        res_empty = qc.audit_sprite_images("mgo", 9, Image.fromarray(im1_tiny, "RGBA"), Image.fromarray(im4_bad, "RGBA"), meta_bad)
+        self.assertNotEqual(res_empty["status"], "pass")
+        self.assertLess(res_empty["score"], 100)
+        self.assertFalse(res_empty["gates"]["a0_bright"])
+        self.assertFalse(res_empty["gates"]["metadata_parity"])
+        self.assertTrue(any(r.startswith("a0_bright:") for r in res_empty["reasons"]))
+        self.assertTrue(any(r.startswith("chroma_leak:") for r in res_empty["reasons"]))
+        self.assertIn("meta:missing_hdTrackB", res_empty["reasons"])
+
+    def test_qc_excludes_cross_direction_boundaries_in_static_l1(self) -> None:
+        """Wave 2 refinement: 4-dir NPCs never fail static_l1 across facing direction boundaries."""
+        # 4-frame standing NPC (sprite_frames=1): 4 different facing directions with distinct colors
+        frames4 = [[i * 16, 0, 16, 32] for i in range(4)]
+        im1_4 = np.zeros((32, 64, 4), dtype=np.uint8)
+        im4_4 = np.zeros((128, 256, 4), dtype=np.uint8)
+        # Share a common 1x torso color (~30% overlap) while 4x has distinct directional details
+        dir_4x = [(200, 80, 60), (60, 180, 90), (70, 90, 210), (190, 170, 50)]
+        for i in range(4):
+            im1_4[6:26, i * 16 + 4:i * 16 + 12] = [110, 110, 110, 255]
+            im4_4[24:104, i * 64 + 16:i * 64 + 48] = [*dir_4x[i], 255]
+        meta4 = {"id": 40, "w": 64, "h": 32, "frames": frames4, "hdTrackB": True}
+
+        res_dir = qc.audit_sprite_images(
+            "mgo", 40, Image.fromarray(im1_4, "RGBA"), Image.fromarray(im4_4, "RGBA"), meta4, sprite_frames=1
+        )
+        self.assertEqual(res_dir["static_l1_mean"], 0.0)
+        self.assertTrue(res_dir["gates"]["static_flicker"])
+
+        # Non-directional prop (sprite_frames=0) with same boiling frames MUST still be flagged!
+        res_prop = qc.audit_sprite_images(
+            "mgo", 40, Image.fromarray(im1_4, "RGBA"), Image.fromarray(im4_4, "RGBA"), meta4, sprite_frames=0
+        )
+        self.assertGreater(res_prop["static_l1_mean"], 32.0)
+        self.assertFalse(res_prop["gates"]["static_flicker"])
+
+    def test_mgo_consistency_eff_shadow_stripped_respects_ai_repainted_shadow(self) -> None:
+        """PR #96 Moderate #8 regression: honest shadowStripped when AI paints shadow back."""
+        # 1x had shadow, AI painted shadow back -> MUST write False!
+        self.assertFalse(
+            mgo_consistency.resolve_eff_shadow_stripped(True, {"shadow_px_1x": 45, "shadow_stripped": False})
+        )
+        # 1x had shadow, AI cleanly omitted it -> True
+        self.assertTrue(
+            mgo_consistency.resolve_eff_shadow_stripped(True, {"shadow_px_1x": 45, "shadow_stripped": True})
+        )
+        # 1x had no detectable shadow -> fall back to layout flag
+        self.assertTrue(
+            mgo_consistency.resolve_eff_shadow_stripped(True, {"shadow_px_1x": 0, "shadow_stripped": False})
+        )
+        self.assertFalse(
+            mgo_consistency.resolve_eff_shadow_stripped(False, {"shadow_px_1x": 0, "shadow_stripped": False})
+        )
+
+    def test_chained_overlap_canvas_defaults_and_self_exclusion(self) -> None:
+        """PR #96 Critical #4 regression: --chained must NOT load maps_hd by default or paste self."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            gfx = root / "graphics"
+            mdir = gfx / "maps_hd" / "map_001"
+            mdir.mkdir(parents=True)
+            work_dir = root / "work"
+            work_dir.mkdir(parents=True)
+
+            # Create an existing baked maps_hd/map_001 with chunks at (0,0) and (700, 0)
+            c0 = np.full((256, 256, 4), [90, 140, 190, 255], dtype=np.uint8)
+            c1 = np.full((256, 256, 4), [190, 120, 80, 255], dtype=np.uint8)
+            Image.fromarray(c0, "RGBA").save(mdir / "r0.webp", format="WEBP", lossless=True)
+            Image.fromarray(c1, "RGBA").save(mdir / "r1.webp", format="WEBP", lossless=True)
+            (mdir / "meta.json").write_text(
+                json.dumps({
+                    "mapId": 1,
+                    "scale": 4,
+                    "rooms": [
+                        {"name": "r0", "file": "r0.webp", "x": 0, "y": 0, "w": 64, "h": 64},
+                        {"name": "r1", "file": "r1.webp", "x": 700, "y": 0, "w": 64, "h": 64},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(track_b_pipeline, "GFX", gfx):
+                # 1. Default preserve_existing=False -> valid_2x MUST be 0% even though map_001 exists!
+                _, valid_def = track_b_pipeline._build_chained_overlap_canvas_2x(1, work_dir)
+                self.assertEqual(int(valid_def.sum()), 0)
+
+                # 2. preserve_existing=True with exclude_bbox_1x=(0, 0, 688, 384):
+                #    inside exclude_bbox_1x MUST be 0, outside (at x=700) MUST be valid!
+                _, valid_pres = track_b_pipeline._build_chained_overlap_canvas_2x(
+                    1,
+                    work_dir,
+                    preserve_existing=True,
+                    exclude_bbox_1x=(0, 0, 688, 384),
+                )
+                self.assertEqual(int(valid_pres[0:384 * 2, 0:688 * 2].sum()), 0)
+                self.assertGreater(int(valid_pres[0:64 * 2, 700 * 2:764 * 2].sum()), 0)
+
+                # 3. prepare_chained_map_patch seeds neighbor p01 overlap while NEVER pasting p02 onto itself!
+                p01_in = work_dir / "p01_in.png"
+                p02_in = work_dir / "p02_in.png"
+                Image.new("RGB", (1376, 768), (50, 50, 50)).save(p01_in)
+                Image.new("RGB", (1376, 768), (60, 60, 60)).save(p02_in)
+
+                p01_ai = work_dir / "p01_ai.png"
+                p02_ai = work_dir / "p02_ai.png"
+                Image.new("RGB", (1376, 768), (20, 200, 40)).save(p01_ai)   # neighbor green
+                Image.new("RGB", (1376, 768), (220, 20, 20)).save(p02_ai)   # p02's own old red roll!
+
+                islands = [{
+                    "island_id": 1,
+                    "bbox_1x": [0, 0, 1280, 384],
+                    "patches": [
+                        {"key": "map001_isl1_p01", "box_1x": [0, 0, 688, 384], "input_path": str(p01_in)},
+                        {"key": "map001_isl1_p02", "box_1x": [592, 0, 688, 384], "input_path": str(p02_in)},
+                    ],
+                }]
+                (work_dir / "map_001_islands.json").write_text(json.dumps(islands), encoding="utf-8")
+                (work_dir / "ai_outputs.json").write_text(
+                    json.dumps({"map001_isl1_p01": str(p01_ai), "map001_isl1_p02": str(p02_ai)}),
+                    encoding="utf-8",
+                )
+
+                track_b_pipeline.prepare_chained_map_patch(1, "map001_isl1_p02", work_dir)
+                out_p02 = np.array(Image.open(p02_in).convert("RGB"), dtype=np.uint8)
+                # Left overlap strip [0..(688-592)*2 = 0..192] got neighbor p01's green!
+                self.assertEqual(tuple(out_p02[100, 50]), (20, 200, 40))
+                # Right non-overlapping body [200..1376] stayed original 1x gray (60,60,60), NEVER p02's own red!
+                self.assertEqual(tuple(out_p02[100, 600]), (60, 60, 60))
+
+    def test_bfs_skips_outgoing_doorway_party_set_pos(self) -> None:
+        """Wave 2 refinement: BFS must skip outgoing doorway party_set_pos before scene_change."""
+        with tempfile.TemporaryDirectory() as td:
+            maps_bin = Path(td)
+            # Build 128x64x2x4 map_099.bin: ALL tiles blocked EXCEPT two disconnected islands:
+            # - Playable island around (tx=10..12, ty=10..12)
+            # - Exterior "sea" around (tx=50..54, ty=90..94) targeted by an outgoing doorway teleport!
+            arr = np.zeros((128, 64, 2, 4), dtype=np.uint8)
+            arr[:, :, :, 1] = 0x20  # blocked everywhere
+            arr[10:13, 10:13, :, 1] = 0x00  # genuine playable island
+            arr[90:95, 50:55, :, 1] = 0x00  # exterior sea (unreachable except via outgoing teleport bug!)
+            (maps_bin / "map_099.bin").write_bytes(arr.tobytes())
+
+            scenes = [{"id": 99, "name": "TestMap", "map_id": 99, "script_enter": "", "event_start": 1, "event_end": 1}]
+            events = [{
+                "id": 1,
+                "x": 11 * 32,
+                "y": 11 * 16,
+                "state": 1,
+                "vanish_time": 0,
+                "sprite_id": 0,
+                "trigger_mode": 4,
+                "script_trigger": "s_door_out",
+                "script_auto": "",
+            }]
+            all_scripts = {
+                "s_enter_99": [
+                    {"op": "party_set_pos", "x": 11, "y": 11},
+                    {"op": "scene_change", "scene_id": 99},
+                ],
+                "s_door_out": [
+                    {"op": "party_set_pos", "x": 52, "y": 92},
+                    {"op": "scene_change", "scene_id": 100},
+                ],
+            }
+
+            with mock.patch.object(track_b_pipeline, "MAPS_BIN", maps_bin):
+                vis, _, _ = track_b_pipeline.compute_reachable_walkable_and_events(
+                    99, scenes, events, all_scripts
+                )
+
+            self.assertIn((11, 11, 0), vis)
+            # Exterior sea tiles MUST NOT be visited!
+            self.assertFalse(any(ty >= 90 for ty, _, _ in vis))
+
+    def test_gitignore_includes_raw_store(self) -> None:
+        """PR #96 Moderate #10 regression: .raw_store/ must be listed in .gitignore."""
+        gitignore = (TOOLS_DIR.parent / ".gitignore").read_text(encoding="utf-8")
+        lines = [ln.strip() for ln in gitignore.splitlines()]
+        self.assertTrue(any(ln in (".raw_store/", "/.raw_store/") for ln in lines))
 
 
 if __name__ == "__main__":

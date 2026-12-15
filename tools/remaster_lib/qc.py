@@ -15,7 +15,7 @@ similarity, chroma fringe leak, border-box leak) PLUS 6 new hard gates:
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import Counter, deque
 import json
 import math
 import os
@@ -26,9 +26,10 @@ from typing import Any, Sequence
 
 import numpy as np
 from PIL import Image
+from scipy.ndimage import distance_transform_edt
 import yaml
 
-from .align import lock_static_pixels
+from .align import is_rigid_vertical_bob_pair, lock_static_pixels
 from .matting import despill_chroma_fringe, voronoi_alpha_bleed
 from .metadata import detect_shadow_stripped, update_atlas_metadata
 from .packing import (
@@ -46,20 +47,154 @@ def _default_assets(assets_root: Path | str | None) -> Path:
     return Path(assets_root) if assets_root is not None else DEFAULT_ASSETS_ROOT
 
 
-def compute_a0_bright_pct(im: Image.Image | np.ndarray) -> float:
-    """Percentage of transparent (`a == 0`) pixels with bright stale RGB (`luma > 180`)."""
+def compute_a0_bright_pct(im: Image.Image | np.ndarray, bleed_radius: int = 2) -> float:
+    """Percentage of far transparent (`a == 0`, beyond `bleed_radius` of visible pixels) with bright stale RGB (`luma > 180`).
+
+    Excludes the intentional Voronoi alpha-bleed ring within Euclidean distance
+    `<= bleed_radius` of any visible (`a > 0`) pixel so clean bright/white-robe
+    sprites bled with `voronoi_alpha_bleed(radius=2)` score 0.0%.
+    """
     arr = np.array(im.convert("RGBA"), dtype=np.uint8) if isinstance(im, Image.Image) else np.asarray(im, dtype=np.uint8)
     a0 = arr[:, :, 3] == 0
     a0_tot = int(a0.sum())
     if a0_tot == 0:
         return 0.0
+
+    if bleed_radius > 0 and (~a0).any():
+        dist = distance_transform_edt(a0)
+        far_a0 = a0 & (dist > float(bleed_radius))
+    else:
+        far_a0 = a0
+
+    far_tot = int(far_a0.sum())
+    if far_tot == 0:
+        return 0.0
+
     luma = (
         0.299 * arr[:, :, 0].astype(np.float32)
         + 0.587 * arr[:, :, 1].astype(np.float32)
         + 0.114 * arr[:, :, 2].astype(np.float32)
     )
-    a0_bright = int((a0 & (luma > 180.0)).sum())
-    return (a0_bright * 100.0) / float(a0_tot)
+    a0_bright = int((far_a0 & (luma > 180.0)).sum())
+    return (a0_bright * 100.0) / float(far_tot)
+
+
+_EVENTS_SPRITE_FRAMES_CACHE: dict[Path, dict[int, int]] = {}
+
+
+def _lookup_mgo_sprite_frames(asset_id: int, assets_root: Path) -> int | None:
+    """Look up `EventObject.sprite_frames` for an MGO sprite from `data/events.yaml` (cached per `assets_root`)."""
+    ev_path = (assets_root / "data" / "events.yaml").resolve()
+    if not ev_path.is_file():
+        return None
+    table = _EVENTS_SPRITE_FRAMES_CACHE.get(ev_path)
+    if table is None:
+        raw = yaml.safe_load(ev_path.read_text(encoding="utf-8"))
+        events = raw.get("events", raw) if isinstance(raw, dict) else raw
+        per_mid: dict[int, list[int]] = {}
+        for ev in events or []:
+            if not isinstance(ev, dict):
+                continue
+            mid = int(ev.get("sprite_id") or 0)
+            if mid > 0:
+                per_mid.setdefault(mid, []).append(int(ev.get("sprite_frames") or 0))
+        table = {}
+        for mid, vals in per_mid.items():
+            pos = [v for v in vals if v > 0]
+            if pos:
+                cnt = Counter(pos)
+                table[mid] = max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0]
+            else:
+                table[mid] = 0
+        _EVENTS_SPRITE_FRAMES_CACHE[ev_path] = table
+    return table.get(int(asset_id))
+
+
+def infer_mgo_frame_groups(
+    logical_1x: Sequence[np.ndarray | None],
+    *,
+    category: str = "mgo",
+    sprite_frames: int | None = None,
+) -> list[list[int]]:
+    """Partition sprite frame indices into same-direction temporal groups.
+
+    Prevents cross-direction boundaries (e.g., 4-dir standing NPCs `4f`, `8f` 4x2,
+    `12f` 4x3, `16f` 4x4) from being compared in `static_l1` or locked together,
+    while keeping non-directional animated props comparing consecutive frames.
+    """
+    n = len(logical_1x)
+    if n == 0:
+        return []
+    if category != "mgo" or n < 2:
+        return [list(range(n))]
+
+    if sprite_frames is not None:
+        sf = int(sprite_frames)
+        if sf <= 0:
+            return [list(range(n))]
+        if n >= 4 * sf:
+            groups = [list(range(d * sf, (d + 1) * sf)) for d in range(4)]
+            if n > 4 * sf:
+                groups.append(list(range(4 * sf, n)))
+            return groups
+
+    def _pair_overlap(i: int, j: int) -> float | None:
+        a, b = logical_1x[i], logical_1x[j]
+        if a is None or b is None or a.size == 0 or b.size == 0 or a.shape != b.shape:
+            return None
+        oa = ~_is_1x_shadow_mask(a)
+        ob = ~_is_1x_shadow_mask(b)
+        mf = min(int(oa.sum()), int(ob.sum()))
+        if mf < 16:
+            return 0.0
+        d1 = np.abs(a[:, :, :3].astype(np.int16) - b[:, :, :3].astype(np.int16)).max(axis=2)
+        return float((oa & ob & (d1 <= 12)).sum()) / float(mf)
+
+    # Canonical 4x3 walking character sheet (12 frames)
+    if n == 12:
+        return [list(range(d * 3, (d + 1) * 3)) for d in range(4)]
+
+    # 8f (4x2) or 16f (4x4): split into 4 directions when cross-dir boundaries drop sharply
+    if n in (8, 16):
+        gsize = n // 4
+        intra_ovs: list[float] = []
+        cross_ovs: list[float] = []
+        for i in range(n - 1):
+            ov = _pair_overlap(i, i + 1)
+            ov_val = 0.0 if ov is None else ov
+            if (i + 1) % gsize == 0:
+                cross_ovs.append(ov_val)
+            else:
+                intra_ovs.append(ov_val)
+        intra_mean = (sum(intra_ovs) / len(intra_ovs)) if intra_ovs else 0.0
+        cross_mean = (sum(cross_ovs) / len(cross_ovs)) if cross_ovs else 0.0
+        if cross_mean < 0.35 or intra_mean >= cross_mean + 0.10:
+            return [list(range(d * gsize, (d + 1) * gsize)) for d in range(4)]
+
+    # 4f standing 4-dir NPC vs 4f animated prop when `events.yaml` isn't available:
+    # 4-dir standing NPCs have low inter-frame 1x overlap (<0.45) & tall character aspect
+    # (or per-direction shape differences), whereas animated static-body props have high overlap.
+    if n == 4:
+        adj_ovs: list[float] = []
+        any_diff_shape = False
+        aspects: list[float] = []
+        for idx in range(4):
+            im = logical_1x[idx]
+            if im is not None and im.size > 0 and im.shape[1] > 0:
+                aspects.append(im.shape[0] / float(im.shape[1]))
+        for i in range(3):
+            ov = _pair_overlap(i, i + 1)
+            if ov is None:
+                any_diff_shape = True
+                adj_ovs.append(0.0)
+            else:
+                adj_ovs.append(ov)
+        mean_adj = sum(adj_ovs) / float(len(adj_ovs))
+        med_aspect = float(np.median(aspects)) if aspects else 1.0
+        if mean_adj < 0.45 and (any_diff_shape or med_aspect >= 1.35):
+            return [[0], [1], [2], [3]]
+
+    return [list(range(n))]
 
 
 def _is_1x_shadow_mask(arr1: np.ndarray) -> np.ndarray:
@@ -102,6 +237,7 @@ def audit_sprite_images(
     scale_ratio_fail: float = 1.50,
     baseline_jitter_warn: int = 12,
     baseline_jitter_fail: int = 24,
+    sprite_frames: int | None = None,
 ) -> dict[str, Any]:
     """Run full unified sprite QC directly on in-memory `(im1, im4, meta)`."""
     frames = meta.get("frames") or []
@@ -155,6 +291,21 @@ def audit_sprite_images(
         m4 = arr4_ds[:, :, 3] >= 48
         fg1 = int(m1.sum())
         fg4 = int(m4.sum())
+
+        # Full-res chroma leak check runs even when 1x frame has <8 fg pixels
+        op4 = arr4[:, :, 3] >= 48
+        opaque4 = int(op4.sum())
+        if opaque4 > 0:
+            r4 = arr4[:, :, 0].astype(np.int16)
+            g4 = arr4[:, :, 1].astype(np.int16)
+            b4 = arr4[:, :, 2].astype(np.int16)
+            mag_bad = (((r4 + b4) // 2 - g4) > 65) & (r4 > 165) & (b4 > 165)
+            grn_bad = ((g4 - np.maximum(r4, b4)) > 65) & (g4 > 165)
+            chroma_bad = int((op4 & (mag_bad | grn_bad)).sum())
+            chroma_leaks.append(chroma_bad / float(opaque4))
+        elif fg1 >= 8:
+            chroma_leaks.append(0.0)
+
         if fg1 < 8:
             continue
         if fg4 < 4:
@@ -172,20 +323,6 @@ def audit_sprite_images(
         bc = _bhattacharyya_64(arr1[m1, :3], arr4_ds[m4, :3])
         color_sims.append(bc)
         worst_frames.append((fi, iou, bc))
-
-        # Full-res chroma leak & border-box checks
-        op4 = arr4[:, :, 3] >= 48
-        opaque4 = int(op4.sum())
-        if opaque4 > 0:
-            r4 = arr4[:, :, 0].astype(np.int16)
-            g4 = arr4[:, :, 1].astype(np.int16)
-            b4 = arr4[:, :, 2].astype(np.int16)
-            mag_bad = (((r4 + b4) // 2 - g4) > 65) & (r4 > 165) & (b4 > 165)
-            grn_bad = ((g4 - np.maximum(r4, b4)) > 65) & (g4 > 165)
-            chroma_bad = int((op4 & (mag_bad | grn_bad)).sum())
-            chroma_leaks.append(chroma_bad / float(opaque4))
-        else:
-            chroma_leaks.append(0.0)
 
         w4, h4 = f4.size
         e1_top = float((arr1[0, :, 3] >= 128).mean())
@@ -224,36 +361,43 @@ def audit_sprite_images(
                 foot_errors.append(bot4_px - bot1_px)
 
     # Gate 2: Static-pixel temporal L1 flicker across 1x-unchanged pixels
+    # Only compare consecutive frames within the SAME directional group (never across
+    # facing directions on 4-dir NPCs), and skip rigid 1-2px vertical bobbing (e.g. `mgo_196`).
     pair_l1s: list[float] = []
     pair_overlaps: list[float] = []
-    for i in range(len(logical_1x) - 1):
-        c1a, c1b = logical_1x[i], logical_1x[i + 1]
-        c4a, c4b = logical_4x[i], logical_4x[i + 1]
-        if c1a is None or c1b is None or c4a is None or c4b is None:
-            continue
-        if c1a.shape != c1b.shape or c4a.shape != c4b.shape:
-            continue
-        op_a = c1a[:, :, 3] >= 128
-        op_b = c1b[:, :, 3] >= 128
-        min_fg = min(int(op_a.sum()), int(op_b.sum()))
-        if min_fg < 16:
-            continue
-        diff1 = np.abs(c1a[:, :, :3].astype(np.int16) - c1b[:, :, :3].astype(np.int16)).max(axis=2)
-        static_1x = op_a & op_b & (diff1 <= 12)
-        st_cnt = int(static_1x.sum())
-        overlap = st_cnt / float(min_fg)
-        if st_cnt >= 16 and overlap >= 0.15:
-            h1, w1 = static_1x.shape
-            h4, w4 = c4a.shape[:2]
-            if h4 % h1 == 0 and w4 % w1 == 0:
-                static_4x = np.repeat(np.repeat(static_1x, h4 // h1, axis=0), w4 // w1, axis=1)
-            else:
-                static_4x = np.array(
-                    Image.fromarray(static_1x.astype(np.uint8) * 255, "L").resize((w4, h4), Image.Resampling.NEAREST)
-                ) >= 128
-            diff4 = np.abs(c4a[static_4x, :3].astype(np.float32) - c4b[static_4x, :3].astype(np.float32))
-            pair_l1s.append(float(diff4.mean()))
-            pair_overlaps.append(overlap)
+    frame_groups = infer_mgo_frame_groups(logical_1x, category=category, sprite_frames=sprite_frames)
+    for grp in frame_groups:
+        for k in range(len(grp) - 1):
+            ia, ib = grp[k], grp[k + 1]
+            c1a, c1b = logical_1x[ia], logical_1x[ib]
+            c4a, c4b = logical_4x[ia], logical_4x[ib]
+            if c1a is None or c1b is None or c4a is None or c4b is None:
+                continue
+            if c1a.shape != c1b.shape or c4a.shape != c4b.shape:
+                continue
+            if is_rigid_vertical_bob_pair(c1a, c1b, tol=12):
+                continue
+            op_a = ~_is_1x_shadow_mask(c1a)
+            op_b = ~_is_1x_shadow_mask(c1b)
+            min_fg = min(int(op_a.sum()), int(op_b.sum()))
+            if min_fg < 16:
+                continue
+            diff1 = np.abs(c1a[:, :, :3].astype(np.int16) - c1b[:, :, :3].astype(np.int16)).max(axis=2)
+            static_1x = op_a & op_b & (diff1 <= 12)
+            st_cnt = int(static_1x.sum())
+            overlap = st_cnt / float(min_fg)
+            if st_cnt >= 16 and overlap >= 0.15:
+                h1, w1 = static_1x.shape
+                h4, w4 = c4a.shape[:2]
+                if h4 % h1 == 0 and w4 % w1 == 0:
+                    static_4x = np.repeat(np.repeat(static_1x, h4 // h1, axis=0), w4 // w1, axis=1)
+                else:
+                    static_4x = np.array(
+                        Image.fromarray(static_1x.astype(np.uint8) * 255, "L").resize((w4, h4), Image.Resampling.NEAREST)
+                    ) >= 128
+                diff4 = np.abs(c4a[static_4x, :3].astype(np.float32) - c4b[static_4x, :3].astype(np.float32))
+                pair_l1s.append(float(diff4.mean()))
+                pair_overlaps.append(overlap)
 
     static_l1_mean = float(sum(pair_l1s) / len(pair_l1s)) if pair_l1s else 0.0
     static_l1_max = float(max(pair_l1s)) if pair_l1s else 0.0
@@ -284,44 +428,30 @@ def audit_sprite_images(
         elif (not shadow_info["shadow_stripped"]) and meta_shadow and shadow_info["dark_kept_ratio"] > 0.55:
             meta_issues.append("shadowStripped_true_but_shadow_present")
 
-    if not ious:
-        return {
-            "id": asset_id,
-            "category": category,
-            "n_frames": len(frames),
-            "scale": scale,
-            "status": "pass",
-            "score": 100,
-            "mean_iou": 1.0,
-            "min_iou": 1.0,
-            "mean_col": 1.0,
-            "max_leak": 0.0,
-            "border_hits": 0,
-            "a0_bright_pct": round(a0_bright_pct, 3),
-            "a0_nonzero_pct": round(a0_nonzero_pct, 3),
-            "static_l1_mean": 0.0,
-            "static_l1_max": 0.0,
-            "static_overlap_pct": 0.0,
-            "scale_ratio_max": 1.0,
-            "baseline_jitter_px": 0,
-            "hdTrackB": hd_track_b,
-            "shadowStripped": meta_shadow,
-            "shadow_detected": shadow_info,
-            "meta_issues": meta_issues,
-            "reasons": [],
-            "gates": {
-                "a0_bright": a0_bright_pct <= a0_bright_limit,
-                "static_flicker": True,
-                "scale_stability": True,
-                "baseline_stability": True,
-                "metadata_parity": len(meta_issues) == 0,
-            },
-        }
+    # Fallback full-atlas chroma leak check when no per-frame opaque pixels were recorded
+    if not chroma_leaks:
+        op4_full = arr4_full[:, :, 3] >= 48
+        opaque_full = int(op4_full.sum())
+        if opaque_full > 0:
+            r4 = arr4_full[:, :, 0].astype(np.int16)
+            g4 = arr4_full[:, :, 1].astype(np.int16)
+            b4 = arr4_full[:, :, 2].astype(np.int16)
+            mag_bad = (((r4 + b4) // 2 - g4) > 65) & (r4 > 165) & (b4 > 165)
+            grn_bad = ((g4 - np.maximum(r4, b4)) > 65) & (g4 > 165)
+            chroma_leaks.append(int((op4_full & (mag_bad | grn_bad)).sum()) / float(opaque_full))
 
-    mean_iou = sum(ious) / len(ious)
-    min_iou = min(ious)
-    mean_col = sum(color_sims) / len(color_sims)
-    min_col = min(color_sims)
+    # Never shortcut to pass/100 when `ious` is empty: `a0_bright`, `chroma_leak`,
+    # and `metadata_parity` gates MUST still be evaluated!
+    if ious:
+        mean_iou = sum(ious) / len(ious)
+        min_iou = min(ious)
+        mean_col = sum(color_sims) / len(color_sims)
+        min_col = min(color_sims)
+    else:
+        mean_iou = 1.0
+        min_iou = 1.0
+        mean_col = 1.0
+        min_col = 1.0
     max_leak = max(chroma_leaks) if chroma_leaks else 0.0
 
     reasons: list[str] = []
@@ -385,6 +515,7 @@ def audit_sprite_images(
         or score < 58
         or scale_ratio_max > scale_ratio_fail
         or static_l1_mean > static_l1_fail
+        or (grounded and baseline_jitter_px > baseline_jitter_fail)
     )
     if hard_fail:
         status = "fail"
@@ -450,7 +581,9 @@ def audit_sprite_atlas(
     with Image.open(p1) as im1_f, Image.open(p4) as im4_f:
         im1 = im1_f.convert("RGBA")
         im4 = im4_f.convert("RGBA")
-    return audit_sprite_images(category, asset_id, im1, im4, meta)
+    aroot = _default_assets(assets_root)
+    sf = _lookup_mgo_sprite_frames(asset_id, aroot) if category == "mgo" else None
+    return audit_sprite_images(category, asset_id, im1, im4, meta, sprite_frames=sf)
 
 
 def audit_mgo(mid: int, assets_root: Path | str | None = None) -> dict[str, Any]:
@@ -1097,14 +1230,17 @@ def repair_mgo_deterministic(
     min_static_ratio: float = 0.25,
     static_tol: int = 12,
     static_feather_px: float = 2.0,
+    sprite_frames: int | None = None,
 ) -> dict[str, Any]:
     """Deterministically repair an existing 4x MGO atlas without any AI calls.
 
     Applies in order:
       1. 1x-guided chroma despill (`despill_chroma_fringe`) per frame.
-      2. Voronoi 2px alpha-bleed (`voronoi_alpha_bleed`, `a0_bright -> 0`).
-      3. 1x-mask static-pixel locking (`lock_static_pixels`) on multi-frame
-         sprites where static overlap >= `min_static_ratio` (25%).
+      2. 1x-mask static-pixel locking (`lock_static_pixels`) on same-direction,
+         same-dimension subgroups where static overlap >= `min_static_ratio` (25%),
+         never locking across different facing directions.
+      3. Per-frame Voronoi 2px alpha-bleed (`voronoi_alpha_bleed`, `a0_bright -> 0`)
+         without whole-atlas bleeding across 0px frame gutters.
       4. Atomic `hdTrackB` + `shadowStripped` JSON metadata sync (preserving `trim`).
 
     Returns structured BEFORE vs AFTER QC metrics (computes AFTER in-memory even
@@ -1123,67 +1259,91 @@ def repair_mgo_deterministic(
         im1 = i1.convert("RGBA")
         im4_orig = i4.convert("RGBA")
 
-    before_qc = audit_sprite_images("mgo", mid, im1, im4_orig, meta)
+    eff_sf = _lookup_mgo_sprite_frames(mid, aroot) if sprite_frames is None else sprite_frames
+    before_qc = audit_sprite_images("mgo", mid, im1, im4_orig, meta, sprite_frames=eff_sf)
     scale = detect_atlas_scale(im4_orig, meta)
     frames = meta.get("frames") or []
     actions: list[str] = []
 
-    # Work on a clean atlas copy
+    # Work on a clean transparent atlas copy so unused/gutter pixels stay strictly (0, 0, 0, 0)
     repaired_atlas = Image.new("RGBA", im4_orig.size, (0, 0, 0, 0))
-    logical_1x: list[Image.Image] = []
-    logical_4x: list[Image.Image] = []
-    valid_indices: list[int] = []
+    logical_1x_all: list[Image.Image | None] = []
+    logical_1x_arrs: list[np.ndarray | None] = []
+    logical_4x_all: list[Image.Image | None] = []
 
     # Step 1: 1x-guided chroma despill per frame
     for fi in range(len(frames)):
         fx, fy, fw, fh = get_frame_rect(meta, fi)
         if fw <= 0 or fh <= 0:
+            logical_1x_all.append(None)
+            logical_1x_arrs.append(None)
+            logical_4x_all.append(None)
             continue
         f1_log = extract_logical_frame(im1, meta, fi, scale=1)
         f4_log = extract_logical_frame(im4_orig, meta, fi, scale=scale)
         f4_despilled = despill_chroma_fringe(f4_log, ref_1x=f1_log, mode="auto", ring_width=3)
-        logical_1x.append(f1_log)
-        logical_4x.append(f4_despilled)
-        valid_indices.append(fi)
+        logical_1x_all.append(f1_log)
+        logical_1x_arrs.append(np.array(f1_log, dtype=np.uint8))
+        logical_4x_all.append(f4_despilled)
     actions.append("despill_chroma_fringe")
 
-    # Step 3 (before final atlas Voronoi bleed): 1x-mask static-pixel locking on multi-frame sprites
+    # Step 2 (before per-frame Voronoi bleed): 1x-mask static-pixel locking per directional
+    # same-dimension subgroup (never locks across different facing directions!)
     lock_stats: dict[str, Any] = {"locked": False, "static_ratio": 0.0}
-    if len(valid_indices) >= 2:
-        # Only lock if frames share logical dimensions (trim reconstruction already normalized them!)
-        shapes_1x = {im.size for im in logical_1x}
-        shapes_4x = {im.size for im in logical_4x}
-        if len(shapes_1x) == 1 and len(shapes_4x) == 1:
-            locked_4x, lock_stats = lock_static_pixels(
-                logical_1x,
-                logical_4x,
+    frame_groups = infer_mgo_frame_groups(logical_1x_arrs, category="mgo", sprite_frames=eff_sf)
+    locked_ratios: list[float] = []
+    locked_b_l1s: list[float] = []
+    locked_a_l1s: list[float] = []
+    locked_px_tot = 0
+    for grp in frame_groups:
+        # Partition indices in this same-direction group by exact (1x_size, 4x_size)
+        by_shape: dict[tuple[tuple[int, int], tuple[int, int]], list[int]] = {}
+        for fi in grp:
+            im1_f = logical_1x_all[fi]
+            im4_f = logical_4x_all[fi]
+            if im1_f is None or im4_f is None:
+                continue
+            by_shape.setdefault((im1_f.size, im4_f.size), []).append(fi)
+        for sub_idx in by_shape.values():
+            if len(sub_idx) < 2:
+                continue
+            sub_1x = [logical_1x_all[fi] for fi in sub_idx]
+            sub_4x = [logical_4x_all[fi] for fi in sub_idx]
+            g_locked, g_st = lock_static_pixels(
+                sub_1x,
+                sub_4x,
                 tol=static_tol,
                 feather_px=static_feather_px,
                 min_static_ratio=min_static_ratio,
             )
-            if not lock_stats.get("locked") and len(valid_indices) in (12, 16):
-                gsize = 3 if len(valid_indices) == 12 else 4
-                locked_4x, lock_stats = lock_static_pixels(
-                    logical_1x,
-                    logical_4x,
-                    tol=static_tol,
-                    feather_px=static_feather_px,
-                    min_static_ratio=min_static_ratio,
-                    group_size=gsize,
-                )
-            if lock_stats.get("locked"):
-                logical_4x = locked_4x
-                actions.append(
-                    f"lock_static_pixels(ratio={lock_stats['static_ratio']:.2f},"
-                    f"l1:{lock_stats['before_static_l1']:.1f}->{lock_stats['after_static_l1']:.1f})"
-                )
+            if g_st.get("locked"):
+                for fi, locked_im in zip(sub_idx, g_locked):
+                    logical_4x_all[fi] = locked_im
+                locked_ratios.append(float(g_st["static_ratio"]))
+                locked_b_l1s.append(float(g_st["before_static_l1"]))
+                locked_a_l1s.append(float(g_st["after_static_l1"]))
+                locked_px_tot += int(g_st["static_px_1x"])
 
-    # Re-write each frame with per-frame Voronoi 2px alpha-bleed into atlas
-    for fi, f4_im in zip(valid_indices, logical_4x):
+    if locked_ratios:
+        lock_stats = {
+            "locked": True,
+            "static_ratio": round(sum(locked_ratios) / len(locked_ratios), 4),
+            "static_px_1x": locked_px_tot,
+            "before_static_l1": round(sum(locked_b_l1s) / len(locked_b_l1s), 3),
+            "after_static_l1": round(sum(locked_a_l1s) / len(locked_a_l1s), 3),
+        }
+        actions.append(
+            f"lock_static_pixels(ratio={lock_stats['static_ratio']:.2f},"
+            f"l1:{lock_stats['before_static_l1']:.1f}->{lock_stats['after_static_l1']:.1f})"
+        )
+
+    # Step 3: Re-write each frame with per-frame Voronoi 2px alpha-bleed into the clean atlas.
+    # Deliberately NO whole-atlas bleed so adjacent 0px-gutter frames never bleed RGB into each other!
+    for fi, f4_im in enumerate(logical_4x_all):
+        if f4_im is None:
+            continue
         f4_bled = voronoi_alpha_bleed(f4_im, radius=bleed_radius)
         write_logical_frame_to_atlas(repaired_atlas, f4_bled, meta, fi, scale=scale)
-    # Final whole-atlas Voronoi 2px alpha-bleed guarantees 0 stale bright pixels in gutter/padding too
-    repaired_atlas = voronoi_alpha_bleed(repaired_atlas, radius=bleed_radius)
     actions.append(f"voronoi_alpha_bleed(r={bleed_radius})")
 
     # Step 4: Detect shadowStripped & prepare updated metadata
@@ -1217,7 +1377,7 @@ def repair_mgo_deterministic(
                 shadow_stripped=new_meta["shadowStripped"],
             )
 
-    after_qc = audit_sprite_images("mgo", mid, im1, repaired_atlas, new_meta)
+    after_qc = audit_sprite_images("mgo", mid, im1, repaired_atlas, new_meta, sprite_frames=eff_sf)
     return {
         "id": mid,
         "dry_run": dry_run,

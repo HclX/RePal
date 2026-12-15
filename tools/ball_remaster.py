@@ -36,7 +36,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from remaster_lib.matting import choose_chroma_bg, chroma_key_cell, voronoi_alpha_bleed
-from remaster_lib.packing import is_split_atlas, load_ui_frame, save_ui_frame
+from remaster_lib.packing import is_split_atlas, load_ui_frame, save_ui_frame, save_ui_frames
 from remaster_lib.qc import compute_a0_bright_pct
 from remaster_lib.raw_store import save_raw_output
 
@@ -131,6 +131,7 @@ def cmd_prepare() -> None:
                     "icon_id": icon_id,
                     "name": names.get(icon_id, f"item_{icon_id}"),
                     "rect_1x": [fx, fy, fw, fh],
+                    "paste_box": [ox, oy, up.width, up.height],
                 }
             )
         out_p = SHEETS_DIR / f"sheet_{sheet_num:02d}_in.png"
@@ -171,6 +172,10 @@ def cmd_bake(sheet_num: int, hd_path: str, archive_raw: bool = True) -> None:
     rw, rh = raw_ai.size
 
     cols, rows = int(smeta["cols"]), int(smeta["rows"])
+    cell_w_in = int(smeta["cell_w"])
+    cell_h_in = int(smeta["cell_h"])
+    sx_ai = rw / float(max(1, cols * cell_w_in))
+    sy_ai = rh / float(max(1, rows * cell_h_in))
     bg_raw = smeta.get("bg_rgb", [255, 0, 255])
     bg_rgb = (int(bg_raw[0]), int(bg_raw[1]), int(bg_raw[2]))
     bg_hex = str(smeta.get("bg_hex", f"#{bg_rgb[0]:02X}{bg_rgb[1]:02X}{bg_rgb[2]:02X}"))
@@ -207,7 +212,21 @@ def cmd_bake(sheet_num: int, hd_path: str, archive_raw: bool = True) -> None:
 
         ref_1x = load_ui_frame(UI_DIR, "ball", icon_id, tier="1x", meta=meta)
         sub = raw_ai.crop((x0, y0, x1, y1))
-        clean = chroma_key_cell(sub, bg_rgb=bg_rgb, ref_1x=ref_1x, bleed_radius=2)
+        if "paste_box" in cell:
+            pb_ox, pb_oy, pb_w, pb_h = [int(v) for v in cell["paste_box"]]
+        else:
+            pb_w, pb_h = fw * 4, fh * 4
+            pb_ox = c_idx * cell_w_in + (cell_w_in - pb_w) // 2
+            pb_oy = r_idx * cell_h_in + (cell_h_in - pb_h) // 2
+        ref_paste_box = (
+            int(round(pb_ox * sx_ai)) - x0,
+            int(round(pb_oy * sy_ai)) - y0,
+            max(1, int(round(pb_w * sx_ai))),
+            max(1, int(round(pb_h * sy_ai))),
+        )
+        clean = chroma_key_cell(
+            sub, bg_rgb=bg_rgb, ref_1x=ref_1x, ref_paste_box=ref_paste_box, bleed_radius=2
+        )
 
         tw, th = fw * 4, fh * 4
         slot = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
@@ -242,12 +261,25 @@ def cmd_assemble() -> None:
     meta = json.loads(BALL_JSON.read_text(encoding="utf-8"))
     split_mode = is_split_atlas(UI_DIR, "ball", meta=meta)
     placed = 0
-    for idx in range(len(meta["frames"])):
-        p = BAKED_DIR / f"icon_{idx:03d}.png"
-        if p.exists():
-            ic = voronoi_alpha_bleed(Image.open(p).convert("RGBA"), radius=2)
-            save_ui_frame(UI_DIR, "ball", idx, ic, tier="4x", meta=meta, lossless=True)
-            placed += 1
+    if split_mode:
+        for idx in range(len(meta["frames"])):
+            p = BAKED_DIR / f"icon_{idx:03d}.png"
+            if p.exists():
+                with Image.open(p) as raw_ic:
+                    ic = voronoi_alpha_bleed(raw_ic.convert("RGBA"), radius=2)
+                save_ui_frame(UI_DIR, "ball", idx, ic, tier="4x", meta=meta, lossless=True)
+                placed += 1
+    else:
+        pending_icons: list[tuple[int, Image.Image]] = []
+        for idx in range(len(meta["frames"])):
+            p = BAKED_DIR / f"icon_{idx:03d}.png"
+            if p.exists():
+                with Image.open(p) as raw_ic:
+                    ic = voronoi_alpha_bleed(raw_ic.convert("RGBA"), radius=2)
+                pending_icons.append((idx, ic))
+                placed += 1
+        if pending_icons:
+            save_ui_frames(UI_DIR, "ball", pending_icons, tier="4x", meta=meta, lossless=True)
     target_desc = str(UI_DIR / "ball" / "ball_XXX_4x.webp") if split_mode else str(UI_DIR / "ball_4x.webp")
     print(f"Assembled {placed} icons into {target_desc} (lossless RGBA, split={split_mode})")
 

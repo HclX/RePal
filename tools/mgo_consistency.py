@@ -44,6 +44,7 @@ from remaster_lib.packing import (
     find_best_grid_offset,
     write_logical_frame_to_atlas,
 )
+from remaster_lib.qc import _lookup_mgo_sprite_frames, infer_mgo_frame_groups
 from remaster_lib.raw_store import save_raw_output
 
 REPAL_ROOT = TOOLS_DIR.parent
@@ -331,6 +332,18 @@ def _atomic_save_webp_lossless(path: Path, im: Image.Image) -> None:
         raise
 
 
+def resolve_eff_shadow_stripped(layout_shadow_stripped: bool, sh_det: dict[str, Any]) -> bool:
+    """Resolve `shadowStripped` metadata flag honestly from 4x detection when 1x had shadows.
+
+    When 1x actually contained bottom ground-shadow pixels (`shadow_px_1x > 0`), trust
+    `sh_det["shadow_stripped"]` directly so if AI painted a shadow back we honestly
+    write `shadowStripped: false` instead of falsely setting `true` and tripping Gate 4.
+    """
+    if int(sh_det.get("shadow_px_1x", 0)) > 0:
+        return bool(sh_det["shadow_stripped"])
+    return bool(layout_shadow_stripped)
+
+
 def run_bake(mid: int, ai_path: str, archive_raw: bool = True) -> None:
     meta_p = MGO_DIR / f"mgo_{mid:03d}.json"
     meta = load_mgo_meta(meta_p)
@@ -395,7 +408,7 @@ def run_bake(mid: int, ai_path: str, archive_raw: bool = True) -> None:
     out_4x = Image.new("RGBA", (meta["w"] * 4, meta["h"] * 4), (0, 0, 0, 0))
     keyed_cells: list[Image.Image | None] = []
 
-    for cell, crop_1x in zip(layout["cells"], ref_1x_crops):
+    for cell, crop_1x, (ox_ai, oy_ai, bw_ai, bh_ai) in zip(layout["cells"], ref_1x_crops, cell_boxes_ai):
         frame_idx = int(cell["frame"])
         lw, lh = crop_1x.size
         if lw <= 0 or lh <= 0:
@@ -416,10 +429,10 @@ def run_bake(mid: int, ai_path: str, archive_raw: bool = True) -> None:
         cell_y1 = max(cell_y0 + 1, min(rh, raw_y1 - (trim_y if r_idx + 1 < rows else (3 if rows > 1 else 0))))
 
         sub = raw_ai.crop((cell_x0, cell_y0, cell_x1, cell_y1))
-        if is_chroma_bg:
-            clean = chroma_key_cell(sub, bg_rgb=bg_rgb, ref_1x=crop_1x, bleed_radius=2)
-        else:
-            clean = chroma_key_cell(sub, bg_rgb=bg_rgb, ref_1x=crop_1x, bleed_radius=2)
+        ref_paste_box = (ox_ai + grid_dx - cell_x0, oy_ai + grid_dy - cell_y0, bw_ai, bh_ai)
+        clean = chroma_key_cell(
+            sub, bg_rgb=bg_rgb, ref_1x=crop_1x, ref_paste_box=ref_paste_box, bleed_radius=2
+        )
         keyed_cells.append(clean)
 
     # Pass 2: ONE unified global scale `s_global` + direct 1x global-anchor registration (ZERO i->i-1 drift!)
@@ -432,26 +445,45 @@ def run_bake(mid: int, ai_path: str, archive_raw: bool = True) -> None:
     )
     print(f"  [unified bake] s_global={align_info['s_global']:.4f} ({len(aligned_4x)} frames)")
 
-    # Pass 3: Deterministic 1x-Mask Static-Pixel Locking (eliminates boiling on static bodies/props!)
-    valid_pos = [i for i, im in enumerate(ref_1x_crops) if im.width > 0 and im.height > 0]
-    if len(valid_pos) >= 2:
-        sub_1x = [ref_1x_crops[i] for i in valid_pos]
-        sub_4x = [aligned_4x[i] for i in valid_pos]
-        if len({im.size for im in sub_1x}) == 1 and len({im.size for im in sub_4x}) == 1:
-            locked_4x, lock_stats = lock_static_pixels(sub_1x, sub_4x, tol=12, feather_px=2.0, min_static_ratio=0.25)
-            if not lock_stats.get("locked") and len(valid_pos) in (12, 16):
-                gsize = 3 if len(valid_pos) == 12 else 4
-                locked_4x, lock_stats = lock_static_pixels(
-                    sub_1x, sub_4x, tol=12, feather_px=2.0, min_static_ratio=0.25, group_size=gsize
-                )
-            if lock_stats.get("locked"):
-                for pos_i, locked_im in zip(valid_pos, locked_4x):
-                    aligned_4x[pos_i] = locked_im
-                print(
-                    f"  [static-lock] ratio={lock_stats['static_ratio']:.2f}, "
-                    f"L1={lock_stats['before_static_l1']:.2f}->{lock_stats['after_static_l1']:.2f}"
-                )
+    # Pass 3: Deterministic 1x-Mask Static-Pixel Locking per same-direction, same-dimension subgroup
+    # (never locks across different facing directions!)
+    if len(ref_1x_crops) >= 2:
+        arr1_list = [
+            np.array(im, dtype=np.uint8) if (im.width > 0 and im.height > 0) else None
+            for im in ref_1x_crops
+        ]
+        eff_sf = _lookup_mgo_sprite_frames(mid, REPAL_ROOT / "site" / "assets")
+        frame_groups = infer_mgo_frame_groups(arr1_list, category="mgo", sprite_frames=eff_sf)
+        locked_ratios: list[float] = []
+        locked_b_l1s: list[float] = []
+        locked_a_l1s: list[float] = []
+        for grp in frame_groups:
+            by_shape: dict[tuple[tuple[int, int], tuple[int, int]], list[int]] = {}
+            for pos_i in grp:
+                im1_f = ref_1x_crops[pos_i]
+                im4_f = aligned_4x[pos_i]
+                if im1_f.width <= 0 or im1_f.height <= 0:
+                    continue
+                by_shape.setdefault((im1_f.size, im4_f.size), []).append(pos_i)
+            for sub_pos in by_shape.values():
+                if len(sub_pos) < 2:
+                    continue
+                sub_1x = [ref_1x_crops[i] for i in sub_pos]
+                sub_4x = [aligned_4x[i] for i in sub_pos]
+                locked_4x, g_st = lock_static_pixels(sub_1x, sub_4x, tol=12, feather_px=2.0, min_static_ratio=0.25)
+                if g_st.get("locked"):
+                    for pos_i, locked_im in zip(sub_pos, locked_4x):
+                        aligned_4x[pos_i] = locked_im
+                    locked_ratios.append(float(g_st["static_ratio"]))
+                    locked_b_l1s.append(float(g_st["before_static_l1"]))
+                    locked_a_l1s.append(float(g_st["after_static_l1"]))
+        if locked_ratios:
+            print(
+                f"  [static-lock] ratio={sum(locked_ratios)/len(locked_ratios):.2f}, "
+                f"L1={sum(locked_b_l1s)/len(locked_b_l1s):.2f}->{sum(locked_a_l1s)/len(locked_a_l1s):.2f}"
+            )
 
+    # Per-frame Voronoi bleed only (NO whole-atlas bleed across 0px frame gutters!)
     for frame_idx, slot_4x, finfo in zip(frame_indices, aligned_4x, align_info["frames"]):
         bled_slot = voronoi_alpha_bleed(slot_4x, radius=2)
         write_logical_frame_to_atlas(out_4x, bled_slot, meta, frame_idx, scale=4)
@@ -460,13 +492,12 @@ def run_bake(mid: int, ai_path: str, archive_raw: bool = True) -> None:
             f"(scale={finfo['scale']:.3f}) placed=({finfo['dx']},{finfo['dy']}) iou={finfo['iou']:.3f}"
         )
 
-    out_4x = voronoi_alpha_bleed(out_4x, radius=2)
     out_webp = MGO_DIR / f"mgo_{mid:03d}_4x.webp"
     _atomic_save_webp_lossless(out_webp, out_4x)
 
     # Atomically sync `hdTrackB` and `shadowStripped` in `mgo_XXX.json` (preserving `"trim"`!)
     sh_det = detect_shadow_stripped(img1, out_4x, meta["frames"], trim=meta.get("trim"))
-    eff_shadow_stripped = bool(shadow_stripped or sh_det["shadow_stripped"])
+    eff_shadow_stripped = resolve_eff_shadow_stripped(shadow_stripped, sh_det)
     update_atlas_metadata(
         meta_p,
         hd_track_b=True,

@@ -233,10 +233,16 @@ def bake_sprite(kind: str, idx: int, ai_path: Path, archive_raw: bool = True) ->
         x1 = max(x0 + 1, min(ai.width, int(round((c + 1) * cell_w)) + grid_dx))
         y1 = max(y0 + 1, min(ai.height, int(round((r + 1) * cell_h)) + grid_dy))
         sub = ai.crop((x0, y0, x1, y1))
+        ox_ai, oy_ai, bw_ai, bh_ai = cell_boxes_ai[i]
+        ref_paste_box = (ox_ai + grid_dx - x0, oy_ai + grid_dy - y0, bw_ai, bh_ai)
         if kind == "fire" or max(bg_rgb) < 20:
-            cell = key_additive_black(sub, ref_1x=crop1, bleed_radius=2)
+            cell = key_additive_black(
+                sub, ref_1x=crop1, ref_paste_box=ref_paste_box, bleed_radius=2
+            )
         else:
-            cell = chroma_key_cell(sub, bg_rgb=bg_rgb, ref_1x=crop1, bleed_radius=2)
+            cell = chroma_key_cell(
+                sub, bg_rgb=bg_rgb, ref_1x=crop1, ref_paste_box=ref_paste_box, bleed_radius=2
+            )
         keyed_cells.append(cell)
 
     # Unified global scale `s_global` + direct 1x global-anchor registration (eliminates height bounce!)
@@ -256,7 +262,6 @@ def bake_sprite(kind: str, idx: int, ai_path: Path, archive_raw: bool = True) ->
         if fw <= 0 or fh <= 0:
             continue
         write_logical_frame_to_atlas(out, voronoi_alpha_bleed(slot_4x, radius=2), meta, i, scale=4)
-    out = voronoi_alpha_bleed(out, radius=2)
 
     out_p = d / f"{stem}_4x.webp"
     _atomic_save_webp(out_p, out, lossless=True)

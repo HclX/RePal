@@ -11,6 +11,8 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, label
 
+from .packing import embed_ref_in_cell_canvas
+
 CHROMA_MAGENTA = (255, 0, 255)
 CHROMA_GREEN = (0, 224, 80)
 CHROMA_BLACK = (0, 0, 0)
@@ -32,6 +34,29 @@ def _to_rgba_arr(im: Image.Image | np.ndarray) -> tuple[np.ndarray, bool]:
 def _from_rgba_arr(arr: np.ndarray, was_pil: bool) -> Image.Image | np.ndarray:
     u8 = np.clip(arr, 0, 255).astype(np.uint8)
     return Image.fromarray(u8, "RGBA") if was_pil else u8
+
+
+def _align_ref_to_cell(
+    ref_1x: Image.Image | np.ndarray,
+    w: int,
+    h: int,
+    *,
+    ref_paste_box: tuple[int, int, int, int] | None = None,
+    resample: int = Image.Resampling.NEAREST,
+) -> np.ndarray:
+    """Align `ref_1x` into a `(h, w, 4)` uint8 RGBA array matching the target cell.
+
+    When `ref_paste_box` is provided, embeds `ref_1x` into the exact sub-box inside the
+    padded `(w, h)` cell canvas via `embed_ref_in_cell_canvas`; otherwise resizes `ref_1x`
+    directly to `(w, h)`.
+    """
+    if ref_paste_box is not None:
+        emb = embed_ref_in_cell_canvas(ref_1x, (w, h), ref_paste_box, resample=resample)
+        return np.array(emb, dtype=np.uint8)
+    r1_arr, _ = _to_rgba_arr(ref_1x)
+    if r1_arr.shape[:2] == (h, w):
+        return r1_arr
+    return np.array(Image.fromarray(r1_arr, "RGBA").resize((w, h), resample), dtype=np.uint8)
 
 
 def choose_chroma_bg(
@@ -132,6 +157,7 @@ def despill_chroma_fringe(
     mode: str = "auto",
     ring_width: int = 3,
     bleed_radius: int | None = None,
+    ref_paste_box: tuple[int, int, int, int] | None = None,
 ) -> Image.Image | np.ndarray:
     """1x-silhouette-gated chroma despill for magenta (`#FF00FF`) and green (`#00E050`).
 
@@ -161,11 +187,9 @@ def despill_chroma_fringe(
     protect_grn = np.zeros((h, w), dtype=bool)
     outside_ref = np.zeros((h, w), dtype=bool)
     if ref_1x is not None:
-        r1_arr, _ = _to_rgba_arr(ref_1x)
-        r1_up = np.array(
-            Image.fromarray(r1_arr, "RGBA").resize((w, h), Image.Resampling.NEAREST),
-            dtype=np.int16,
-        )
+        r1_up = _align_ref_to_cell(
+            ref_1x, w, h, ref_paste_box=ref_paste_box, resample=Image.Resampling.NEAREST
+        ).astype(np.int16)
         sil_1x = r1_up[:, :, 3] >= 128
         if sil_1x.any():
             inner_1x = binary_erosion(sil_1x, iterations=2)
@@ -253,6 +277,7 @@ def key_additive_black(
     gamma: float = 0.85,
     ref_1x: Image.Image | np.ndarray | None = None,
     bleed_radius: int = 2,
+    ref_paste_box: tuple[int, int, int, int] | None = None,
 ) -> Image.Image | np.ndarray:
     """Black-background luminance-to-alpha keying for translucent `fire/` spell VFX.
 
@@ -273,12 +298,10 @@ def key_additive_black(
 
     # Optional gentle suppression of faint background haze far outside 1x VFX silhouette
     if ref_1x is not None:
-        r1_arr, _ = _to_rgba_arr(ref_1x)
-        sil_1x = np.array(
-            Image.fromarray((r1_arr[:, :, 3] >= 32).astype(np.uint8) * 255, "L").resize(
-                (w, h), Image.Resampling.NEAREST
-            )
-        ) >= 128
+        r1_up = _align_ref_to_cell(
+            ref_1x, w, h, ref_paste_box=ref_paste_box, resample=Image.Resampling.NEAREST
+        )
+        sil_1x = r1_up[:, :, 3] >= 32
         if sil_1x.any():
             far_bg = ~binary_dilation(sil_1x, iterations=14)
             # Only suppress faint noise far outside the effect; preserve bright legitimate sparks
@@ -328,17 +351,22 @@ def chroma_key_cell(
     ref_1x: Image.Image | np.ndarray | None = None,
     *,
     bleed_radius: int = 2,
+    ref_paste_box: tuple[int, int, int, int] | None = None,
 ) -> Image.Image:
     """Vectorized chroma-key + 1x-guided despill + Voronoi alpha-bleed for a single AI cell.
 
     Supports `#FF00FF` magenta, `#00E050` green, and `#000000` black additive VFX.
+    When `ref_paste_box=(px, py, pw, ph)` is provided, embeds `ref_1x` into the cell
+    canvas at that exact sub-box instead of stretching it across the padded cell.
     """
     arr, _ = _to_rgba_arr(cell_im)
     h, w = arr.shape[:2]
 
     # Additive black VFX path
     if max(bg_rgb) < 20:
-        keyed = key_additive_black(arr, ref_1x=ref_1x, bleed_radius=bleed_radius)
+        keyed = key_additive_black(
+            arr, ref_1x=ref_1x, bleed_radius=bleed_radius, ref_paste_box=ref_paste_box
+        )
         return Image.fromarray(keyed, "RGBA")
 
     cbg_r, cbg_g, cbg_b = sample_corner_bg(arr, bg_rgb)
@@ -369,12 +397,10 @@ def chroma_key_cell(
         else:
             strict_hole = (l1 < 110.0) & (dom > 90.0)
         if ref_1x is not None:
-            r1_arr, _ = _to_rgba_arr(ref_1x)
-            sil_1x = np.array(
-                Image.fromarray((r1_arr[:, :, 3] >= 128).astype(np.uint8) * 255, "L").resize(
-                    (w, h), Image.Resampling.NEAREST
-                )
-            ) >= 128
+            r1_up = _align_ref_to_cell(
+                ref_1x, w, h, ref_paste_box=ref_paste_box, resample=Image.Resampling.NEAREST
+            )
+            sil_1x = r1_up[:, :, 3] >= 128
             # Don't punch holes inside 1x opaque interior that actually has matching hue
             strict_hole &= ~binary_erosion(sil_1x, iterations=2)
         is_bg |= strict_hole
@@ -418,7 +444,14 @@ def chroma_key_cell(
         out = np.stack([out_r, out_g, out_b, out_a], axis=-1)
         u8 = np.clip(np.rint(out), 0, 255).astype(np.uint8)
         mode = "magenta" if is_magenta else "green"
-        u8 = despill_chroma_fringe(u8, ref_1x=ref_1x, mode=mode, ring_width=3, bleed_radius=bleed_radius)
+        u8 = despill_chroma_fringe(
+            u8,
+            ref_1x=ref_1x,
+            mode=mode,
+            ring_width=3,
+            bleed_radius=bleed_radius,
+            ref_paste_box=ref_paste_box,
+        )
         return Image.fromarray(u8, "RGBA")
 
     # Generic slate / non-chroma background fallback
@@ -426,11 +459,12 @@ def chroma_key_cell(
     raw_a = np.clip((dist - 13.0) / 20.0, 0.0, 1.0)
     if ref_1x is not None:
         r1_arr, _ = _to_rgba_arr(ref_1x)
-        sil_4x = np.array(
-            Image.fromarray((r1_arr[:, :, 3] >= 128).astype(np.uint8) * 255, "L").resize(
-                (w, h), Image.Resampling.BILINEAR
-            )
-        ) > 96
+        r1_bin = np.zeros_like(r1_arr)
+        r1_bin[:, :, 3] = np.where(r1_arr[:, :, 3] >= 128, 255, 0).astype(np.uint8)
+        r1_up = _align_ref_to_cell(
+            r1_bin, w, h, ref_paste_box=ref_paste_box, resample=Image.Resampling.BILINEAR
+        )
+        sil_4x = r1_up[:, :, 3] > 96
         if sil_4x.any():
             raw_a[~binary_dilation(sil_4x, iterations=6)] = 0.0
             raw_a[binary_erosion(sil_4x, iterations=2)] = 1.0

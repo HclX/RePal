@@ -236,6 +236,56 @@ def unpad_from_native_aspect(
     return cropped.resize((int(out_size[0]), int(out_size[1])), Image.Resampling.LANCZOS)
 
 
+def embed_ref_in_cell_canvas(
+    ref_1x: Image.Image | np.ndarray,
+    cell_size: tuple[int, int],
+    paste_box: tuple[int, int, int, int],
+    *,
+    resample: int = Image.Resampling.NEAREST,
+) -> Image.Image:
+    """Embed a tight `ref_1x` crop into a transparent `cell_size=(w, h)` canvas at `paste_box=(px, py, pw, ph)`.
+
+    Prevents tight 1x crops from stretching across padded grid cells during matting,
+    while clamping/clipping cleanly when `paste_box` partially overhangs cell borders.
+    """
+    cw = max(1, int(cell_size[0]))
+    ch = max(1, int(cell_size[1]))
+    px, py, pw, ph = int(paste_box[0]), int(paste_box[1]), int(paste_box[2]), int(paste_box[3])
+    canvas = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
+    if pw <= 0 or ph <= 0:
+        return canvas
+
+    if isinstance(ref_1x, Image.Image):
+        src = ref_1x.convert("RGBA")
+    else:
+        arr = np.asarray(ref_1x)
+        if arr.ndim == 2:
+            rgba = np.stack([arr, arr, arr, np.full_like(arr, 255)], axis=-1).astype(np.uint8)
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            rgba = np.concatenate([arr, np.full(arr.shape[:2] + (1,), 255, dtype=arr.dtype)], axis=-1).astype(np.uint8)
+        else:
+            rgba = arr.astype(np.uint8, copy=False)
+        src = Image.fromarray(rgba, "RGBA")
+
+    if src.width <= 0 or src.height <= 0:
+        return canvas
+
+    resized = src if src.size == (pw, ph) else src.resize((pw, ph), resample)
+    dx0 = max(0, px)
+    dy0 = max(0, py)
+    dx1 = min(cw, px + pw)
+    dy1 = min(ch, py + ph)
+    if dx1 <= dx0 or dy1 <= dy0:
+        return canvas
+
+    sx0 = dx0 - px
+    sy0 = dy0 - py
+    sx1 = sx0 + (dx1 - dx0)
+    sy1 = sy0 + (dy1 - dy0)
+    canvas.paste(resized.crop((sx0, sy0, sx1, sy1)), (dx0, dy0))
+    return canvas
+
+
 def find_best_grid_offset(
     ai_sheet: Image.Image | np.ndarray,
     cell_boxes: Sequence[tuple[int, int, int, int]],
@@ -524,3 +574,78 @@ def save_ui_frame(
             pass
         raise
     return mono
+
+
+def save_ui_frames(
+    ui_dir: Path,
+    name: str,
+    frames_by_idx: dict[int, Image.Image] | Sequence[tuple[int, Image.Image]],
+    tier: str = "4x",
+    meta: dict[str, Any] | None = None,
+    *,
+    lossless: bool = True,
+    quality: int = 94,
+) -> list[Path]:
+    """Atomically save a batch of UI atlas frames (`rgm` or `ball`).
+
+    In split mode, writes each frame to `<name>/<name>_XXX_<tier>.webp`.
+    In legacy monolithic mode (`split=False`), loads `<name>_<tier>.webp` ONCE,
+    composites all frames in memory, and saves the monolithic WebP ONCE — preventing
+    O(N^2) I/O and N-generation lossy WebP re-encoding.
+    """
+    items = list(frames_by_idx.items()) if isinstance(frames_by_idx, dict) else list(frames_by_idx)
+    if not items:
+        return []
+    if meta is None:
+        mp = ui_dir / f"{name}.json"
+        meta = json.loads(mp.read_text(encoding="utf-8")) if mp.is_file() else {}
+
+    if is_split_atlas(ui_dir, name, meta=meta):
+        return [
+            save_ui_frame(ui_dir, name, idx, im, tier=tier, meta=meta, lossless=lossless, quality=quality)
+            for idx, im in items
+        ]
+
+    # Legacy monolithic mode: compose all frames onto one in-memory atlas and save ONCE
+    mono = ui_dir / f"{name}_{tier}.webp"
+    frames = meta.get("frames") or []
+    if mono.is_file():
+        with Image.open(mono) as full:
+            atlas = full.convert("RGBA")
+        scale = 1 if tier == "1x" else detect_atlas_scale(atlas, meta)
+    else:
+        scale = 1
+        if tier != "1x":
+            for idx, im in items:
+                if 0 <= idx < len(frames):
+                    fw = int(frames[idx][2])
+                    if fw > 0:
+                        scale = max(1, int(round(im.width / float(fw))))
+                        break
+        atlas = Image.new("RGBA", (int(meta["w"]) * scale, int(meta["h"]) * scale), (0, 0, 0, 0))
+
+    for idx, im in items:
+        if not (0 <= idx < len(frames)):
+            continue
+        fx, fy, fw, fh = [int(v) for v in frames[idx][:4]]
+        if fw <= 0 or fh <= 0:
+            continue
+        rgba = im.convert("RGBA")
+        atlas.paste(rgba, (fx * scale, fy * scale))
+
+    mono.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(mono.parent), prefix=f".{mono.name}.", suffix=".webp")
+    os.close(fd)
+    try:
+        if lossless:
+            atlas.save(tmp_name, format="WEBP", lossless=True, exact=True, method=4)
+        else:
+            atlas.save(tmp_name, format="WEBP", quality=quality, alpha_quality=100, exact=True, method=4)
+        os.replace(tmp_name, mono)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return [mono]
