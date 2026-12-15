@@ -1292,6 +1292,33 @@ class TestQCGatesAndRepair(unittest.TestCase):
             self.assertEqual(aligned.getpixel((82, 42)), (240, 30, 30))
             self.assertEqual(aligned.getpixel((500, 100)), (0, 0, 0))
 
+    def test_qc_compute_map_tile_occ_uses_pixel_exact_tile_mask(self) -> None:
+        """Indoor diagonal doorway tiles must not flag pure-black corner pixels as uncovered map art."""
+        with tempfile.TemporaryDirectory() as td:
+            assets = Path(td)
+            (assets / "maps").mkdir(parents=True)
+            (assets / "graphics" / "gop").mkdir(parents=True)
+
+            # Single GOP tile (32x15): only right half x>=16 is non-black; left half x<16 is transparent/black
+            gop = np.zeros((15, 32, 4), dtype=np.uint8)
+            gop[:, 16:32] = [140, 120, 100, 255]
+            Image.fromarray(gop, "RGBA").save(
+                assets / "graphics" / "gop" / "gop_098_1x.webp", format="WEBP", lossless=True, exact=True
+            )
+            (assets / "graphics" / "gop" / "gop_098.json").write_text(
+                json.dumps({"frames": [[0, 0, 32, 15]]}), encoding="utf-8"
+            )
+            # Place tile 0 only at (ty=10, tx=5, h=0) -> dx=144, dy=152; real non-black pixels live at x=160..176
+            arr = np.zeros((128, 64, 2, 4), dtype=np.uint8)
+            arr[:, :, :, 0] = 255  # out-of-range empty elsewhere
+            arr[10, 5, 0, 0] = 0
+            (assets / "maps" / "map_098.bin").write_bytes(arr.tobytes())
+
+            occ = qc._compute_map_tile_occ_1x(98, assets)
+            self.assertIsNotNone(occ)
+            self.assertTrue(occ[152:167, 160:176].all())
+            self.assertFalse(occ[152:167, 144:160].any())
+
 
 if __name__ == "__main__":
     unittest.main()

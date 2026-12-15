@@ -918,31 +918,33 @@ def _compute_map_tile_occ_1x(map_id: int, assets_root: Path) -> np.ndarray | Non
     frames = meta.get("frames") or []
     with Image.open(gop_1x) as g_im:
         g_arr = np.array(g_im.convert("RGBA"), dtype=np.uint8)
-    non_empty_tile = []
+    tile_masks: list[np.ndarray | None] = []
     for fx, fy, fw, fh in frames:
         if fw <= 0 or fh <= 0:
-            non_empty_tile.append(False)
+            tile_masks.append(None)
         else:
             sub = g_arr[fy:fy + fh, fx:fx + fw]
-            non_empty_tile.append(bool(((sub[:, :, 3] >= 128) & (sub[:, :, :3].max(axis=2) > 4)).any()))
+            m = (sub[:, :, 3] >= 128) & (sub[:, :, :3].max(axis=2) > 4)
+            tile_masks.append(m if m.any() else None)
 
     occ = np.zeros((2048, 2048), dtype=bool)
-    n_t = len(non_empty_tile)
+    n_t = len(tile_masks)
     for ty in range(128):
         for tx in range(64):
             for h in range(2):
                 b0, b1, b2, b3 = int(arr[ty, tx, h, 0]), int(arr[ty, tx, h, 1]), int(arr[ty, tx, h, 2]), int(arr[ty, tx, h, 3])
                 bs = b0 | ((b1 & 0x10) << 4)
                 ts_raw = b2 | ((b3 & 0x10) << 4)
-                has_b = (0 <= bs < n_t) and non_empty_tile[bs]
-                has_t = (ts_raw > 0) and (0 <= ts_raw - 1 < n_t) and non_empty_tile[ts_raw - 1]
-                if has_b or has_t:
-                    dx = tx * 32 + h * 16 - 16
-                    dy = ty * 16 + h * 8 - 8
-                    x0, y0 = max(0, dx), max(0, dy)
-                    x1, y1 = min(2048, dx + 32), min(2048, dy + 15)
-                    if x1 > x0 and y1 > y0:
-                        occ[y0:y1, x0:x1] = True
+                dx = tx * 32 + h * 16 - 16
+                dy = ty * 16 + h * 8 - 8
+                for idx in (bs, ts_raw - 1 if ts_raw > 0 else -1):
+                    if 0 <= idx < n_t and tile_masks[idx] is not None:
+                        m = tile_masks[idx]
+                        mh, mw = m.shape
+                        x0, y0 = max(0, dx), max(0, dy)
+                        x1, y1 = min(2048, dx + mw), min(2048, dy + mh)
+                        if x1 > x0 and y1 > y0:
+                            occ[y0:y1, x0:x1] |= m[y0 - dy:y1 - dy, x0 - dx:x1 - dx]
     return occ
 
 

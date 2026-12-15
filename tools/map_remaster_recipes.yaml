@@ -17,6 +17,24 @@ defaults:
   pause_s: 3.0
 
 maps:
+  1:
+    scene_id: 4
+    name: "盛渔村 (Yuhang Village Main Square)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Sunlit traditional Chinese coastal village square surrounded by dense lush
+      dark-green forest canopies and winding warm tan brick/adobe courtyard walls:
+      red-lacquered Xiaoyao Inn facade at top-center, grey-tiled white-plaster
+      village cottages, dappled grey cobblestone plaza, soft earthy dirt footpaths,
+      and neat tilled garden beds in the lower-right — consistent Style D+ sunlit
+      palette matching map_002 (Yuhang Market).
+    live_shots:
+      - name: village_inn_front
+        tp: [4, 1024, 960]
+      - name: village_square
+        tp: [4, 896, 1344]
+
   2:
     scene_id: 5
     name: "盛渔村·菜市场与码头 (Yuhang Market & Harbor)"
@@ -48,3 +66,94 @@ maps:
     live_shots:
       - name: inn_lobby
         tp: [3, 1152, 1520]
+
+  11:
+    scene_id: 8
+    name: "盛渔村·王小虎家与丁家 (Wang Xiaohu & Ding Houses)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Cozy traditional Chinese village residential interiors: clean cream-beige
+      plaster walls with brick wainscot bases, evenly shaded grey stone floor
+      tiles, warm carved wooden furniture, ancestral altar with hanging scroll,
+      red-quilt wooden beds, bookshelves, and clay wine jars. Keep exterior void
+      pure solid black (#000000).
+    live_shots:
+      - name: ding_house
+        tp: [8, 800, 448]
+
+  12:
+    scene_id: 1
+    name: "盛渔村·客栈客房与厨房 (Xiaoyao Inn Bedrooms & Kitchen)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Warm traditional Chinese wooden inn upstairs bedrooms, kitchen, and
+      storeroom matching map_010's palette: red-lacquered lattice doors and
+      window panels, warm honey-brown wooden plank floors in bedrooms, grey stone
+      slabs in kitchen and storage room, red-draped wooden beds, brick cooking
+      hearth/wok, stacked firewood, and tidy shelves. Keep exterior void pure
+      solid black (#000000).
+    live_shots:
+      - name: xiaoyao_room
+        tp: [1, 1344, 288]
+
+  13:
+    scene_id: 9
+    name: "盛渔村·民居(皇甫英家) (Huangfu Ying House & Shed)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Traditional Chinese village interiors: upper rustic earthen-floored wood
+      shed with stacked reddish-brown timber planks, clay jars, and tools; lower
+      tidy cream-plaster residence with brick wainscot, grey stone floor, wooden
+      partition screen, ancestral shrine with red candles, beds, and bookshelves.
+      Keep exterior void pure solid black (#000000).
+    live_shots:
+      - name: huangfu_house
+        tp: [9, 672, 1072]
+
+  14:
+    scene_id: 10
+    name: "盛渔村·洪大夫药铺 (Dr. Hong Apothecary)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Traditional Chinese herbal apothecary interior: clean cream plaster walls
+      with brick wainscot, beveled grey stone floor, rich warm wooden herbal
+      medicine drawer cabinets (药柜) and front counter lined with tidy medicine
+      jars, red-canopy bed in back room, and potted entrance plants. Keep exterior
+      void pure solid black (#000000).
+    live_shots:
+      - name: apothecary
+        tp: [10, 672, 1424]
+
+  21:
+    scene_id: 12
+    name: "盛渔村·铁匠装备铺 (Blacksmith & Armory Shop)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Traditional Chinese village blacksmith and weapon shop interior: cream
+      plaster walls with brick wainscot, grey stone floor, crisp displayed swords,
+      spears, shields, helmets, and armor racks, warm wooden weapon shelves,
+      ironwork brazier/anvil, and cozy back living room with purple-draped bed.
+      Keep exterior void pure solid black (#000000).
+    live_shots:
+      - name: blacksmith
+        tp: [12, 864, 480]
+
+  22:
+    scene_id: 13
+    name: "盛渔村·林木匠铺 (Carpenter Shop)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Traditional Chinese village carpenter workshop interior: cream plaster walls
+      with brick wainscot, beveled grey stone floor slabs, warm hand-planed wooden
+      workbenches, neatly stacked cut lumber planks and timber beams, woodworking
+      saws/tools, tall shelving cabinet, and wooden dining table. Keep exterior
+      void pure solid black (#000000).
+    live_shots:
+      - name: carpenter
+        tp: [13, 832, 784]

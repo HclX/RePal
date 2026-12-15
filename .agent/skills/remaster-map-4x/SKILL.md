@@ -91,12 +91,14 @@ with `run_workflow`:
 ```
 
 Optional args:
+- `maps`: list of per-map spec dicts (`{map_id, scene_id, work_dir, old_stitched?}`) to process an entire level in one single approval/run
 - `recipe_path`: custom recipe YAML (defaults to `tools/map_remaster_recipes.yaml`)
 - `prompt_hint`: extra biome/material instruction appended to prompts
 - `global_keys`: list of specific Stage-1 keys to generate
 - `patch_keys`: list of specific Stage-2 tile keys in exact generation order (for surgical re-rolls)
 - `auto_prepare`: `true` to run Step 2 automatically if `manifest_todo.json` is absent
-- `auto_bake`: `true` to run Step 4 automatically right after generation
+- `auto_bake`: `true` to run Step 4 (`bake --strict-qc`) automatically right after generation
+- `auto_overview`: `true` (with optional `overview_dir`) to automatically render Step 5's stitched 3-panel overview (`triptych`) and 1:1 seam crops (`crops`) after each map bakes
 
 #### Option B — Direct Turn-by-Turn Agent Execution (works in every Antigravity client)
 
