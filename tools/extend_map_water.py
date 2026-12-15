@@ -29,34 +29,50 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import numpy as np
 from PIL import Image, ImageFilter
+from scipy.ndimage import binary_dilation, gaussian_filter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ASSETS_MAPS_HD = REPO_ROOT.parent / "RePal_Assets" / "assets" / "graphics" / "maps_hd"
+ASSETS_MAPS_BIN = (
+    REPO_ROOT.parent / "RePal_Assets" / "assets" / "maps"
+    if (REPO_ROOT.parent / "RePal_Assets" / "assets" / "maps").is_dir()
+    else REPO_ROOT / "site" / "assets" / "maps"
+)
 SITE_MAPS_HD = REPO_ROOT / "site" / "assets" / "graphics" / "maps_hd"
 
-# Declarative registry of maps requiring open-water cutscene canvas extension.
+# Declarative registry of maps requiring open-water cutscene canvas extension / offshore cleanup.
 # All coordinates are in 1x logical map pixels (0..2048).
 MAP_WATER_EXTENSIONS: dict[int, dict] = {
     2: {
         "reason": (
             "Shengyu Village Dock (#5 盛渔村·菜市场与码头): "
             "s_1725 Fairy Island boat ride ride_npc_to(47,77) -> vp x=1344..1664, y=1120..1320; "
-            "s_1eec Suzhou boat departure ride_npc_to(30,66) -> vp x=800..1120, y=944..1144."
+            "s_1eec Suzhou boat departure ride_npc_to(30,66) -> vp x=800..1120, y=944..1144; "
+            "plus deterministic cleanup of offshore pure-open-water tiles (19, 8) to eliminate "
+            "diffusion mudflat hallucinations far from any shoreline/pier/boat."
         ),
-        # Target logical region to be 100% opaque seamless ocean (preserving all existing opaque pixels)
-        "x0": 1024,
-        "x1": 1680,
+        # Target logical region covering the harbor & eastern boat-ride ocean
+        "x0": 0,
+        "x1": 1688,
         "y_bands": [
-            {"row": 0, "y0": 928, "y1": 1300},
-            {"row": 1, "y0": 1300, "y1": 1812},
+            {"row": 0, "y0": 792, "y1": 1304},
+            {"row": 1, "y0": 1304, "y1": 1816},
+            {"row": 2, "y0": 1816, "y1": 1984},
         ],
-        "chunk_col_start": 2,
+        "chunk_col_start": 0,
         "chunk_max_w": 512,
-        # Pure open-water donor patch inside isl1_r0_c2_4x.webp (100% opaque uniform bay water, per-ch std=2.39)
-        "donor_room": "isl1_r0_c2",
-        "donor_rect_1x": (1232, 1216, 1312, 1296),
-        "feather_hd_px": 20,
+        # Pure open-water donor patch (100% opaque uniform Style D+ bay water, std ~2.0)
+        "donor_rect_1x": (1220, 1200, 1360, 1340),
+        # DOS map_002.bin lower/upper tile IDs that are strictly flat open water (+ water wave glints)
+        "pure_water_tiles": [19, 8, 9, 6],
+        "pure_water_hi_tiles": [0, 49, 50, 115],
+        # Protect >= 24 logical px (96 px at 4x) around EVERY non-water tile (piers, boats, cliffs, trees)
+        "safe_margin_1x": 24,
+        # Only fill transparent ocean holes inside x >= fill_void_x0 (leaves outer forest void untouched!)
+        "fill_void_x0": 512,
+        "feather_hd_px": 48,
     }
 }
 
@@ -138,6 +154,56 @@ def feather_interior_alpha(alpha: Image.Image, radius: int) -> Image.Image:
     return out
 
 
+def _build_offshore_pure_water_mask_1x(
+    map_id: int,
+    pure_water_tiles: list[int],
+    safe_margin_1x: int,
+    pure_water_hi_tiles: list[int] | None = None,
+    maps_bin_root: Path | None = None,
+) -> np.ndarray:
+    """Return 2048x2048 bool mask of strictly offshore open-water 1x pixels.
+
+    Marks every pixel covered by a non-water tile (or upper-layer prop/pier/boat/tree)
+    and dilates that protected land/prop mask by `safe_margin_1x` so zero shoreline,
+    pier, boat, or tree pixels are ever modified.
+    """
+    mbin = (maps_bin_root or ASSETS_MAPS_BIN) / f"map_{map_id:03d}.bin"
+    arr = np.frombuffer(mbin.read_bytes(), dtype=np.uint8).reshape(128, 64, 2, 4)
+    low = arr[:, :, :, 0].astype(np.int32) | ((arr[:, :, :, 1].astype(np.int32) & 0x10) << 4)
+    hi = arr[:, :, :, 2].astype(np.int32) | ((arr[:, :, :, 3].astype(np.int32) & 0x10) << 4)
+
+    water_set = [int(t) for t in pure_water_tiles]
+    hi_set = [int(t) for t in (pure_water_hi_tiles if pure_water_hi_tiles is not None else [0])]
+    is_water_cell = np.isin(low, water_set) & np.isin(hi, hi_set)
+    non_water_mask = np.zeros((2048, 2048), dtype=bool)
+    water_mask = np.zeros((2048, 2048), dtype=bool)
+
+    tys, txs, hs = np.where(is_water_cell)
+    for ty, tx, h in zip(tys.tolist(), txs.tolist(), hs.tolist()):
+        px, py = tx * 32 + h * 16, ty * 16 + h * 8
+        y0, y1 = max(0, py - 8), min(2048, py + 8)
+        x0, x1 = max(0, px - 16), min(2048, px + 16)
+        water_mask[y0:y1, x0:x1] = True
+
+    ntys, ntxs, nhs = np.where(~is_water_cell)
+    for ty, tx, h in zip(ntys.tolist(), ntxs.tolist(), nhs.tolist()):
+        px, py = tx * 32 + h * 16, ty * 16 + h * 8
+        # Tall upper-layer props (trees, roofs, piers) can extend upward from their base tile
+        y0, y1 = max(0, py - 24), min(2048, py + 12)
+        x0, x1 = max(0, px - 20), min(2048, px + 20)
+        non_water_mask[y0:y1, x0:x1] = True
+
+    if safe_margin_1x > 0:
+        # Downsample 4x for fast circular-ish dilation, then upsample cleanly
+        ds = 4
+        nw_small = non_water_mask.reshape(512, ds, 512, ds).any(axis=(1, 3))
+        iters = max(1, int(round(safe_margin_1x / float(ds))))
+        nw_dil = binary_dilation(nw_small, iterations=iters)
+        non_water_mask = np.repeat(np.repeat(nw_dil, ds, axis=0), ds, axis=1)
+
+    return water_mask & (~non_water_mask)
+
+
 def extend_map(map_id: int, maps_hd_root: Path, dry_run: bool = False) -> None:
     cfg = MAP_WATER_EXTENSIONS[map_id]
     mdir = maps_hd_root / f"map_{map_id:03d}"
@@ -149,35 +215,13 @@ def extend_map(map_id: int, maps_hd_root: Path, dry_run: bool = False) -> None:
     scale = int(meta["scale"])
     rooms_by_name = {r["name"]: r for r in meta["rooms"]}
 
-    # 1. Extract pure-water donor patch from the specified existing room
-    donor_room = rooms_by_name[cfg["donor_room"]]
-    donor_img = Image.open(mdir / donor_room["file"]).convert("RGBA")
-    dx0, dy0, dx1, dy1 = cfg["donor_rect_1x"]
-    crop_box = (
-        (dx0 - donor_room["x"]) * scale,
-        (dy0 - donor_room["y"]) * scale,
-        (dx1 - donor_room["x"]) * scale,
-        (dy1 - donor_room["y"]) * scale,
-    )
-    donor_crop = donor_img.crop(crop_box)
-    # Sanity-check donor is 100% opaque
-    if donor_crop.getchannel("A").getextrema()[0] < 240:
-        raise RuntimeError(
-            f"Donor rect {cfg['donor_rect_1x']} in {donor_room['file']} contains transparent pixels!"
-        )
-
-    seamless_tile = build_seamless_tile(donor_crop.convert("RGB"), blend=64)
-
     x0, x1 = int(cfg["x0"]), int(cfg["x1"])
     y_min = min(b["y0"] for b in cfg["y_bands"])
     y_max = max(b["y1"] for b in cfg["y_bands"])
     full_w_hd = (x1 - x0) * scale
     full_h_hd = (y_max - y_min) * scale
 
-    # 2. Build full seamless ocean backing canvas covering [x0..x1, y_min..y_max]
-    ocean_canvas = tile_canvas(seamless_tile, full_w_hd, full_h_hd).convert("RGBA")
-
-    # 3. Composite all existing rooms overlapping [x0..x1, y_min..y_max] on top with soft cutout feathering
+    # 1. Composite all existing rooms overlapping [x0..x1, y_min..y_max]
     existing_layer = Image.new("RGBA", (full_w_hd, full_h_hd), (0, 0, 0, 0))
     for r in meta["rooms"]:
         rx0, ry0 = r["x"], r["y"]
@@ -185,16 +229,72 @@ def extend_map(map_id: int, maps_hd_root: Path, dry_run: bool = False) -> None:
         if rx1 <= x0 or rx0 >= x1 or ry1 <= y_min or ry0 >= y_max:
             continue
         im = Image.open(mdir / r["file"]).convert("RGBA")
-        # Paste into existing_layer at relative HD offset
         ox = (rx0 - x0) * scale
         oy = (ry0 - y_min) * scale
         existing_layer.paste(im, (ox, oy))
 
-    feathered_alpha = feather_interior_alpha(
-        existing_layer.getchannel("A"), int(cfg.get("feather_hd_px", 20))
-    )
-    existing_layer.putalpha(feathered_alpha)
-    ocean_canvas.alpha_composite(existing_layer)
+    # 2. Extract pure-water donor patch directly from the composited map (works regardless of room splits)
+    dx0, dy0, dx1, dy1 = cfg["donor_rect_1x"]
+    donor_crop = existing_layer.crop((
+        (dx0 - x0) * scale,
+        (dy0 - y_min) * scale,
+        (dx1 - x0) * scale,
+        (dy1 - y_min) * scale,
+    ))
+    if donor_crop.getchannel("A").getextrema()[0] < 240:
+        raise RuntimeError(
+            f"Donor rect {cfg['donor_rect_1x']} on map_{map_id:03d} contains transparent pixels!"
+        )
+
+    blend_px = max(32, min(96, donor_crop.width // 4))
+    seamless_tile = build_seamless_tile(donor_crop.convert("RGB"), blend=blend_px)
+    ocean_rgb = np.array(tile_canvas(seamless_tile, full_w_hd, full_h_hd), dtype=np.float32)
+
+    ex_rgba = np.array(existing_layer, dtype=np.uint8)
+    ex_rgb = ex_rgba[:, :, :3].astype(np.float32)
+    ex_a = ex_rgba[:, :, 3]
+
+    # 3. Build offshore pure-water replacement weight `w_ocean` in [0, 1]
+    pure_tiles = cfg.get("pure_water_tiles") or []
+    feather_hd = int(cfg.get("feather_hd_px", 20))
+    if pure_tiles:
+        offshore_1x = _build_offshore_pure_water_mask_1x(
+            map_id,
+            pure_tiles,
+            int(cfg.get("safe_margin_1x", 36)),
+            pure_water_hi_tiles=cfg.get("pure_water_hi_tiles"),
+        )
+        sub_off_1x = offshore_1x[y_min:y_max, x0:x1]
+        # Only fill transparent ocean void inside pure-water offshore region (and x >= fill_void_x0)
+        fill_x0 = int(cfg.get("fill_void_x0", x0))
+        sub_fill_1x = sub_off_1x.copy()
+        if fill_x0 > x0:
+            sub_fill_1x[:, : max(0, fill_x0 - x0)] = False
+
+        # Smooth feather mask computed at 1x then upsampled to `scale`x (fast & artifact-free!)
+        sigma_1x = max(1.5, feather_hd / (2.5 * scale))
+        w_off_1x = gaussian_filter(sub_off_1x.astype(np.float32), sigma=sigma_1x)
+        # Keep 0% replacement outside the un-eroded water mask near land
+        w_off_hd = np.array(
+            Image.fromarray(np.clip(w_off_1x * 255.0, 0, 255).astype(np.uint8)).resize(
+                (full_w_hd, full_h_hd), Image.Resampling.BILINEAR
+            ),
+            dtype=np.float32,
+        ) / 255.0
+        fill_hd = np.repeat(np.repeat(sub_fill_1x, scale, axis=0), scale, axis=1)
+
+        # Blend RGB where offshore pure-water mask is active OR where existing alpha is low inside fill_hd
+        void_hd = (ex_a < 200) & fill_hd
+        w_blend = np.where(void_hd, 1.0, w_off_hd)
+        out_rgb = np.clip(ex_rgb * (1.0 - w_blend[:, :, None]) + ocean_rgb * w_blend[:, :, None], 0, 255).astype(np.uint8)
+        out_a = np.where(fill_hd, 255, ex_a).astype(np.uint8)
+        # Keep non-void existing pixels opaque; keep outer forest void transparent
+        ocean_canvas = Image.fromarray(np.dstack([out_rgb, out_a]), "RGBA")
+    else:
+        ocean_canvas = Image.fromarray(ocean_rgb.astype(np.uint8), "RGB").convert("RGBA")
+        feathered_alpha = feather_interior_alpha(existing_layer.getchannel("A"), feather_hd)
+        existing_layer.putalpha(feathered_alpha)
+        ocean_canvas.alpha_composite(existing_layer)
 
     # 4. Slice into <= chunk_max_w logical-px chunks per y_band and update meta.json
     max_w = int(cfg["chunk_max_w"])

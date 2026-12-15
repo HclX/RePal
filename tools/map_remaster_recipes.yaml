@@ -1,0 +1,50 @@
+# Declarative per-map remaster recipes for native-4x two-stage chained remastering.
+# Used by:
+#   - tools/track_b_pipeline.py prepare --scene <S> --work-dir <W> --from-recipe
+#   - .agent/skills/remaster-map-4x/SKILL.md
+#   - .agent/skills/remaster-map-4x/scripts/remaster_map_workflow.py
+#
+# Keep all parameters deterministic and free of user-specific paths or API keys.
+
+version: 1
+
+defaults:
+  native_4x: true
+  style: hybrid          # Style D+: Lineless Stylized 3D-Painterly
+  chained: true
+  force_map: true
+  strict_qc: true
+  pause_s: 3.0
+
+maps:
+  2:
+    scene_id: 5
+    name: "盛渔村·菜市场与码头 (Yuhang Market & Harbor)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      ALL flat brownish-olive areas outside the grassy village embankment
+      (including the north-east coast, around the wooden piers, and the eastern
+      open sea) are ONE CONTINUOUS CALM MURKY COASTAL HARBOR WATER SURFACE with
+      subtle smooth ripples and soft reflections — NEVER paint dry dirt, soil,
+      mud cliffs, gravel, or rocky ground in the water, and never introduce any
+      fake shoreline inside open water.
+    live_shots:
+      - name: market
+        tp: [5, 640, 1376]
+      - name: dock
+        tp: [5, 1008, 1488]
+
+  10:
+    scene_id: 3
+    name: "盛渔村·逍遥客栈大堂 (Xiaoyao Inn Lobby)"
+    style: hybrid
+    native_4x: true
+    prompt_hint: >-
+      Warm sunlit traditional Chinese wooden inn interior: clean red-lacquered
+      lattice woodwork, crisp timber staircase and railings, evenly lit beveled
+      grey stone floor slabs, and faithful counter props (blue thread-bound
+      ledger book, bamboo steamer, wine jars, teapot, red fruit basket, bonsai).
+    live_shots:
+      - name: inn_lobby
+        tp: [3, 1152, 1520]

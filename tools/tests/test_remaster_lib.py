@@ -1130,6 +1130,168 @@ class TestQCGatesAndRepair(unittest.TestCase):
         lines = [ln.strip() for ln in gitignore.splitlines()]
         self.assertTrue(any(ln in (".raw_store/", "/.raw_store/") for ln in lines))
 
+    def test_native_4x_chained_patch_and_global_anchor_crop(self) -> None:
+        """Native-4x prepare_chained_map_patch composites neighbor overlap directly at 4x and crops Stage-1 anchor."""
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            # Full 1x map (2048x2048) with grey non-black geometry inside [0..688, 0..192]
+            full_1x = np.zeros((2048, 2048, 4), dtype=np.uint8)
+            full_1x[0:192, 0:688] = [90, 90, 90, 255]
+            Image.fromarray(full_1x, "RGBA").save(work_dir / "map_010_full_1x.png")
+
+            # Two 344x192 native-4x tiles with 48px 1x (=192px 4x) overlap: p01 at x=0, p02 at x=296
+            p01_in = work_dir / "map010_isl1_p01_input_1376x768.png"
+            p02_in = work_dir / "map010_isl1_p02_input_1376x768.png"
+            Image.new("RGB", (1376, 768), (90, 90, 90)).save(p01_in)
+            Image.new("RGB", (1376, 768), (90, 90, 90)).save(p02_in)
+
+            # Finished neighbor p01 has crisp 4x checkerboard detail on its right overlap strip
+            p01_ai_arr = np.full((768, 1376, 3), [30, 180, 70], dtype=np.uint8)
+            p01_ai_arr[::2, ::2] = [40, 220, 90]  # 1px native-4x high-frequency pattern!
+            p01_ai = work_dir / "p01_ai.png"
+            Image.fromarray(p01_ai_arr, "RGB").save(p01_ai)
+
+            # Completed Stage-1 global anchor (1376x768 1x) painted warm gold
+            g01_ai = work_dir / "g01_ai.png"
+            Image.new("RGB", (1376, 768), (200, 160, 80)).save(g01_ai)
+
+            islands = [{
+                "island_id": 1,
+                "bbox_1x": [0, 0, 640, 192],
+                "native_4x": True,
+                "style": "hybrid",
+                "global_anchors": [{"key": "map010_isl1_global01", "box_1x": [0, 0, 1376, 768], "input_path": str(g01_ai)}],
+                "patches": [
+                    {"key": "map010_isl1_p01", "box_1x": [0, 0, 344, 192], "input_path": str(p01_in), "native_4x": True},
+                    {"key": "map010_isl1_p02", "box_1x": [296, 0, 344, 192], "input_path": str(p02_in), "native_4x": True},
+                ],
+            }]
+            (work_dir / "map_010_islands.json").write_text(json.dumps(islands), encoding="utf-8")
+            (work_dir / "ai_outputs.json").write_text(
+                json.dumps({"map010_isl1_global01": str(g01_ai), "map010_isl1_p01": str(p01_ai)}),
+                encoding="utf-8",
+            )
+
+            track_b_pipeline.prepare_chained_map_patch(10, "map010_isl1_p02", work_dir)
+            out_p02 = np.array(Image.open(p02_in).convert("RGB"), dtype=np.uint8)
+            # Left 192px (48*4) overlap preserved EXACT native-4x 1px pattern from p01 (not blurred through 2x!)
+            self.assertEqual(tuple(out_p02[100, 100]), (40, 220, 90))
+            self.assertEqual(tuple(out_p02[100, 101]), (30, 180, 70))
+            # Right non-overlapping body stayed crisp 1x geometry grey
+            self.assertEqual(tuple(out_p02[100, 400]), (90, 90, 90))
+            # Stage-1 global anchor crop was written at 1376x768 with warm gold
+            ga_crop = work_dir / "map010_isl1_p02_global_anchor_1376x768.png"
+            self.assertTrue(ga_crop.is_file())
+            ga_im = Image.open(ga_crop).convert("RGB")
+            self.assertEqual(ga_im.size, (1376, 768))
+            self.assertEqual(ga_im.getpixel((600, 300)), (200, 160, 80))
+
+    def test_map_style_presets_and_preserve_native_detail(self) -> None:
+        """All map style presets produce valid prompts and preserve_native_detail keeps k_detail==1.0."""
+        seen = set()
+        for preset in track_b_pipeline.MAP_STYLE_PRESETS:
+            p_glob = track_b_pipeline.build_map_patch_prompt("TestScene", style=preset, native_4x=True, stage="global")
+            p_det = track_b_pipeline.build_map_patch_prompt(
+                "TestScene",
+                style=preset,
+                native_4x=True,
+                stage="detail",
+                has_global_anchor=True,
+                has_chained_overlap=True,
+                prompt_hint="All brown areas are calm harbor water.",
+            )
+            self.assertIn("TestScene", p_glob)
+            self.assertIn("Image 2", p_det)
+            self.assertIn("calm harbor water", p_det)
+            seen.add(p_glob)
+        self.assertEqual(len(seen), len(track_b_pipeline.MAP_STYLE_PRESETS))
+        with self.assertRaises(ValueError):
+            track_b_pipeline.build_map_patch_prompt("TestScene", style="nonexistent_style")
+
+        # preserve_native_detail=True must keep k_detail == 1.0 (never blurring crisp native-4x tiles)
+        ref_1x = np.full((64, 64, 3), 120, dtype=np.uint8)
+        ref_1x[::2, ::2] = 180
+        isl_rgb = np.repeat(np.repeat(ref_1x, 4, axis=0), 4, axis=1)
+        isl_rgb[::2, ::2] = np.clip(isl_rgb[::2, ::2].astype(np.int16) + 35, 0, 255).astype(np.uint8)
+        isl_a = np.full((256, 256), 255, dtype=np.uint8)
+        valid_1x = np.ones((64, 64), dtype=bool)
+        _, stats = track_b_pipeline.calibrate_hd_island_to_canonical_1x(
+            isl_rgb, isl_a, ref_1x, valid_1x, preserve_native_detail=True
+        )
+        self.assertEqual(stats["k_detail"], 1.0)
+
+    def test_armed_cutscene_expands_camera_bounds_without_seeding_bfs(self) -> None:
+        """Dynamically armed boat-ride scripts expand camera points without flooding walkable BFS."""
+        with tempfile.TemporaryDirectory() as td:
+            maps_bin = Path(td)
+            # Create a 128x64x2x4 map binary: walkable only on a tiny island at (tx=5..7, ty=10..12)
+            # plus an unblocked ocean region at (tx=40..50, ty=70..80) separated by blocked shoreline!
+            arr = np.zeros((128, 64, 2, 4), dtype=np.uint8)
+            arr[:, :, :, 1] = 0x20  # blocked everywhere by default
+            arr[10:13, 5:8, :, 1] = 0x00   # walkable village island
+            arr[70:81, 40:51, :, 1] = 0x00  # unblocked open ocean (must NOT be BFS-flooded!)
+            (maps_bin / "map_099.bin").write_bytes(arr.tobytes())
+
+            scenes = [{"id": 5, "map_id": 99, "event_start": 100, "event_end": 102, "script_enter": "s_enter"}]
+            events = [
+                {"id": 100, "x": 192, "y": 176, "trigger_mode": 1, "state": 1, "vanish_time": 0, "sprite_id": 1,
+                 "script_trigger": "", "script_auto": ""},
+            ]
+            all_scripts = {
+                "s_enter": [{"op": "party_set_pos", "x": 6, "y": 11, "h": 0}],
+                "s_other_scene": [
+                    {"op": "event_set_trigger_script", "event_id": 100, "target": "s_boat_ride"},
+                ],
+                "s_boat_ride": [
+                    {"op": "party_set_pos", "x": 42, "y": 72, "h": 0},
+                    {"op": "ride_npc_to", "args": [47, 77]},
+                    {"op": "scene_change", "scene_id": 15},
+                ],
+            }
+            orig_maps_bin = track_b_pipeline.MAPS_BIN
+            try:
+                track_b_pipeline.MAPS_BIN = maps_bin
+                vis, _, all_pts = track_b_pipeline.compute_reachable_walkable_and_events(
+                    99, scenes, events, all_scripts
+                )
+            finally:
+                track_b_pipeline.MAPS_BIN = orig_maps_bin
+
+            # Walkable BFS must stay strictly inside the tiny village island (<= 18 half-tiles), NOT flood ocean!
+            self.assertLessEqual(len(vis), 18)
+            # Yet camera points MUST include the armed boat-ride destination (47*32=1504, 77*16=1232)!
+            self.assertIn((1504, 1232), all_pts)
+            self.assertIn((42 * 32, 72 * 16), all_pts)
+
+    def test_map_remaster_recipes_and_overview_bbox_alignment(self) -> None:
+        """Declarative recipes load cleanly and render_map_overview aligns mismatched bboxes without stretching."""
+        import render_map_overview
+
+        rec2 = track_b_pipeline.load_map_remaster_recipe(2)
+        self.assertEqual(rec2["style"], "hybrid")
+        self.assertTrue(rec2["native_4x"])
+        self.assertIn("HARBOR WATER", rec2["prompt_hint"])
+
+        rec_default = track_b_pipeline.load_map_remaster_recipe(999)
+        self.assertEqual(rec_default["style"], "hybrid")
+        self.assertTrue(rec_default["native_4x"])
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # Old backup covers [0, 0, 100, 50] (400x200 at 4x) with bright red marker at 1x (20, 10) -> 4x (80, 40)
+            old_p = td_p / "old.png"
+            old_arr = np.zeros((200, 400, 3), dtype=np.uint8)
+            old_arr[40:48, 80:88] = [240, 30, 30]
+            Image.fromarray(old_arr, "RGB").save(old_p)
+            old_p.with_suffix(".png.bbox.json").write_text(
+                json.dumps({"map_id": 2, "bbox_1x": [0, 0, 100, 50]}), encoding="utf-8"
+            )
+            # New map widened to [0, 0, 140, 50] (560x200 at 4x): marker MUST remain at (80, 40), not stretched!
+            aligned = render_map_overview._load_old_aligned_4x(old_p, (0, 0, 140, 50))
+            self.assertEqual(aligned.size, (560, 200))
+            self.assertEqual(aligned.getpixel((82, 42)), (240, 30, 30))
+            self.assertEqual(aligned.getpixel((500, 100)), (0, 0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()
