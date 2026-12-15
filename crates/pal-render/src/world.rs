@@ -331,6 +331,28 @@ pub fn blit_atlas_frame_alpha(
     flash: bool,
     alpha: u8,
 ) -> Option<(i32, i32)> {
+    blit_atlas_frame_alpha_rect(
+        fb, cache, category, base, frame_idx, dst_x, dst_y, scale, hd, flash, alpha,
+    )
+    .map(|(size, _)| size)
+}
+
+/// Like [`blit_atlas_frame_alpha`], also returning the exact blitted screen-space rectangle
+/// `[bx, by, bx + dw, by + dh]` (honoring sentinel fallback and `trim` offsets).
+#[allow(clippy::too_many_arguments)]
+fn blit_atlas_frame_alpha_rect(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    category: &str,
+    base: &str,
+    frame_idx: usize,
+    dst_x: i32,
+    dst_y: i32,
+    scale: i32,
+    hd: bool,
+    flash: bool,
+    alpha: u8,
+) -> Option<((i32, i32), [i32; 4])> {
     let meta_key = atlas_meta_key(category, base);
 
     let (meta_w, split, actual_idx, [fx, fy, fw, fh], trim) = {
@@ -397,7 +419,7 @@ pub fn blit_atlas_frame_alpha(
             alpha,
         );
     }
-    Some((orig_w * scale, orig_h * scale))
+    Some(((orig_w * scale, orig_h * scale), [bx, by, bx + dw, by + dh]))
 }
 
 /// Query a frame's 1x logical `(w, h)` from an atlas JSON (triggers pull-request if not loaded).
@@ -652,7 +674,7 @@ pub fn blit_rng_fullscreen(
     true
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 enum DepthItem {
     Tile {
         sort_y: i32,
@@ -662,7 +684,7 @@ enum DepthItem {
     },
     HdOccluder {
         sort_y: i32,
-        page_key: String,
+        page_idx: u16,
         strip: HdOccluderStrip,
     },
     Sprite {
@@ -674,6 +696,83 @@ enum DepthItem {
         cast_shadow: bool,
         layer: i32,
     },
+}
+
+/// Returns `true` iff the union of `opaque_rects` (`(x, y, w, h)`) completely covers
+/// `[vx, vx + vw) × [vy, vy + vh)`.
+pub fn rect_covered_by_rooms(
+    vx: i32,
+    vy: i32,
+    vw: i32,
+    vh: i32,
+    opaque_rects: &[(i32, i32, i32, i32)],
+) -> bool {
+    if vw <= 0 || vh <= 0 {
+        return true;
+    }
+    if opaque_rects.is_empty() {
+        return false;
+    }
+    let vx1 = vx.saturating_add(vw);
+    let vy1 = vy.saturating_add(vh);
+
+    // Fast path: a single opaque room covers the entire viewport.
+    for &(rx, ry, rw, rh) in opaque_rects {
+        if rw > 0
+            && rh > 0
+            && rx <= vx
+            && ry <= vy
+            && rx.saturating_add(rw) >= vx1
+            && ry.saturating_add(rh) >= vy1
+        {
+            return true;
+        }
+    }
+
+    let mut clipped: Vec<[i32; 4]> = Vec::with_capacity(opaque_rects.len());
+    let mut xs: Vec<i32> = Vec::with_capacity(opaque_rects.len() * 2 + 2);
+    let mut ys: Vec<i32> = Vec::with_capacity(opaque_rects.len() * 2 + 2);
+    xs.push(vx);
+    xs.push(vx1);
+    ys.push(vy);
+    ys.push(vy1);
+    for &(rx, ry, rw, rh) in opaque_rects {
+        if rw <= 0 || rh <= 0 {
+            continue;
+        }
+        let x0 = rx.max(vx);
+        let y0 = ry.max(vy);
+        let x1 = rx.saturating_add(rw).min(vx1);
+        let y1 = ry.saturating_add(rh).min(vy1);
+        if x0 < x1 && y0 < y1 {
+            clipped.push([x0, y0, x1, y1]);
+            xs.push(x0);
+            xs.push(x1);
+            ys.push(y0);
+            ys.push(y1);
+        }
+    }
+    if clipped.is_empty() {
+        return false;
+    }
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+
+    for wy in ys.windows(2) {
+        let (cy0, cy1) = (wy[0], wy[1]);
+        for wx in xs.windows(2) {
+            let (cx0, cx1) = (wx[0], wx[1]);
+            let covered = clipped
+                .iter()
+                .any(|r| r[0] <= cx0 && r[2] >= cx1 && r[1] <= cy0 && r[3] >= cy1);
+            if !covered {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Resolve the atlas frame index for an NPC/event sprite matching DOS PAL `PAL_SceneDrawSprites` (#77).
@@ -711,6 +810,19 @@ pub fn render_world(
     world: &WorldRenderState,
     hd: bool,
 ) {
+    let mut ground_backup = Vec::new();
+    render_world_with_scratch(fb, cache, fonts, state, world, hd, &mut ground_backup);
+}
+
+pub(crate) fn render_world_with_scratch(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    state: &GameState,
+    world: &WorldRenderState,
+    hd: bool,
+    ground_backup: &mut Vec<u8>,
+) {
     fb.clear(Color::BLACK);
 
     if let Some((rng_id, frame_idx)) = world.active_rng {
@@ -742,66 +854,92 @@ pub fn render_world(
     let mut hd_fully_covered = false;
     let mut hd_used = false;
     let mut hd_meta_pending = false;
-    let mut ground_pixels: Option<Vec<u8>> = None;
+    let mut hd_mask_only = false;
+    let mut hd_meta_key_opt: Option<String> = None;
+    let mut hd_visible_strips: Vec<HdOccluderStrip> = Vec::new();
+
     if hd {
         let meta_key = hd_map_meta_key(map_id);
         let hd_snapshot = cache.get_or_request_hd_map(&meta_key).map(|meta| {
-            let visible_rooms: Vec<(String, i32, i32, i32, i32)> = meta
+            let visible_rooms: Vec<(usize, i32, i32, i32, i32)> = meta
                 .rooms
                 .iter()
-                .filter(|rm| {
+                .enumerate()
+                .filter(|(_, rm)| {
                     rm.x + rm.w >= view_x - 8
                         && rm.x <= view_x + 328
                         && rm.y + rm.h >= view_y - 8
                         && rm.y <= view_y + 208
                 })
-                .map(|rm| (hd_map_asset_key(map_id, &rm.file), rm.x, rm.y, rm.w, rm.h))
+                .map(|(idx, rm)| (idx, rm.x, rm.y, rm.w, rm.h))
                 .collect();
 
-            let visible_strips: Vec<(String, HdOccluderStrip)> = meta
-                .strips
-                .iter()
-                .filter(|st| {
-                    st.dx + st.dw >= view_x - 4
-                        && st.dx <= view_x + 324
-                        && st.dy + st.dh >= view_y - 4
-                        && st.dy <= view_y + 204
-                })
-                .filter_map(|st| {
-                    meta.occluder_pages
-                        .get(st.page as usize)
-                        .map(|pf| (hd_map_asset_key(map_id, pf), *st))
-                })
-                .collect();
-            (visible_rooms, visible_strips, meta.mask_only)
+            let mut strip_indices = Vec::new();
+            meta.query_strips_in_rect(
+                view_x - 4,
+                view_y - 4,
+                view_x + 324,
+                view_y + 204,
+                &mut strip_indices,
+            );
+            let page_count = meta.occluder_pages.len();
+            let mut visible_strips = Vec::with_capacity(strip_indices.len());
+            let mut unique_pages: Vec<u16> = Vec::new();
+            for idx in strip_indices {
+                let st = meta.strips[idx as usize];
+                if (st.page as usize) < page_count {
+                    visible_strips.push(st);
+                    if !unique_pages.contains(&st.page) {
+                        unique_pages.push(st.page);
+                    }
+                }
+            }
+            (visible_rooms, visible_strips, unique_pages, meta.mask_only)
         });
 
-        if let Some((visible_rooms, visible_strips, mask_only)) = hd_snapshot {
+        if let Some((visible_rooms, visible_strips, unique_pages, mask_only)) = hd_snapshot {
             // Request all visible room chunks & spatial occluder pages (only intersecting tiles!)
             let mut all_rooms_ready = !visible_rooms.is_empty();
-            for (rkey, _, _, _, _) in &visible_rooms {
-                if cache.get_or_request_texture(rkey).is_none() {
+            let mut any_room_ready = false;
+            let mut ready_rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(visible_rooms.len());
+            for &(room_idx, rx, ry, rw, rh) in &visible_rooms {
+                if cache.touch_or_request_hd_room(&meta_key, room_idx).is_some() {
+                    any_room_ready = true;
+                    ready_rects.push((rx, ry, rw, rh));
+                } else {
                     all_rooms_ready = false;
                 }
             }
-            let mut seen_pages: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            for (pkey, _) in &visible_strips {
-                if seen_pages.insert(pkey.as_str()) {
-                    let _ = cache.get_or_request_texture(pkey);
-                }
+            for page_idx in unique_pages {
+                let _ = cache.touch_or_request_hd_page(&meta_key, page_idx as usize);
             }
 
             if all_rooms_ready {
                 hd_fully_covered = true;
             }
 
-            // Render GOP ground tiles underneath HD rooms whenever any part of the viewport
-            // extends past `maps_hd` room bounds (or rooms have transparent edge cutouts, e.g.
-            // Map 2 boat ride to Fairy Island past x=1432) so no black bars ever appear.
-            let any_room_ready = visible_rooms
-                .iter()
-                .any(|(rkey, _, _, _, _)| cache.get_texture(rkey).is_some());
-            if any_room_ready || visible_rooms.is_empty() {
+            // Render GOP ground tiles underneath HD rooms ONLY when:
+            //  1. Ready HD rooms do not cover the full viewport, AND
+            //  2. The uncovered region outside HD rooms actually contains non-void GOP tiles
+            //     (e.g. Map 2 boat cutscene past x=1680, while indoor black-void maps like
+            //     map_010 / map_012 and fully covered maps like map_001 / map_057 never load
+            //     the 6-15 MB `gop_XXX_4x.webp` atlas or wastefully blit ~300 tiles/frame).
+            let vp_w = ((fb.width as i32) + scale - 1) / scale;
+            let vp_h = ((fb.height as i32) + scale - 1) / scale;
+            let hd_viewport_covered = rect_covered_by_rooms(view_x, view_y, vp_w, vp_h, &ready_rects);
+            if !hd_viewport_covered
+                && (any_room_ready || visible_rooms.is_empty())
+                && uncovered_viewport_needs_gop(
+                    cache,
+                    map_id,
+                    &gop_base,
+                    view_x,
+                    view_y,
+                    vp_w,
+                    vp_h,
+                    &ready_rects,
+                )
+            {
                 render_gop_tiles(
                     fb,
                     cache,
@@ -813,24 +951,25 @@ pub fn render_world(
                     hd,
                     &mut depth_queue,
                     false,
+                    Some(&ready_rects),
                 );
             }
 
             // Blit all ready HD ground chunks at exact 1:1 4x integer pixels (0px seam tearing!)
-            for (rkey, rx, ry, rw, rh) in &visible_rooms {
-                let dx = (*rx - view_x) * scale;
-                let dy = (*ry - view_y) * scale;
-                let dw = *rw * scale;
-                let dh = *rh * scale;
+            for &(room_idx, rx, ry, rw, rh) in &visible_rooms {
+                let dx = (rx - view_x) * scale;
+                let dy = (ry - view_y) * scale;
+                let dw = rw * scale;
+                let dh = rh * scale;
                 // Track-B 2x chunks: upscale once in place (byte-identical to the per-frame bilinear
                 // path) so every later frame blits the 4x texture 1:1; the 2x source is dropped.
                 let is_2x = cache
-                    .get_texture(rkey)
+                    .get_hd_room_texture(&meta_key, room_idx)
                     .is_some_and(|t| dw == t.width as i32 * 2 && dh == t.height as i32 * 2);
                 if is_2x {
-                    let _ = cache.upscale_texture_in_place_2x(rkey);
+                    let _ = cache.upscale_hd_room_in_place_2x(&meta_key, room_idx);
                 }
-                if let Some(tex) = cache.get_texture(rkey) {
+                if let Some(tex) = cache.get_hd_room_texture(&meta_key, room_idx) {
                     fb.blit_region_scaled(
                         &tex.pixels,
                         tex.width,
@@ -849,18 +988,10 @@ pub fn render_world(
                 }
             }
 
-            // Queue Y-sorted Track-B occluder strips (only when HD chunks are drawn)
             if hd_used {
-                if mask_only && !visible_strips.is_empty() {
-                    ground_pixels = Some(fb.pixels.clone());
-                }
-                for (pkey, strip) in visible_strips {
-                    depth_queue.push(DepthItem::HdOccluder {
-                        sort_y: strip.sort_y,
-                        page_key: pkey,
-                        strip,
-                    });
-                }
+                hd_mask_only = mask_only;
+                hd_visible_strips = visible_strips;
+                hd_meta_key_opt = Some(meta_key);
             } else {
                 // Keep HD chunks loading without pulling a 45 MB legacy `gop_*_4x` atlas into LRU
                 hd_meta_pending = true;
@@ -873,7 +1004,19 @@ pub fn render_world(
 
     // 2. Legacy 1995 GOP Tile Renderer (retro 1x mode, or un-remastered maps 59..221 where meta.json is absent)
     if !hd_fully_covered && !hd_used && !hd_meta_pending {
-        render_gop_tiles(fb, cache, map_id, &gop_base, view_x, view_y, scale, hd, &mut depth_queue, true);
+        render_gop_tiles(
+            fb,
+            cache,
+            map_id,
+            &gop_base,
+            view_x,
+            view_y,
+            scale,
+            hd,
+            &mut depth_queue,
+            true,
+            None,
+        );
     }
 
     // 3. Optional HD click-to-walk ripple on ground
@@ -891,7 +1034,9 @@ pub fn render_world(
     }
 
     // 4. Collect Y-sorted, viewport-culled sprites (party + scene NPCs) via pal-core
+    let mut has_any_sprite = false;
     for sp in visible_field_sprites(state, world, view_x, view_y) {
+        has_any_sprite = true;
         let mgo_base = format!("mgo_{:03}", sp.sprite_id);
         let meta_key = atlas_meta_key("mgo", &mgo_base);
         let total_frames = cache
@@ -936,12 +1081,45 @@ pub fn render_world(
         });
     }
 
+    // 5. Queue HD occluder strips and copy reusable `ground_backup` only when needed.
+    //    For `maskOnly` maps with no sprites on screen, skip both the 4.1 MB backup copy and all strips.
+    let mut use_ground_backup = false;
+    if hd_used && !hd_visible_strips.is_empty() {
+        if hd_mask_only {
+            if has_any_sprite {
+                let len = fb.pixels.len();
+                ground_backup.resize(len, 0);
+                ground_backup.copy_from_slice(&fb.pixels);
+                use_ground_backup = true;
+                for strip in hd_visible_strips {
+                    depth_queue.push(DepthItem::HdOccluder {
+                        sort_y: strip.sort_y,
+                        page_idx: strip.page,
+                        strip,
+                    });
+                }
+            }
+        } else {
+            for strip in hd_visible_strips {
+                depth_queue.push(DepthItem::HdOccluder {
+                    sort_y: strip.sort_y,
+                    page_idx: strip.page,
+                    strip,
+                });
+            }
+        }
+    }
+
     // Painter's algorithm Y-sort
     depth_queue.sort_by_key(|item| match item {
         DepthItem::Tile { sort_y, .. } => (*sort_y, 0),
         DepthItem::HdOccluder { sort_y, .. } => (*sort_y, 0),
         DepthItem::Sprite { sort_y, .. } => (*sort_y, 1),
     });
+
+    let fb_w_i32 = fb.width as i32;
+    let fb_h_i32 = fb.height as i32;
+    let mut drawn_sprite_rects: Vec<[i32; 4]> = Vec::with_capacity(16);
 
     for item in depth_queue {
         match item {
@@ -951,29 +1129,57 @@ pub fn render_world(
                 blit_atlas_frame(fb, cache, "gop", &gop_base, sprite, dx, dy, scale, hd);
             }
             DepthItem::HdOccluder {
-                page_key, strip, ..
+                page_idx, strip, ..
             } => {
-                if let Some(tex) = cache.get_texture(&page_key) {
-                    let dx = (strip.dx - view_x) * scale;
-                    let dy = (strip.dy - view_y) * scale;
-                    let dw = strip.dw * scale;
-                    let dh = strip.dh * scale;
-                    if let Some(ground) = &ground_pixels {
-                        fb.blit_masked_from_ground(
-                            ground,
-                            &tex.pixels,
-                            tex.width,
-                            tex.height,
-                            strip.sx,
-                            strip.sy,
-                            strip.sw,
-                            strip.sh,
-                            dx,
-                            dy,
-                            dw,
-                            dh,
-                        );
-                    } else {
+                let dx = (strip.dx - view_x) * scale;
+                let dy = (strip.dy - view_y) * scale;
+                let dw = strip.dw * scale;
+                let dh = strip.dh * scale;
+                if use_ground_backup {
+                    let sx0 = dx;
+                    let sy0 = dy;
+                    let sx1 = dx + dw;
+                    let sy1 = dy + dh;
+                    let mut clip_x0 = i32::MAX;
+                    let mut clip_y0 = i32::MAX;
+                    let mut clip_x1 = i32::MIN;
+                    let mut clip_y1 = i32::MIN;
+                    for &[rx0, ry0, rx1, ry1] in &drawn_sprite_rects {
+                        let ix0 = sx0.max(rx0);
+                        let iy0 = sy0.max(ry0);
+                        let ix1 = sx1.min(rx1);
+                        let iy1 = sy1.min(ry1);
+                        if ix0 < ix1 && iy0 < iy1 {
+                            clip_x0 = clip_x0.min(ix0);
+                            clip_y0 = clip_y0.min(iy0);
+                            clip_x1 = clip_x1.max(ix1);
+                            clip_y1 = clip_y1.max(iy1);
+                        }
+                    }
+                    if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 {
+                        continue;
+                    }
+                    if let Some(meta_key) = hd_meta_key_opt.as_deref() {
+                        if let Some(tex) = cache.get_hd_page_texture(meta_key, page_idx as usize) {
+                            fb.blit_masked_from_ground_clipped(
+                                ground_backup,
+                                &tex.pixels,
+                                tex.width,
+                                tex.height,
+                                strip.sx,
+                                strip.sy,
+                                strip.sw,
+                                strip.sh,
+                                dx,
+                                dy,
+                                dw,
+                                dh,
+                                [clip_x0, clip_y0, clip_x1, clip_y1],
+                            );
+                        }
+                    }
+                } else if let Some(meta_key) = hd_meta_key_opt.as_deref() {
+                    if let Some(tex) = cache.get_hd_page_texture(meta_key, page_idx as usize) {
                         fb.blit_region_scaled(
                             &tex.pixels,
                             tex.width,
@@ -1011,23 +1217,157 @@ pub fn render_world(
                         None => (0, 0, false),
                     })
                     .unwrap_or((24, 40, false));
+                let mut bounds: Option<[i32; 4]> = None;
                 // Skip shadow for blank/cutscene-hide cutout sprites (e.g. 1x1 `mgo_232` in #86)
                 // and for frames explicitly marked shadowless via per-frame `shadowFrames`.
                 if hd && cast_shadow && draw_shadow && fw > 4 && fh > 4 {
                     let shadow_w = ((fw as f32) * 0.36).clamp(7.0, 13.0);
                     let rx = (shadow_w * scale as f32).round() as i32;
                     let ry = (shadow_w * 0.42 * scale as f32).round().max(2.0) as i32;
-                    fb.draw_soft_ellipse_shadow(screen_x, screen_y + 3 * scale, rx, ry, 118);
+                    let cy = screen_y + 3 * scale;
+                    fb.draw_soft_ellipse_shadow(screen_x, cy, rx, ry, 118);
+                    if rx > 0 && ry > 0 {
+                        bounds = Some([screen_x - rx, cy - ry, screen_x + rx + 1, cy + ry + 1]);
+                    }
                 }
                 let anchor_pad = if layer < 0 { 5 } else { 6 };
                 let dx = screen_x - (fw * scale) / 2;
                 let dy = screen_y - (fh - anchor_pad) * scale;
-                blit_atlas_frame(fb, cache, "mgo", &mgo_base, frame, dx, dy, scale, hd);
+                if let Some((_, rect)) = blit_atlas_frame_alpha_rect(
+                    fb, cache, "mgo", &mgo_base, frame, dx, dy, scale, hd, false, 255,
+                ) {
+                    bounds = Some(match bounds {
+                        Some(b) => [
+                            b[0].min(rect[0]),
+                            b[1].min(rect[1]),
+                            b[2].max(rect[2]),
+                            b[3].max(rect[3]),
+                        ],
+                        None => rect,
+                    });
+                }
+                if use_ground_backup {
+                    if let Some(b) = bounds {
+                        let x0 = b[0].max(0).min(fb_w_i32);
+                        let y0 = b[1].max(0).min(fb_h_i32);
+                        let x1 = b[2].max(0).min(fb_w_i32);
+                        let y1 = b[3].max(0).min(fb_h_i32);
+                        if x0 < x1 && y0 < y1 {
+                            drawn_sprite_rects.push([x0, y0, x1, y1]);
+                        }
+                    }
+                }
             }
         }
     }
 
     apply_post_fx(fb, world, hd);
+}
+
+/// Check whether any GOP tile intersecting the viewport outside `covered_rooms` actually has
+/// visible non-void ground artwork. Avoids loading 6-15 MB `gop_XXX_4x.webp` atlases on indoor
+/// black-void maps (`map_010`, `map_012`) whose exterior tiles are all empty frame-0 void.
+#[allow(clippy::too_many_arguments)]
+fn uncovered_viewport_needs_gop(
+    cache: &mut AssetCache,
+    map_id: u16,
+    gop_base: &str,
+    view_x: i32,
+    view_y: i32,
+    vp_w: i32,
+    vp_h: i32,
+    covered_rooms: &[(i32, i32, i32, i32)],
+) -> bool {
+    let map_key = map_bin_key(map_id);
+    if cache.get_or_request_map(&map_key).is_none() {
+        // Wait for lightweight 64 KB `map_XXX.bin` before deciding whether `gop_4x` is needed.
+        // If `map_XXX.bin` is permanently missing, nothing can be rendered anyway.
+        return false;
+    }
+    let Some(map_bytes) = cache.get_map(&map_key) else {
+        return false;
+    };
+
+    let min_tx = ((view_x - 32) / 32).clamp(0, 63);
+    let max_tx = ((view_x + vp_w + 32) / 32).clamp(0, 63);
+    let min_ty = ((view_y - 32) / 16).clamp(0, 127);
+    let max_ty = ((view_y + vp_h + 40) / 16).clamp(0, 127);
+
+    let mut has_uncovered_zero_tile = false;
+    for ty in min_ty..=max_ty {
+        for tx in min_tx..=max_tx {
+            for h in 0..2 {
+                let world_tx = tx * 32 + h * 16 - 16;
+                let world_ty = ty * 16 + h * 8 - 8;
+                // Skip tiles completely outside viewport or completely covered by ready HD rooms.
+                if world_tx + 32 <= view_x
+                    || world_tx >= view_x + vp_w
+                    || world_ty + 16 <= view_y
+                    || world_ty >= view_y + vp_h
+                {
+                    continue;
+                }
+                if !covered_rooms.is_empty()
+                    && rect_covered_by_rooms(world_tx, world_ty, 32, 16, covered_rooms)
+                {
+                    continue;
+                }
+                let off = (((ty * 64 + tx) * 2 + h) * 4) as usize;
+                if off + 3 >= map_bytes.len() {
+                    continue;
+                }
+                let b0 = map_bytes[off] as usize;
+                let b1 = map_bytes[off + 1] as usize;
+                let b2 = map_bytes[off + 2] as usize;
+                let b3 = map_bytes[off + 3] as usize;
+                let btm_sprite = b0 | ((b1 & 0x10) << 4);
+                let raw_top = b2 | ((b3 & 0x10) << 4);
+                if btm_sprite > 0 || raw_top > 0 {
+                    return true;
+                }
+                has_uncovered_zero_tile = true;
+            }
+        }
+    }
+
+    if !has_uncovered_zero_tile {
+        return false;
+    }
+
+    // All uncovered tiles reference sprite index 0. Probe tiny `gop_XXX_1x.webp` (~30 KB)
+    // instead of 6-15 MB `gop_XXX_4x.webp` to see whether frame 0 is black void.
+    let gop_meta_key = atlas_meta_key("gop", gop_base);
+    let gop_1x_key = atlas_tex_key("gop", gop_base, false);
+    let _ = cache.get_or_request_atlas(&gop_meta_key);
+    let _ = cache.get_or_request_texture(&gop_1x_key);
+    let (Some(meta), Some(tex)) = (cache.get_atlas(&gop_meta_key), cache.get_texture(&gop_1x_key)) else {
+        return false;
+    };
+    let Some(&[fx, fy, fw, fh]) = meta.frames.first() else {
+        return false;
+    };
+    if fw <= 0 || fh <= 0 || tex.is_alpha_only() {
+        return false;
+    }
+    let tw = tex.width as i32;
+    let th = tex.height as i32;
+    let x0 = fx.max(0).min(tw);
+    let y0 = fy.max(0).min(th);
+    let x1 = (fx + fw).max(0).min(tw);
+    let y1 = (fy + fh).max(0).min(th);
+    for y in y0..y1 {
+        let row = (y as usize) * (tex.width as usize);
+        for x in x0..x1 {
+            let i = (row + x as usize) * 4;
+            if i + 3 < tex.pixels.len()
+                && tex.pixels[i + 3] > 0
+                && (tex.pixels[i] > 0 || tex.pixels[i + 1] > 0 || tex.pixels[i + 2] > 0)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1042,6 +1382,7 @@ fn render_gop_tiles(
     hd: bool,
     depth_queue: &mut Vec<DepthItem>,
     queue_elevated: bool,
+    skip_covered: Option<&[(i32, i32, i32, i32)]>,
 ) {
     let map_key = map_bin_key(map_id);
     let gop_meta_key = atlas_meta_key("gop", gop_base);
@@ -1057,11 +1398,11 @@ fn render_gop_tiles(
         gop_tex_key_1x
     };
 
-    let map_bytes_opt = cache.get_or_request_map(&map_key).map(|s| s.to_vec());
+    let _ = cache.get_or_request_map(&map_key);
     let _ = cache.get_or_request_atlas(&gop_meta_key);
     let _ = cache.get_or_request_texture(&gop_tex_key);
 
-    if let Some(map_bytes) = map_bytes_opt {
+    if let Some(map_bytes) = cache.get_map(&map_key) {
         let gop_meta = cache.get_atlas(&gop_meta_key);
         let gop_tex = cache.get_texture(&gop_tex_key);
         let gop_tex_scale = match (gop_meta, gop_tex) {
@@ -1121,6 +1462,13 @@ fn render_gop_tiles(
 
                     let world_tx = tx * 32 + h * 16 - 16;
                     let world_ty = ty * 16 + h * 8 - 8;
+                    if let Some(covered) = skip_covered {
+                        if !covered.is_empty()
+                            && rect_covered_by_rooms(world_tx, world_ty, 32, 16, covered)
+                        {
+                            continue;
+                        }
+                    }
                     let dx = (world_tx - view_x) * scale;
                     let dy = (world_ty - view_y) * scale;
 
@@ -1684,5 +2032,209 @@ mod tests {
         assert_eq!(fb.pixels[p_org], 0);
         let non_black = fb.pixels.chunks_exact(4).filter(|p| p[0] == 250).count();
         assert_eq!(non_black, 16);
+    }
+
+    #[test]
+    fn test_rect_covered_by_rooms_exact_and_gaps() {
+        // Empty viewport is trivially covered; empty rooms never cover non-empty viewport.
+        assert!(rect_covered_by_rooms(0, 0, 0, 200, &[]));
+        assert!(!rect_covered_by_rooms(0, 0, 320, 200, &[]));
+
+        // Single room exactly or loosely covering viewport.
+        assert!(rect_covered_by_rooms(100, 50, 320, 200, &[(0, 0, 512, 512)]));
+        assert!(rect_covered_by_rooms(100, 50, 320, 200, &[(100, 50, 320, 200)]));
+
+        // Two abutting rooms with zero gap cover viewport.
+        assert!(rect_covered_by_rooms(
+            0,
+            0,
+            320,
+            200,
+            &[(0, 0, 160, 200), (160, 0, 160, 200)]
+        ));
+
+        // 1px seam gap between rooms -> not covered.
+        assert!(!rect_covered_by_rooms(
+            0,
+            0,
+            320,
+            200,
+            &[(0, 0, 159, 200), (160, 0, 160, 200)]
+        ));
+
+        // Partial right-edge gap (Map 2 boat edge extending past x=1432) -> not covered.
+        assert!(!rect_covered_by_rooms(
+            1200,
+            400,
+            320,
+            200,
+            &[(1000, 300, 432, 400)]
+        ));
+
+        // 2x2 grid of rooms covers viewport; removing bottom-right room leaves uncovered corner.
+        let grid = [
+            (0, 0, 200, 120),
+            (200, 0, 200, 120),
+            (0, 120, 200, 120),
+            (200, 120, 200, 120),
+        ];
+        assert!(rect_covered_by_rooms(50, 20, 320, 200, &grid));
+        assert!(!rect_covered_by_rooms(50, 20, 320, 200, &grid[..3]));
+    }
+
+    #[test]
+    fn test_hd_world_gates_gop_when_covered_and_falls_back_on_gap_or_transparency() {
+        let mut fonts = FontEngine::new();
+        let mut state = GameState::default();
+        state.party.clear();
+        let mut fb = Framebuffer::new(1280, 800);
+
+        // Case 1: Opaque HD room covers the entire 320x200 viewport -> must NOT request GOP assets.
+        let mut cache = AssetCache::new(64 * 1024 * 1024);
+        let meta_key = hd_map_meta_key(2);
+        let meta_json = r#"{"mapId":2,"scale":4,"rooms":[{"file":"r0_4x.webp","x":0,"y":0,"w":400,"h":300}],"occluders":{"pages":[],"maskOnly":true,"strips":[]}}"#;
+        assert!(cache.upload_hd_map_json(meta_key, meta_json));
+        let room_key = hd_map_asset_key(2, "r0_4x.webp");
+        cache.upload_texture(room_key.clone(), 4, 4, vec![255u8; 4 * 4 * 4], false);
+
+        let mut world = WorldRenderState {
+            map_id_override: Some(2),
+            cam_override: Some((0, 0)),
+            ..Default::default()
+        };
+        let mut scratch = Vec::new();
+        render_world_with_scratch(&mut fb, &mut cache, &mut fonts, &state, &world, true, &mut scratch);
+        let reqs = cache.drain_requests();
+        assert!(
+            reqs.is_empty(),
+            "covered opaque HD viewport must not request GOP fallback, got {:?}",
+            reqs
+        );
+
+        // Case 2: Camera slides past x=400 (boat edge gap) -> first probes `map_002.bin`, then
+        // requests `gop_002` when uncovered tiles have non-void artwork.
+        world.cam_override = Some((200, 0));
+        render_world_with_scratch(&mut fb, &mut cache, &mut fonts, &state, &world, true, &mut scratch);
+        let reqs_probe = cache.drain_requests();
+        assert!(
+            reqs_probe.iter().any(|r| r.key.contains("map_002")),
+            "uncovered HD edge must probe lightweight map_002.bin first, got {:?}",
+            reqs_probe
+        );
+        // Upload a map binary with a non-zero tile at (400..520, 0..200) -> MUST request gop_002.
+        let mut map_bin = vec![0u8; 64 * 128 * 2 * 4];
+        for chunk in map_bin.chunks_exact_mut(4) {
+            chunk[0] = 5; // non-void bottom tile index 5
+        }
+        cache.upload_map_binary(map_bin_key(2), map_bin);
+        render_world_with_scratch(&mut fb, &mut cache, &mut fonts, &state, &world, true, &mut scratch);
+        let reqs_gap = cache.drain_requests();
+        assert!(
+            reqs_gap.iter().any(|r| r.key.contains("gop_002")),
+            "uncovered non-void HD edge must request GOP fallback, got {:?}",
+            reqs_gap
+        );
+
+        // Case 3: Indoor void outside room (all uncovered tiles == 0 and gop_1x frame 0 is black)
+        // -> MUST NOT request 6-15 MB `gop_002_4x.webp`.
+        let mut cache_void = AssetCache::new(64 * 1024 * 1024);
+        assert!(cache_void.upload_hd_map_json(hd_map_meta_key(2), meta_json));
+        cache_void.upload_texture(room_key, 4, 4, vec![255u8; 4 * 4 * 4], false);
+        cache_void.upload_map_binary(map_bin_key(2), vec![0u8; 64 * 128 * 2 * 4]);
+        assert!(cache_void.upload_atlas_json(
+            atlas_meta_key("gop", "gop_002"),
+            r#"{"w":32,"h":15,"frames":[[0,0,32,15]]}"#,
+        ));
+        cache_void.upload_texture(
+            atlas_tex_key("gop", "gop_002", false),
+            32,
+            15,
+            vec![0u8; 32 * 15 * 4],
+            false,
+        );
+        world.cam_override = Some((200, 0));
+        render_world_with_scratch(&mut fb, &mut cache_void, &mut fonts, &state, &world, true, &mut scratch);
+        let reqs_void = cache_void.drain_requests();
+        assert!(
+            !reqs_void.iter().any(|r| r.key.contains("gop_002_4x")),
+            "indoor black-void exterior must NOT request gop_4x, got {:?}",
+            reqs_void
+        );
+    }
+
+    #[test]
+    fn test_mask_only_sprite_bbox_culling_and_no_sprite_skip() {
+        let mut fonts = FontEngine::new();
+        let mut cache = AssetCache::new(64 * 1024 * 1024);
+        // 64x64 HD framebuffer = 16x16 logical viewport at scale=4.
+        let mut fb = Framebuffer::new(64, 64);
+
+        let meta_json = r#"{"mapId":9,"scale":4,"rooms":[{"file":"r0_4x.webp","x":0,"y":0,"w":64,"h":64}],"occluders":{"pages":["occ_0.webp"],"maskOnly":true,"strips":[{"page":0,"sortY":200,"sx":0,"sy":0,"sw":32,"sh":32,"dx":4,"dy":4,"dw":8,"dh":8}]}}"#;
+        assert!(cache.upload_hd_map_json(hd_map_meta_key(9), meta_json));
+        // Distinct green ground chunk
+        let mut room_px = vec![0u8; 64 * 64 * 4];
+        for px in room_px.chunks_exact_mut(4) {
+            px.copy_from_slice(&[20, 180, 60, 255]);
+        }
+        cache.upload_texture(hd_map_asset_key(9, "r0_4x.webp"), 64, 64, room_px, false);
+        // Half-opaque occluder mask over left half of strip, semi-transparent right half
+        let mut mask_px = vec![0u8; 32 * 32 * 4];
+        for y in 0..32usize {
+            for x in 0..32usize {
+                mask_px[(y * 32 + x) * 4 + 3] = if x < 16 { 255 } else { 128 };
+            }
+        }
+        cache.upload_texture(hd_map_asset_key(9, "occ_0.webp"), 32, 32, mask_px, false);
+
+        // No sprites on screen -> ground_backup stays empty (skipped copy + skipped maskOnly strip).
+        let mut state_empty = GameState::default();
+        state_empty.party.clear();
+        let world = WorldRenderState {
+            map_id_override: Some(9),
+            cam_override: Some((0, 0)),
+            ..Default::default()
+        };
+        let mut scratch = Vec::new();
+        render_world_with_scratch(&mut fb, &mut cache, &mut fonts, &state_empty, &world, true, &mut scratch);
+        assert!(scratch.is_empty(), "zero-sprite frame must skip ground_backup copy");
+
+        // With a party sprite behind the occluder strip (sort_y < 200), ground_backup is populated
+        // and the occluder restores ground pixels over the sprite.
+        assert!(cache.upload_atlas_json(
+            atlas_meta_key("mgo", "mgo_002"),
+            r#"{"w":8,"h":8,"frames":[[0,0,8,8]]}"#,
+        ));
+        let mut sp_px = vec![0u8; 8 * 8 * 4];
+        for px in sp_px.chunks_exact_mut(4) {
+            px.copy_from_slice(&[240, 20, 20, 255]);
+        }
+        cache.upload_texture(atlas_tex_key("mgo", "mgo_002", true), 8, 8, sp_px, false);
+
+        let mut state_with_party = GameState::default();
+        state_with_party.roles[0].walk_sprite_mgo = 2;
+        state_with_party.party = vec![pal_core::state::PartyMember {
+            role_id: 0,
+            x: 8,
+            y: 10,
+            dir: 0,
+            frame: 0,
+        }];
+        render_world_with_scratch(&mut fb, &mut cache, &mut fonts, &state_with_party, &world, true, &mut scratch);
+        assert_eq!(scratch.len(), fb.pixels.len());
+        // Sprite sits at dx=16..48, dy=32..64; occluder strip sits at dx=16..48, dy=16..48
+        // (left half x=16..32 has mask alpha=255, right half x=32..48 has mask alpha=128).
+        // Pixel (20, 36): inside sprite & opaque left half of strip -> restored to green ground.
+        let occ_idx = (36 * 64 + 20) * 4;
+        assert_eq!(&fb.pixels[occ_idx..occ_idx + 4], &[20, 180, 60, 255]);
+        // Pixel (36, 36): inside sprite & alpha=128 right half of strip -> blended red+green.
+        let blend_idx = (36 * 64 + 36) * 4;
+        assert!(
+            fb.pixels[blend_idx] > 100 && fb.pixels[blend_idx] < 160 && fb.pixels[blend_idx + 1] > 80,
+            "expected semi-transparent occluder blend at (36,36), got {:?}",
+            &fb.pixels[blend_idx..blend_idx + 4]
+        );
+        // Pixel (20, 52): inside sprite but BELOW the occluder strip -> stays red sprite.
+        let vis_idx = (52 * 64 + 20) * 4;
+        assert_eq!(&fb.pixels[vis_idx..vis_idx + 4], &[240, 20, 20, 255]);
     }
 }

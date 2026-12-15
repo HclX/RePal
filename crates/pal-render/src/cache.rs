@@ -29,6 +29,8 @@ pub struct Texture {
     pub pixels: Vec<u8>,
     pub last_used_tick: u64,
     pub pinned: bool,
+    /// True when this is an RGBA texture and every pixel has `alpha == 255` (always `false` for A8).
+    pub fully_opaque: bool,
 }
 
 impl Texture {
@@ -82,6 +84,10 @@ pub struct HdOccluderStrip {
     pub dh: i32,
 }
 
+const STRIP_GRID_CELL: i32 = 128;
+const STRIP_GRID_DIM: usize = 16; // 16 * 128 = 2048 logical pixels
+const STRIP_GRID_LEN: usize = STRIP_GRID_DIM * STRIP_GRID_DIM; // 256 buckets
+
 #[derive(Clone, Debug, Default)]
 pub struct HdMapMeta {
     pub map_id: u16,
@@ -91,6 +97,14 @@ pub struct HdMapMeta {
     pub strips: Vec<HdOccluderStrip>,
     /// True when `occluder_pages` only encode an alpha mask (`RGB = 0`) and RGB comes from `rooms`.
     pub mask_only: bool,
+    /// Pre-formatted asset keys for `occluder_pages` (`graphics/maps_hd/map_{:03}/<page>`).
+    pub page_keys: Vec<String>,
+    /// Pre-formatted asset keys for `rooms` (`graphics/maps_hd/map_{:03}/<room>`).
+    room_keys: Vec<String>,
+    /// 16×16 spatial buckets of 128×128 logical pixels over `[0..2048) × [0..2048)`.
+    strip_grid: Vec<Vec<u32>>,
+    /// Strip indices extending outside `[0..2048) × [0..2048)`.
+    strip_overflow: Vec<u32>,
 }
 
 fn parse_json_rect_array(text: &str, key: &str) -> Option<Vec<[i32; 4]>> {
@@ -280,14 +294,110 @@ impl HdMapMeta {
             }
         }
 
-        Some(Self {
+        let page_keys: Vec<String> = occluder_pages
+            .iter()
+            .map(|pf| format!("graphics/maps_hd/map_{:03}/{}", map_id, pf))
+            .collect();
+        let room_keys: Vec<String> = rooms
+            .iter()
+            .map(|rm| format!("graphics/maps_hd/map_{:03}/{}", map_id, rm.file))
+            .collect();
+
+        let mut meta = Self {
             map_id,
             scale,
             rooms,
             occluder_pages,
             strips,
             mask_only,
-        })
+            page_keys,
+            room_keys,
+            strip_grid: Vec::new(),
+            strip_overflow: Vec::new(),
+        };
+        meta.rebuild_strip_grid();
+        Some(meta)
+    }
+
+    /// Build or rebuild the 16×16 (`128×128` logical px) spatial strip index over `0..2048`.
+    pub fn rebuild_strip_grid(&mut self) {
+        self.strip_grid.clear();
+        self.strip_grid.resize_with(STRIP_GRID_LEN, Vec::new);
+        self.strip_overflow.clear();
+        for (i, st) in self.strips.iter().enumerate() {
+            let x0 = st.dx;
+            let y0 = st.dy;
+            let x1 = st.dx.saturating_add(st.dw);
+            let y1 = st.dy.saturating_add(st.dh);
+            if x0 >= 0 && y0 >= 0 && x0 <= x1 && y0 <= y1 && x1 < 2048 && y1 < 2048 {
+                let bx0 = (x0 / STRIP_GRID_CELL) as usize;
+                let bx1 = (x1 / STRIP_GRID_CELL) as usize;
+                let by0 = (y0 / STRIP_GRID_CELL) as usize;
+                let by1 = (y1 / STRIP_GRID_CELL) as usize;
+                for by in by0..=by1 {
+                    let row = by * STRIP_GRID_DIM;
+                    for bx in bx0..=bx1 {
+                        self.strip_grid[row + bx].push(i as u32);
+                    }
+                }
+            } else {
+                self.strip_overflow.push(i as u32);
+            }
+        }
+    }
+
+    /// Query all strips whose `[dx..=dx+dw] × [dy..=dy+dh]` intersects `[x0..=x1] × [y0..=y1]`,
+    /// writing ascending strip indices into `out` (exact match to a linear filter over `self.strips`).
+    pub fn query_strips_in_rect(&self, x0: i32, y0: i32, x1: i32, y1: i32, out: &mut Vec<u32>) {
+        out.clear();
+        if x0 > x1 || y0 > y1 || self.strips.is_empty() {
+            return;
+        }
+        if self.strip_grid.len() != STRIP_GRID_LEN {
+            for (i, st) in self.strips.iter().enumerate() {
+                if st.dx.saturating_add(st.dw) >= x0
+                    && st.dx <= x1
+                    && st.dy.saturating_add(st.dh) >= y0
+                    && st.dy <= y1
+                {
+                    out.push(i as u32);
+                }
+            }
+            return;
+        }
+        if x1 >= 0 && x0 < 2048 && y1 >= 0 && y0 < 2048 {
+            let cx0 = (x0.max(0) / STRIP_GRID_CELL).min((STRIP_GRID_DIM - 1) as i32) as usize;
+            let cx1 = (x1.min(2047) / STRIP_GRID_CELL).max(0) as usize;
+            let cy0 = (y0.max(0) / STRIP_GRID_CELL).min((STRIP_GRID_DIM - 1) as i32) as usize;
+            let cy1 = (y1.min(2047) / STRIP_GRID_CELL).max(0) as usize;
+            for by in cy0..=cy1 {
+                let row = by * STRIP_GRID_DIM;
+                for bx in cx0..=cx1 {
+                    for &idx in &self.strip_grid[row + bx] {
+                        let st = &self.strips[idx as usize];
+                        if st.dx.saturating_add(st.dw) >= x0
+                            && st.dx <= x1
+                            && st.dy.saturating_add(st.dh) >= y0
+                            && st.dy <= y1
+                        {
+                            out.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+        for &idx in &self.strip_overflow {
+            let st = &self.strips[idx as usize];
+            if st.dx.saturating_add(st.dw) >= x0
+                && st.dx <= x1
+                && st.dy.saturating_add(st.dh) >= y0
+                && st.dy <= y1
+            {
+                out.push(idx);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
     }
 }
 
@@ -617,6 +727,10 @@ impl AssetCache {
         None
     }
 
+    pub fn get_map(&self, key: &str) -> Option<&[u8]> {
+        self.maps.get(key).map(|v| v.as_slice())
+    }
+
     pub fn get_or_request_hd_map(&mut self, key: &str) -> Option<&HdMapMeta> {
         if self.hd_maps.contains_key(key) {
             return self.hd_maps.get(key);
@@ -627,6 +741,65 @@ impl AssetCache {
 
     pub fn get_hd_map(&self, key: &str) -> Option<&HdMapMeta> {
         self.hd_maps.get(key)
+    }
+
+    /// Touch or enqueue an HD room texture by index without allocating a key string on cache hit.
+    /// Returns `Some(fully_opaque)` when resident, or `None` while loading.
+    pub(crate) fn touch_or_request_hd_room(&mut self, meta_key: &str, room_idx: usize) -> Option<bool> {
+        let key = self
+            .hd_maps
+            .get(meta_key)
+            .and_then(|m| m.room_keys.get(room_idx))?;
+        if let Some(tex) = self.textures.get_mut(key.as_str()) {
+            tex.last_used_tick = self.tick;
+            return Some(tex.fully_opaque);
+        }
+        let owned = key.clone();
+        self.enqueue_if_needed(AssetKind::Texture, &owned);
+        None
+    }
+
+    /// Touch or enqueue an HD occluder page texture by index without allocating on cache hit.
+    pub(crate) fn touch_or_request_hd_page(&mut self, meta_key: &str, page_idx: usize) -> bool {
+        let Some(key) = self
+            .hd_maps
+            .get(meta_key)
+            .and_then(|m| m.page_keys.get(page_idx))
+        else {
+            return false;
+        };
+        if let Some(tex) = self.textures.get_mut(key.as_str()) {
+            tex.last_used_tick = self.tick;
+            return true;
+        }
+        let owned = key.clone();
+        self.enqueue_if_needed(AssetKind::Texture, &owned);
+        false
+    }
+
+    pub(crate) fn get_hd_room_texture(&self, meta_key: &str, room_idx: usize) -> Option<&Texture> {
+        let key = self
+            .hd_maps
+            .get(meta_key)
+            .and_then(|m| m.room_keys.get(room_idx))?;
+        self.textures.get(key.as_str())
+    }
+
+    pub(crate) fn get_hd_page_texture(&self, meta_key: &str, page_idx: usize) -> Option<&Texture> {
+        let key = self
+            .hd_maps
+            .get(meta_key)
+            .and_then(|m| m.page_keys.get(page_idx))?;
+        self.textures.get(key.as_str())
+    }
+
+    pub(crate) fn upscale_hd_room_in_place_2x(&mut self, meta_key: &str, room_idx: usize) -> Option<&Texture> {
+        let key = self
+            .hd_maps
+            .get(meta_key)
+            .and_then(|m| m.room_keys.get(room_idx))?
+            .clone();
+        self.upscale_texture_in_place_2x(&key)
     }
 
     pub fn is_missing_permanent(&self, kind: AssetKind, key: &str) -> bool {
@@ -658,19 +831,21 @@ impl AssetCache {
         let px_count = (width as usize).saturating_mul(height as usize);
         let expected_rgba = px_count.saturating_mul(4);
         let is_mask_only = self.mask_only_textures.contains(&key);
-        let pixels = if width == 0 || height == 0 {
+        let (pixels, fully_opaque) = if width == 0 || height == 0 {
             self.mark_failed(AssetKind::Texture, &key);
             return;
         } else if is_mask_only && pixels.len() == px_count {
-            pixels
+            (pixels, false)
         } else if pixels.len() >= expected_rgba {
             if is_mask_only {
-                pixels[..expected_rgba]
+                let a8: Vec<u8> = pixels[..expected_rgba]
                     .chunks_exact(4)
                     .map(|p| p[3])
-                    .collect()
+                    .collect();
+                (a8, false)
             } else {
-                pixels
+                let opaque = pixels[..expected_rgba].chunks_exact(4).all(|p| p[3] == 255);
+                (pixels, opaque)
             }
         } else {
             self.mark_failed(AssetKind::Texture, &key);
@@ -694,6 +869,7 @@ impl AssetCache {
                 pixels,
                 last_used_tick: self.tick,
                 pinned,
+                fully_opaque,
             },
         );
         self.total_texture_bytes += byte_len;
@@ -723,11 +899,37 @@ impl AssetCache {
     pub fn upload_hd_map_json(&mut self, key: String, json_text: &str) -> bool {
         self.generation = self.generation.wrapping_add(1);
         self.in_flight.remove(&(AssetKind::HdMapMeta, key.clone()));
-        if let Some(meta) = HdMapMeta::parse_json(json_text) {
+        if let Some(mut meta) = HdMapMeta::parse_json(json_text) {
             self.failed_until.remove(&(AssetKind::HdMapMeta, key.clone()));
             self.permanent_missing.remove(&(AssetKind::HdMapMeta, key.clone()));
+            let prefix = key.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            meta.page_keys = meta
+                .occluder_pages
+                .iter()
+                .map(|pf| {
+                    if meta.map_id > 0 {
+                        format!("graphics/maps_hd/map_{:03}/{}", meta.map_id, pf)
+                    } else if !prefix.is_empty() {
+                        format!("{}/{}", prefix, pf)
+                    } else {
+                        pf.clone()
+                    }
+                })
+                .collect();
+            meta.room_keys = meta
+                .rooms
+                .iter()
+                .map(|rm| {
+                    if meta.map_id > 0 {
+                        format!("graphics/maps_hd/map_{:03}/{}", meta.map_id, rm.file)
+                    } else if !prefix.is_empty() {
+                        format!("{}/{}", prefix, rm.file)
+                    } else {
+                        rm.file.clone()
+                    }
+                })
+                .collect();
             if meta.mask_only {
-                let prefix = key.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
                 for pf in &meta.occluder_pages {
                     let page_key = if prefix.is_empty() {
                         pf.clone()
@@ -747,6 +949,7 @@ impl AssetCache {
                                 .collect();
                             let new_len = a8.len();
                             tex.pixels = a8;
+                            tex.fully_opaque = false;
                             self.total_texture_bytes =
                                 self.total_texture_bytes.saturating_sub(old_len) + new_len;
                         }
@@ -987,6 +1190,122 @@ mod tests {
         let room0 = "graphics/maps_hd/map_052/r0.webp".to_string();
         cache.upload_texture(room0.clone(), 4, 4, vec![255u8; 64], false);
         assert!(!cache.get_texture(&room0).unwrap().is_alpha_only());
+        assert!(cache.get_texture(&room0).unwrap().fully_opaque);
         assert_eq!(cache.total_texture_bytes(), 32 + 16 + 64);
+    }
+
+    #[test]
+    fn test_texture_fully_opaque_and_upscale_preservation() {
+        let mut cache = AssetCache::new(64 * 1024 * 1024);
+
+        // Fully opaque RGBA
+        cache.upload_texture("opaque".into(), 4, 4, vec![255u8; 4 * 4 * 4], false);
+        assert!(cache.get_texture("opaque").unwrap().fully_opaque);
+        let up = cache.upscale_texture_in_place_2x("opaque").unwrap();
+        assert_eq!((up.width, up.height), (8, 8));
+        assert!(up.fully_opaque);
+
+        // RGBA with a single non-opaque pixel
+        let mut semi = vec![255u8; 4 * 4 * 4];
+        semi[3 * 4 + 3] = 254;
+        cache.upload_texture("semi".into(), 4, 4, semi, false);
+        assert!(!cache.get_texture("semi").unwrap().fully_opaque);
+        let up_semi = cache.upscale_texture_in_place_2x("semi").unwrap();
+        assert!(!up_semi.fully_opaque);
+
+        // Mask-only A8 texture (even if alpha is 255 everywhere) must report fully_opaque == false
+        let meta_key = "graphics/maps_hd/map_003/meta.json".to_string();
+        let meta_json = r#"{"mapId":3,"scale":4,"rooms":[{"file":"r0.webp","x":0,"y":0,"w":64,"h":64}],"occluders":{"pages":["p0.webp","p1.webp"],"maskOnly":true,"strips":[]}}"#;
+        let p0 = "graphics/maps_hd/map_003/p0.webp".to_string();
+        cache.upload_texture(p0.clone(), 4, 4, vec![255u8; 4 * 4 * 4], false);
+        assert!(cache.get_texture(&p0).unwrap().fully_opaque);
+        assert!(cache.upload_hd_map_json(meta_key, meta_json));
+        // Compacted in-place to A8 -> fully_opaque must become false
+        assert!(!cache.get_texture(&p0).unwrap().fully_opaque);
+        let p1 = "graphics/maps_hd/map_003/p1.webp".to_string();
+        cache.upload_texture(p1.clone(), 4, 4, vec![255u8; 4 * 4], false);
+        assert!(!cache.get_texture(&p1).unwrap().fully_opaque);
+    }
+
+    #[test]
+    fn test_hd_map_meta_spatial_strip_grid_matches_bruteforce_and_page_keys() {
+        let mut strips_json = String::from("[");
+        let mut seed = 0x5EED_CAFEu32;
+        let mut rnd = || -> u32 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        // Mix of interior strips, 128px-boundary-crossing strips, edge x=2048 strips, and negative overflow strips.
+        let mut raw_strips: Vec<(i32, i32, i32, i32, u16)> = vec![
+            (-20, -10, 40, 30, 0),    // negative overflow
+            (0, 0, 32, 32, 0),        // top-left corner
+            (120, 120, 24, 24, 1),    // crosses 128x128 cell corner (4 buckets)
+            (2016, 1980, 32, 68, 1),  // touches x=2048, y=2048 (overflow)
+            (2040, 100, 30, 40, 0),   // extends past 2048 (overflow)
+        ];
+        for _ in 0..400 {
+            let dx = (rnd() % 2040) as i32;
+            let dy = (rnd() % 2040) as i32;
+            let dw = 1 + (rnd() % 180) as i32;
+            let dh = 1 + (rnd() % 180) as i32;
+            let page = (rnd() % 2) as u16;
+            raw_strips.push((dx, dy, dw, dh, page));
+        }
+        for (i, &(dx, dy, dw, dh, page)) in raw_strips.iter().enumerate() {
+            if i > 0 {
+                strips_json.push(',');
+            }
+            strips_json.push_str(&format!(
+                r#"{{"page":{page},"sortY":{},"sx":0,"sy":0,"sw":{},"sh":{},"dx":{dx},"dy":{dy},"dw":{dw},"dh":{dh}}}"#,
+                dy + dh,
+                dw * 4,
+                dh * 4
+            ));
+        }
+        strips_json.push(']');
+        let json = format!(
+            r#"{{"mapId":42,"scale":4,"rooms":[{{"file":"r0.webp","x":0,"y":0,"w":2048,"h":2048}}],"occluders":{{"pages":["occ_0.webp","occ_1.webp"],"maskOnly":true,"strips":{strips_json}}}}}"#
+        );
+
+        let mut cache = AssetCache::new(4 * 1024 * 1024);
+        let key = "graphics/maps_hd/map_042/meta.json".to_string();
+        assert!(cache.upload_hd_map_json(key.clone(), &json));
+        let meta = cache.get_hd_map(&key).unwrap();
+        assert_eq!(
+            meta.page_keys,
+            vec![
+                "graphics/maps_hd/map_042/occ_0.webp".to_string(),
+                "graphics/maps_hd/map_042/occ_1.webp".to_string(),
+            ]
+        );
+
+        let queries = [
+            (-50, -50, 10, 10),
+            (0, 0, 320, 200),
+            (124, 124, 132, 132),
+            (500, 600, 828, 808),
+            (1724, 1844, 2052, 2052),
+            (2048, 0, 2200, 200),
+            (-100, -100, -30, -30),
+        ];
+        let mut got = Vec::new();
+        for (x0, y0, x1, y1) in queries {
+            meta.query_strips_in_rect(x0, y0, x1, y1, &mut got);
+            let expected: Vec<u32> = meta
+                .strips
+                .iter()
+                .enumerate()
+                .filter(|(_, st)| {
+                    st.dx + st.dw >= x0 && st.dx <= x1 && st.dy + st.dh >= y0 && st.dy <= y1
+                })
+                .map(|(i, _)| i as u32)
+                .collect();
+            assert_eq!(
+                got, expected,
+                "spatial grid mismatch for query ({x0},{y0})..=({x1},{y1})"
+            );
+        }
     }
 }

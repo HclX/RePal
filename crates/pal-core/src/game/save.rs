@@ -7,7 +7,7 @@
 use super::world::{CounterKey, Event, PartyMember, Role, EQUIP_SLOTS, STAT_KEYS};
 use super::Game;
 use crate::script::{ScriptPos, NO_LABEL};
-use crate::state::{EventState, GameState, PartyMember as RenderMember, RoleState, SceneState};
+use crate::state::{EventState, GameState, PartyMember as RenderMember, SceneState};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -369,6 +369,7 @@ impl Game {
                 sc.teleport = tl;
             }
         }
+        self.world.mark_scenes_dirty();
         for d in data
             .get("eventDiffs")
             .and_then(Value::as_array)
@@ -579,6 +580,7 @@ impl Game {
                 sc.teleport = tp;
             }
         }
+        self.world.mark_scenes_dirty();
         for e in &gs.events {
             let trig = lbl(&mut self.prog, e.script_trigger);
             let auto = lbl(&mut self.prog, e.script_auto);
@@ -626,8 +628,21 @@ impl Game {
 
     /// Project the authoritative world into the render/UI-facing [`GameState`].
     pub fn project_render_state(&self, gs: &mut GameState) {
+        use std::sync::atomic::Ordering::Relaxed;
         let w = &self.world;
         let u16c = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
+        let gs_ptr = (gs as *const GameState) as usize;
+        let prev_gs_ptr = self.proj_cache.gs_ptr.load(Relaxed);
+        let prev_world_gen = self.proj_cache.world_gen.load(Relaxed);
+        let prev_scenes_gen = self.proj_cache.scenes_gen.load(Relaxed);
+        let prev_proj_scene = self.proj_cache.scene_id.load(Relaxed);
+        let prev_gs_scene = gs.scene_id;
+        let same_target = prev_gs_ptr == gs_ptr
+            && prev_world_gen == w.world_gen
+            && !w.events.is_empty()
+            && gs.events.len() == w.events.len()
+            && gs.scenes.len() == w.scenes.len();
+
         gs.scene_id = w.scene_id;
         gs.palette_id = u16c(w.palette_id);
         gs.night_palette = w.night_palette;
@@ -637,56 +652,162 @@ impl Game {
         gs.screen_wave = u16c(w.screen_wave);
         gs.cash = w.cash;
         gs.party_layer = w.party_layer;
-        gs.party = w.party.iter().map(|m| RenderMember { role_id: m.role_id, x: m.x, y: m.y, dir: m.dir, frame: m.frame }).collect();
+
+        gs.party.clear();
+        gs.party.extend(w.party.iter().map(|m| RenderMember {
+            role_id: m.role_id,
+            x: m.x,
+            y: m.y,
+            dir: m.dir,
+            frame: m.frame,
+        }));
+
         for (dst, r) in gs.roles.iter_mut().zip(w.roles.iter()) {
-            *dst = RoleState {
-                role_id: r.role_id,
-                avatar_rgm: r.avatar_rgm,
-                battle_sprite_f: r.battle_sprite_f,
-                walk_sprite_mgo: r.walk_sprite_mgo,
-                level: u16c(r.level),
-                exp: r.exp.max(0) as u32,
-                max_hp: u16c(r.max_hp),
-                max_mp: u16c(r.max_mp),
-                hp: u16c(r.hp),
-                mp: u16c(r.mp),
-                equipment: r.equipment,
-                stats: r.stats.map(u16c),
-                coop_magic: r.coop_magic,
-                attack_all: r.attack_all,
-                poison_resist: u16c(r.poison_resist()),
-                elem_resist: core::array::from_fn(|e| u16c(r.elem_resist(e))),
-                covered_by: r.covered_by.map(u16::from).unwrap_or(0xFFFF),
-                magics: r.magics.clone(),
-                poisons: r.poisons.clone(),
-                statuses: r.statuses.iter().map(|(&k, &v)| (k, u16c(v))).collect(),
-            };
-        }
-        gs.inventory = w.inventory.iter().filter(|(_, &n)| n > 0).map(|(&k, &n)| (k, u16c(n))).collect();
-        gs.scenes = w.scenes.values().map(|s| SceneState { id: s.id, map_id: s.map_id, script_enter: u16::from(!s.enter.is_none()), script_teleport: u16::from(s.teleport != NO_LABEL) }).collect();
-        gs.events.resize_with(w.events.len(), EventState::default);
-        for (dst, e) in gs.events.iter_mut().zip(w.events.iter()) {
-            project_event(dst, e);
-        }
-        gs.gourd_essences = w.gourd_essences.clone();
-        gs.follower_sprites = w.follower_sprites.clone();
-        gs.follower_positions = w
-            .follower_sprites
-            .iter()
-            .enumerate()
-            .map(|(fi, _)| {
-                let slot = w.party.len() + fi;
-                let k = (slot * 2).saturating_sub(1);
-                if let Some(&pos) = w.trail.get(k).or_else(|| w.trail.back()) {
-                    pos
-                } else {
-                    let last = w.party.last().cloned().unwrap_or_default();
-                    (last.x, last.y, last.dir)
+            dst.role_id = r.role_id;
+            dst.avatar_rgm = r.avatar_rgm;
+            dst.battle_sprite_f = r.battle_sprite_f;
+            dst.walk_sprite_mgo = r.walk_sprite_mgo;
+            dst.level = u16c(r.level);
+            dst.exp = r.exp.max(0) as u32;
+            dst.max_hp = u16c(r.max_hp);
+            dst.max_mp = u16c(r.max_mp);
+            dst.hp = u16c(r.hp);
+            dst.mp = u16c(r.mp);
+            dst.equipment = r.equipment;
+            dst.stats = r.stats.map(u16c);
+            dst.coop_magic = r.coop_magic;
+            dst.attack_all = r.attack_all;
+            dst.poison_resist = u16c(r.poison_resist());
+            dst.elem_resist = core::array::from_fn(|e| u16c(r.elem_resist(e)));
+            dst.covered_by = r.covered_by.map(u16::from).unwrap_or(0xFFFF);
+            if dst.magics != r.magics {
+                dst.magics.clone_from(&r.magics);
+            }
+            if dst.poisons != r.poisons {
+                dst.poisons.clone_from(&r.poisons);
+            }
+            let statuses_same = dst.statuses.len() == r.statuses.len()
+                && dst
+                    .statuses
+                    .iter()
+                    .zip(r.statuses.iter())
+                    .all(|((&dk, &dv), (&rk, &rv))| dk == rk && dv == u16c(rv));
+            if !statuses_same {
+                dst.statuses.clear();
+                for (&k, &v) in &r.statuses {
+                    dst.statuses.insert(k, u16c(v));
                 }
-            })
-            .collect();
+            }
+        }
+
+        let inv_same = {
+            let mut wi = w.inventory.iter().filter(|(_, &n)| n > 0);
+            let mut gi = gs.inventory.iter();
+            loop {
+                match (gi.next(), wi.next()) {
+                    (None, None) => break true,
+                    (Some((&gk, &gv)), Some((&wk, &wn))) if gk == wk && gv == u16c(wn) => continue,
+                    _ => break false,
+                }
+            }
+        };
+        if !inv_same {
+            gs.inventory.clear();
+            for (&k, &n) in &w.inventory {
+                if n > 0 {
+                    gs.inventory.insert(k, u16c(n));
+                }
+            }
+        }
+
+        // Rebuild `gs.scenes` (294 entries) only when scenes changed, length mismatched, or
+        // projecting into a fresh GameState/World; always refresh the active scene slot in O(1).
+        let need_full_scenes = !same_target || prev_scenes_gen != w.scenes_gen;
+        if need_full_scenes {
+            gs.scenes.clear();
+            gs.scenes.extend(w.scenes.values().map(|s| SceneState {
+                id: s.id,
+                map_id: s.map_id,
+                script_enter: u16::from(!s.enter.is_none()),
+                script_teleport: u16::from(s.teleport != NO_LABEL),
+            }));
+        } else if let Some(sc) = w.scenes.get(&w.scene_id) {
+            let projected = SceneState {
+                id: sc.id,
+                map_id: sc.map_id,
+                script_enter: u16::from(!sc.enter.is_none()),
+                script_teleport: u16::from(sc.teleport != NO_LABEL),
+            };
+            let idx = (w.scene_id as usize).saturating_sub(1);
+            if let Some(dst) = gs.scenes.get_mut(idx).filter(|s| s.id == w.scene_id) {
+                *dst = projected;
+            } else if let Some(dst) = gs.scenes.iter_mut().find(|s| s.id == w.scene_id) {
+                *dst = projected;
+            }
+        }
+
+        // Rebuild all `gs.events` (~5,332 entries) only on fresh state / world load / scene
+        // change; within the same scene on subsequent ticks, project only the active scene's
+        // `event_start..=event_end` slice (typically 20-80 events).
+        let need_full_events =
+            !same_target || prev_gs_scene != w.scene_id || prev_proj_scene != w.scene_id;
+        if need_full_events {
+            gs.events.resize_with(w.events.len(), EventState::default);
+            for (dst, e) in gs.events.iter_mut().zip(w.events.iter()) {
+                project_event(dst, e);
+            }
+        } else if let Some(sc) = w.scenes.get(&w.scene_id) {
+            if sc.event_start > 0 && sc.event_end >= sc.event_start {
+                let start_idx = (sc.event_start as usize).saturating_sub(1);
+                let end_idx = (sc.event_end as usize).min(w.events.len());
+                if start_idx < end_idx
+                    && w.events.get(start_idx).is_some_and(|e| e.id == sc.event_start)
+                {
+                    for (dst, e) in gs.events[start_idx..end_idx]
+                        .iter_mut()
+                        .zip(&w.events[start_idx..end_idx])
+                    {
+                        project_event(dst, e);
+                    }
+                } else {
+                    for (dst, e) in gs.events.iter_mut().zip(w.events.iter()) {
+                        project_event(dst, e);
+                    }
+                }
+            }
+        } else {
+            for (dst, e) in gs.events.iter_mut().zip(w.events.iter()) {
+                project_event(dst, e);
+            }
+        }
+
+        if gs.gourd_essences != w.gourd_essences {
+            gs.gourd_essences.clone_from(&w.gourd_essences);
+        }
+        if gs.follower_sprites != w.follower_sprites {
+            gs.follower_sprites.clone_from(&w.follower_sprites);
+        }
+        gs.follower_positions.clear();
+        if !w.follower_sprites.is_empty() {
+            let last_party = w.party.last().cloned().unwrap_or_default();
+            gs.follower_positions
+                .extend(w.follower_sprites.iter().enumerate().map(|(fi, _)| {
+                    let slot = w.party.len() + fi;
+                    let k = (slot * 2).saturating_sub(1);
+                    if let Some(&pos) = w.trail.get(k).or_else(|| w.trail.back()) {
+                        pos
+                    } else {
+                        (last_party.x, last_party.y, last_party.dir)
+                    }
+                }));
+        }
         gs.ending_triggered = w.ending_triggered;
         gs.game_quit = w.game_quit;
+
+        self.proj_cache.gs_ptr.store(gs_ptr, Relaxed);
+        self.proj_cache.world_gen.store(w.world_gen, Relaxed);
+        self.proj_cache.scenes_gen.store(w.scenes_gen, Relaxed);
+        self.proj_cache.scene_id.store(w.scene_id, Relaxed);
     }
 }
 
@@ -955,5 +1076,104 @@ mod batch_d2_save_tests {
         assert_eq!(g.world.object_scripts.get(&402), Some(&g.prog.intern("s_1111")));
         assert_eq!(g.world.object_script_slots.get(&(402, 1)), Some(&g.prog.intern("s_2222")));
         assert_eq!(g.world.object_script_slots.get(&(402, 2)), Some(&g.prog.intern("s_3333")));
+    }
+
+    #[test]
+    fn incremental_project_render_state_matches_full_on_scene_switch_and_reload() {
+        use crate::game::data::EventDef;
+        let mut data = GameData::default();
+        for id in 0..6u16 {
+            data.roles.push(RoleDef {
+                role_id: id,
+                name: format!("Hero{id}"),
+                level: 1,
+                max_hp: 150,
+                max_mp: 100,
+                hp: 150,
+                mp: 100,
+                ..Default::default()
+            });
+        }
+        data.scenes.insert(
+            1,
+            SceneDef {
+                id: 1,
+                name: "S1".into(),
+                map_id: 12,
+                event_start: 1,
+                event_end: 3,
+                ..Default::default()
+            },
+        );
+        data.scenes.insert(
+            2,
+            SceneDef {
+                id: 2,
+                name: "S2".into(),
+                map_id: 15,
+                event_start: 4,
+                event_end: 6,
+                ..Default::default()
+            },
+        );
+        for eid in 1..=6u16 {
+            data.events.insert(
+                eid,
+                EventDef {
+                    id: eid,
+                    x: (eid as i32) * 32,
+                    y: (eid as i32) * 16,
+                    state: 1,
+                    ..Default::default()
+                },
+            );
+        }
+
+        let mut g = Game::new(data);
+        g.start_new_game(7);
+        let mut gs = GameState::new();
+
+        // Initial projection populates both scenes and all 6 events.
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.scenes.len(), 2);
+        assert_eq!(gs.scenes[1].map_id, 15);
+        assert_eq!(gs.events.len(), 6);
+        assert_eq!(gs.events[1].x, 64);
+
+        // Same-scene mutation updates active scene's event slice immediately.
+        g.world.event_mut(2).unwrap().x = 320;
+        // Cross-scene mutation while still in Scene 1.
+        g.world.event_mut(5).unwrap().x = 512;
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.events[1].x, 320);
+
+        // Switching to Scene 2 triggers full event projection so event #5 is fresh.
+        g.world.scene_id = 2;
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.events[4].x, 512);
+
+        // Mutating scene metadata + `mark_scenes_dirty` updates `gs.scenes`.
+        g.world.scenes.get_mut(&1).unwrap().map_id = 99;
+        g.world.mark_scenes_dirty();
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.scenes[0].map_id, 99);
+
+        // Fresh GameState always receives a full projection of scenes and events.
+        let mut gs_fresh = GameState::new();
+        g.project_render_state(&mut gs_fresh);
+        assert_eq!(gs_fresh.scenes.len(), 2);
+        assert_eq!(gs_fresh.scenes[0].map_id, 99);
+        assert_eq!(gs_fresh.events[1].x, 320);
+        assert_eq!(gs_fresh.events[4].x, 512);
+
+        // Reloading new game in same scene_id invalidates world_gen and resets gs.
+        g.world.scene_id = 1;
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.events[1].x, 320);
+        g.start_new_game(7);
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.scenes[0].map_id, 12);
+        assert_eq!(gs.events[1].x, 64);
+        assert_eq!(gs.events[4].x, 160);
     }
 }

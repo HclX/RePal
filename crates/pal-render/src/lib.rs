@@ -11,7 +11,7 @@ use cache::AssetCache;
 use font::FontEngine;
 use framebuffer::{Color, Framebuffer};
 use pal_core::state::GameState;
-use world::{render_world, WorldRenderState};
+use world::{render_world_with_scratch, WorldRenderState};
 
 pub const RETRO_W: u32 = 320;
 pub const RETRO_H: u32 = 200;
@@ -25,9 +25,11 @@ pub struct PalCompositor {
     pub ui_layer: Framebuffer,
     pub ui_dirty: bool,
     ui_has_pixels: bool,
+    ui_bounds: Option<[i32; 4]>,
     pub hd_mode: bool,
     pub cache: AssetCache,
     pub fonts: FontEngine,
+    ground_backup: Vec<u8>,
     crossfade_backup: Vec<u8>,
     crossfade_backup_dims: (u32, u32),
     last_crossfade_seq: u32,
@@ -47,9 +49,11 @@ impl PalCompositor {
             ui_layer: Framebuffer::new(w, h),
             ui_dirty: true,
             ui_has_pixels: false,
+            ui_bounds: None,
             hd_mode,
             cache: AssetCache::default(),
             fonts: FontEngine::new(),
+            ground_backup: Vec::new(),
             crossfade_backup: Vec::new(),
             crossfade_backup_dims: (0, 0),
             last_crossfade_seq: 0,
@@ -70,6 +74,8 @@ impl PalCompositor {
         let (w, h) = if hd_mode { (HD_W, HD_H) } else { (RETRO_W, RETRO_H) };
         self.fb.resize(w, h);
         self.ui_layer.resize(w, h);
+        self.ui_bounds = None;
+        self.ui_has_pixels = false;
         self.ui_dirty = true;
     }
 
@@ -94,7 +100,15 @@ impl PalCompositor {
             self.crossfade_backup_dims = (self.fb.width, self.fb.height);
             self.last_crossfade_seq = world.crossfade_seq;
         }
-        render_world(&mut self.fb, &mut self.cache, &mut self.fonts, state, world, self.hd_mode);
+        render_world_with_scratch(
+            &mut self.fb,
+            &mut self.cache,
+            &mut self.fonts,
+            state,
+            world,
+            self.hd_mode,
+            &mut self.ground_backup,
+        );
         if world.crossfade_alpha > 0.001
             && self.crossfade_backup_dims == (self.fb.width, self.fb.height)
             && self.crossfade_backup.len() == self.fb.pixels.len()
@@ -119,17 +133,18 @@ impl PalCompositor {
         }
 
         if self.ui_dirty {
-            self.ui_layer.clear(Color::TRANSPARENT);
+            if let Some(prev) = self.ui_bounds {
+                self.ui_layer.clear_rect(prev, Color::TRANSPARENT);
+            } else {
+                self.ui_layer.clear(Color::TRANSPARENT);
+            }
             draw_ui(&mut self.ui_layer, &mut self.cache, &mut self.fonts, self.hd_mode);
-            self.ui_has_pixels = self
-                .ui_layer
-                .pixels
-                .chunks_exact(4)
-                .any(|px| px[3] != 0);
+            self.ui_bounds = self.ui_layer.non_transparent_bounds();
+            self.ui_has_pixels = self.ui_bounds.is_some();
             self.ui_dirty = false;
         }
-        if self.ui_has_pixels {
-            self.fb.composite_over(&self.ui_layer);
+        if let Some(rect) = self.ui_bounds {
+            self.fb.composite_over_rect(&self.ui_layer, rect);
         }
     }
 }
@@ -169,5 +184,49 @@ mod tests {
         comp.render_frame(&state, &world, |_, _, _, _| {});
         assert_eq!(comp.fb.pixels[2], 0);
         assert!(comp.crossfade_backup.is_empty());
+    }
+
+    #[test]
+    fn test_compositor_ui_dirty_bounds_partial_clear_and_composite() {
+        let mut comp = PalCompositor::new(false);
+        let state = GameState::default();
+        let world = WorldRenderState::default();
+
+        // Frame 1: draw a small box at [10..30, 15..25]
+        comp.render_frame(&state, &world, |ui, _, _, _| {
+            ui.fill_rect(10, 15, 20, 10, Color::rgba(220, 180, 40, 255));
+        });
+        assert_eq!(comp.ui_bounds, Some([10, 15, 30, 25]));
+        assert!(comp.ui_has_pixels);
+        let p_in = (20 * 320 + 15) * 4;
+        assert_eq!(&comp.fb.pixels[p_in..p_in + 4], &[220, 180, 40, 255]);
+
+        // Frame 2: move box to [100..120, 50..60] -> old region must be cleared cleanly
+        comp.mark_ui_dirty();
+        comp.render_frame(&state, &world, |ui, _, _, _| {
+            ui.fill_rect(100, 50, 20, 10, Color::rgba(40, 160, 240, 255));
+        });
+        assert_eq!(comp.ui_bounds, Some([100, 50, 120, 60]));
+        assert_eq!(&comp.fb.pixels[p_in..p_in + 4], &[0, 0, 0, 255]);
+        let p_new = (55 * 320 + 110) * 4;
+        assert_eq!(&comp.fb.pixels[p_new..p_new + 4], &[40, 160, 240, 255]);
+
+        // Frame 3: clear UI completely -> ui_bounds becomes None and ui_layer is all zeros
+        comp.mark_ui_dirty();
+        comp.render_frame(&state, &world, |_, _, _, _| {});
+        assert_eq!(comp.ui_bounds, None);
+        assert!(!comp.ui_has_pixels);
+        assert!(comp.ui_layer.pixels.iter().all(|&b| b == 0));
+
+        // Mode switch resets ui_bounds and marks dirty
+        comp.mark_ui_dirty();
+        comp.render_frame(&state, &world, |ui, _, _, _| {
+            ui.fill_rect(1, 1, 4, 4, Color::WHITE);
+        });
+        assert!(comp.ui_bounds.is_some());
+        comp.set_hd_mode(true);
+        assert_eq!(comp.ui_bounds, None);
+        assert!(!comp.ui_has_pixels);
+        assert!(comp.ui_dirty);
     }
 }

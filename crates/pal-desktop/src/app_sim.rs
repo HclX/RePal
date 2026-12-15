@@ -27,6 +27,9 @@ impl DesktopApp {
             self.splash.tick = self.splash.tick.wrapping_add(1);
             return;
         }
+        if let Some(audio) = self.audio.as_mut() {
+            audio.poll_async_bgm();
+        }
         self.poll_download_all();
         let now = Instant::now();
         let dt = (now - self.last_frame).min(TICK_DURATION * 8);
@@ -349,21 +352,51 @@ impl DesktopApp {
         !self.window_occluded && due(BACKGROUND_FRAME_INTERVAL.max(fg_interval))
     }
 
+    pub(crate) fn current_replay_bar_key(&self) -> Option<ReplayBarKey> {
+        let p = self.core_replay.as_ref()?;
+        Some(ReplayBarKey {
+            paused: p.paused,
+            finished: p.finished,
+            speed: p.speed,
+            seg_idx: p.seg_idx,
+            abs_tick: p.current_abs_tick(),
+            controls_visible: p.controls_visible(),
+            menu_open: self.replay_menu_open(),
+        })
+    }
+
     /// A due frame may be skipped when the runtime reports identical render inputs, no host-drawn
-    /// overlay is active, and a real frame was drawn within the last second (safety net for any
+    /// overlay is animating, and a real frame was drawn within the last second (safety net for any
     /// input not covered, and for window re-exposure).
     pub(crate) fn frame_skippable(&mut self) -> bool {
-        if self.last_real_present.elapsed() >= Duration::from_secs(1)
+        if self.force_present
+            || self.last_real_present.elapsed() >= Duration::from_secs(1)
             || self.transition_banner.is_some()
             || self.pending_scene_load.is_some()
-            || self.core_replay.is_some()
             || self.rng_play.is_some()
         {
             return false;
         }
+        if let Some(p) = self.core_replay.as_ref() {
+            if !p.paused {
+                return false;
+            }
+        }
+        if self.current_replay_bar_key() != self.last_replay_bar_key {
+            return false;
+        }
         let Some(rt) = self.rt.as_mut() else { return false };
         // The click ripple ages in `render_and_present`, so it must keep drawing while active.
-        if rt.ui.ai_thought.is_some() || rt.world.click_ripple.is_some() {
+        if rt.world.click_ripple.is_some() {
+            return false;
+        }
+        // Only redraw for `ai_thought` when its generation or 12 s dimmed state changed since last present.
+        let thought_dimmed_now = self
+            .last_thought_at
+            .is_some_and(|since| since.elapsed() >= Duration::from_secs(12));
+        if rt.ai_thought_gen != self.last_thought_gen
+            || thought_dimmed_now != self.last_thought_dimmed
+        {
             return false;
         }
         rt.frame_unchanged()
@@ -380,6 +413,11 @@ impl DesktopApp {
             self.channel_server.is_some()
         );
         let hd = self.rt.as_ref().is_some_and(|rt| rt.compositor.hd_mode);
+        let presenter = self
+            .presenter
+            .as_ref()
+            .map(|p| p.label().to_string())
+            .unwrap_or_else(|| "none".to_string());
         let cache = self.rt.as_ref().map(|rt| {
             let c = &rt.compositor.cache;
             let fams: Vec<String> = c
@@ -406,7 +444,7 @@ impl DesktopApp {
         }
         let ms = |d: Duration| d.as_secs_f64() * 1000.0 / secs;
         eprintln!(
-            "[perf] hd={hd} redraws/s={:.1} presents/s={:.1} skipped/s={:.1} | busy ms/s: sim={:.1} render+blit={:.1} (blit+present={:.1}) about_to_wait={:.1} | {watched}",
+            "[perf] hd={hd} presenter={presenter} redraws/s={:.1} presents/s={:.1} skipped/s={:.1} | busy ms/s: sim={:.1} render+blit={:.1} (blit+present={:.1}) about_to_wait={:.1} | {watched}",
             p.redraws as f64 / secs,
             p.presents as f64 / secs,
             p.skipped as f64 / secs,
@@ -422,31 +460,26 @@ impl DesktopApp {
     }
 
     pub(crate) fn render_and_present(&mut self) {
-        let (Some(win), Some(surface)) = (&self.window, &mut self.surface) else {
+        let Some(win) = &self.window else {
             return;
         };
-        let sz = win.inner_size();
-        let (Some(dw), Some(dh)) = (NonZeroU32::new(sz.width), NonZeroU32::new(sz.height)) else {
+        if self.presenter.is_none() {
             return;
-        };
-        if self.surface_size != (sz.width, sz.height) {
-            if surface.resize(dw, dh).is_err() {
-                return;
-            }
-            self.surface_size = (sz.width, sz.height);
         }
-        let Ok(mut buffer) = surface.buffer_mut() else {
+        let sz = win.inner_size();
+        if sz.width == 0 || sz.height == 0 {
             return;
-        };
-        let dw_u = sz.width as usize;
-        let dh_u = sz.height as usize;
-        if buffer.len() < dw_u.saturating_mul(dh_u) {
+        }
+
+        if self.rt.is_none() {
+            if let Some(presenter) = self.presenter.as_mut() {
+                presenter.present_splash(sz.width, sz.height, &self.splash);
+            }
+            self.force_present = false;
             return;
         }
 
         let Some(rt) = self.rt.as_mut() else {
-            render_splash(&mut buffer, dw_u, dh_u, &self.splash);
-            let _ = buffer.present();
             return;
         };
 
@@ -533,13 +566,15 @@ impl DesktopApp {
             self.last_thought_at = rt.ui.ai_thought.as_ref().map(|_| Instant::now());
             rt.ui.ai_thought_dimmed = false;
         }
-        rt.ui.ai_thought_dimmed = self
+        let thought_dimmed = self
             .last_thought_at
             .is_some_and(|since| since.elapsed() >= Duration::from_secs(12));
+        rt.ui.ai_thought_dimmed = thought_dimmed;
+        self.last_thought_dimmed = thought_dimmed;
 
         // Present-time-only HD AI thought overlay: never mutates `rt.compositor.fb` so `golden`,
         // `bugreport`, `end_screenshot`, thumbnails, and default `shot` stay thought-free by construction.
-        let fb = if rt.has_visible_ai_thought_overlay() {
+        let use_present_fb = if rt.has_visible_ai_thought_overlay() {
             let w = rt.compositor.fb.width;
             let h = rt.compositor.fb.height;
             if self.present_fb.width != w || self.present_fb.height != h {
@@ -549,94 +584,218 @@ impl DesktopApp {
                 .pixels
                 .copy_from_slice(&rt.compositor.fb.pixels);
             rt.draw_ai_thought_overlay_onto(&mut self.present_fb);
+            true
+        } else {
+            false
+        };
+
+        let replay_key = self.current_replay_bar_key();
+        let replay_bar = if replay_key.is_some_and(|k| !k.menu_open) {
+            self.core_replay.as_ref()
+        } else {
+            None
+        };
+        let fb = if use_present_fb {
             &self.present_fb
         } else {
-            &rt.compositor.fb
+            &self.rt.as_ref().unwrap().compositor.fb
         };
-        let sw = fb.width as usize;
-        let sh = fb.height as usize;
 
         let blit_t0 = Instant::now();
-        // 16:10 letterboxed nearest-neighbor blit (RGBA8 -> 0x00RRGGBB).
-        let target_aspect = 16.0 / 10.0;
-        let win_aspect = dw_u as f64 / dh_u as f64;
-        let (vx, vy, vw, vh) = if win_aspect > target_aspect {
-            let vw = ((dh_u as f64) * target_aspect).round() as usize;
-            ((dw_u.saturating_sub(vw)) / 2, 0, vw.max(1).min(dw_u), dh_u)
-        } else {
-            let vh = ((dw_u as f64) / target_aspect).round() as usize;
-            (0, (dh_u.saturating_sub(vh)) / 2, dw_u, vh.max(1).min(dh_u))
-        };
-
-        // Clear only the letterbox bars (skip full-buffer fill when 16:10 fills the window).
-        if vy > 0 {
-            buffer[..vy * dw_u].fill(0);
-            let bot = (vy + vh).min(dh_u) * dw_u;
-            buffer[bot..dh_u * dw_u].fill(0);
-        } else if vx > 0 {
-            for y in 0..dh_u {
-                let row = y * dw_u;
-                buffer[row..row + vx].fill(0);
-                let right = (vx + vw).min(dw_u);
-                buffer[row + right..row + dw_u].fill(0);
-            }
+        if let Some(presenter) = self.presenter.as_mut() {
+            presenter.present_framebuffer(sz.width, sz.height, fb, replay_bar);
         }
-
-        if vw == sw && vh == sh {
-            // Fast 1:1 path (default 1280x800 HD window): zero integer divisions per pixel.
-            for y in 0..vh {
-                let src = &fb.pixels[y * sw * 4..(y + 1) * sw * 4];
-                let dst = &mut buffer[(vy + y) * dw_u + vx..(vy + y) * dw_u + vx + vw];
-                for (px, out) in src.chunks_exact(4).zip(dst.iter_mut()) {
-                    *out = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
-                }
-            }
-        } else {
-            // Scaled path (fullscreen / resized window): reuse cached X-index LUT.
-            if self.sx_lut_key != (sw, vw) {
-                self.sx_lut = (0..vw).map(|x| ((x * sw) / vw) * 4).collect();
-                self.sx_lut_key = (sw, vw);
-            }
-            for y in 0..vh {
-                let dy = vy + y;
-                if dy >= dh_u {
-                    break;
-                }
-                let sy = (y * sh) / vh;
-                let src = &fb.pixels[sy * sw * 4..(sy + 1) * sw * 4];
-                let dst = &mut buffer[dy * dw_u + vx..dy * dw_u + vx + vw];
-                for (&si, out) in self.sx_lut.iter().zip(dst.iter_mut()) {
-                    *out = ((src[si] as u32) << 16)
-                        | ((src[si + 1] as u32) << 8)
-                        | (src[si + 2] as u32);
-                }
-            }
-        }
-        if let Some(player) = &self.core_replay {
-            let menu_open = matches!(
-                rt.ui.view,
-                UiView::RootMenu
-                    | UiView::ReplayChapters
-                    | UiView::ReplayFinished
-                    | UiView::SystemSubmenu
-                    | UiView::RemakeSubmenu
-                    | UiView::SaveLoadSlots(_)
-            );
-            if !menu_open {
-                render_replay_bar(&mut buffer, dw_u, dh_u, player);
-            }
-        }
-        let _ = buffer.present();
         if let Some(p) = self.perf.as_mut() {
             p.blit_present += blit_t0.elapsed();
         }
+        self.last_replay_bar_key = replay_key;
+        self.force_present = false;
     }
 }
-
 
 /// Resident set size of this process in MiB (Linux `/proc/self/statm`); `None` elsewhere.
 fn process_rss_mb() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages * 4096 / (1024 * 1024))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pal_core::game::replay_rec::{ReplayAnchor, ReplayBundle, ReplaySegment, ENGINE_VERSION};
+
+    fn test_app_with_runtime() -> DesktopApp {
+        let mut cfg = cli::CliConfig {
+            assets_root: PathBuf::from("."),
+            assets_arg: None,
+            packs_dir_arg: None,
+            assets_url_arg: None,
+            user_dir: std::env::temp_dir(),
+            saves_dir: std::env::temp_dir(),
+            assets_cache_dir: std::env::temp_dir(),
+            config_path: std::env::temp_dir().join("repal_test_nonexistent_cfg.json"),
+            hd_mode_override: Some(true),
+            lang_override: None,
+            fullscreen_override: Some(false),
+            initial_save: None,
+            initial_scene: None,
+            initial_replay: None,
+            new_game: false,
+            debug_mode: false,
+            listen_addr: None,
+            listen_port: 0,
+            text_stdio: false,
+            json_mode: false,
+            fog: false,
+            obs_mode: pal_headless::text_mode::ObsMode::Debug,
+            minimap_mode: pal_headless::text_mode::MinimapMode::Off,
+            pace_ms: 40,
+            out_dir: std::env::temp_dir(),
+            batch_cmds: None,
+            script_file: None,
+            keep_going: false,
+            record_file: None,
+        };
+        let mut rt = PalRuntime::new(true);
+        rt.init_game();
+        rt.ui.dirty = false;
+        rt.render_frame();
+        cfg.assets_root = PathBuf::from(".");
+        DesktopApp {
+            cfg,
+            vfs: OverlayVfs::from_loose_dir(PathBuf::from(".")),
+            pack_fetcher: None,
+            pending_scene_load: None,
+            download_all_job: None,
+            rt: Some(rt),
+            audio: None,
+            saves: SaveStore::new(std::env::temp_dir()),
+            bootstrap_rx: None,
+            splash: SplashState::default(),
+            window: None,
+            presenter: None,
+            force_present: false,
+            next_frame_at: Instant::now(),
+            keys_down: HashSet::new(),
+            dir_key_order: [0; 4],
+            dir_key_seq: 0,
+            pending_tap_dir: None,
+            alt_used_combo: false,
+            pending_interact: false,
+            pending_click: None,
+            pointer_drag: false,
+            pointer_phys: (0.0, 0.0),
+            last_frame: Instant::now(),
+            last_sim_step: Instant::now(),
+            window_focused: true,
+            window_occluded: false,
+            last_present: Instant::now(),
+            ripple_clock: Instant::now(),
+            last_real_present: Instant::now(),
+            perf: None,
+            tick_acc: Duration::ZERO,
+            rng_play: None,
+            fullscreen: false,
+            shot_counter: 0,
+            return_title_armed: None,
+            channel_server: None,
+            text_engine: None,
+            pending_reply_tx: None,
+            replay_queue: VecDeque::new(),
+            untrusted_cmd_active: false,
+            core_replay: None,
+            transition_banner: None,
+            present_fb: pal_render::framebuffer::Framebuffer::new(1, 1),
+            last_thought_gen: 0,
+            last_thought_at: None,
+            last_thought_dimmed: false,
+            last_replay_bar_key: None,
+            file_picker_rx: None,
+            bug_report_rx: None,
+            update_rx: None,
+            pending_update: None,
+            live_replay_path: None,
+            live_replay_last_flush: Instant::now(),
+            live_replay_flushed_events: 0,
+            live_replay_flushed_segments: 0,
+            live_replay_in_flight: Arc::new(AtomicBool::new(false)),
+            should_exit: false,
+            exit_code: 0,
+        }
+    }
+
+    #[test]
+    fn frame_skippable_allows_static_ai_thought_until_gen_or_dim_changes() {
+        let mut app = test_app_with_runtime();
+        assert!(app.frame_skippable());
+
+        // Setting a new AI thought bumps `ai_thought_gen` -> must redraw once.
+        app.rt.as_mut().unwrap().set_ai_thought(Some("寻找灵儿".into()));
+        assert!(!app.frame_skippable());
+
+        // Simulate presenting the new thought.
+        let gen = app.rt.as_ref().unwrap().ai_thought_gen;
+        app.last_thought_gen = gen;
+        app.last_thought_at = Some(Instant::now());
+        app.last_thought_dimmed = false;
+        assert!(app.frame_skippable(), "static subtitle should not block frame skipping");
+
+        // After 12 s wall-clock auto-dim threshold -> must redraw once to dim.
+        app.last_thought_at = Some(Instant::now() - Duration::from_secs(13));
+        assert!(!app.frame_skippable());
+
+        // After presenting the dimmed state -> skippable again.
+        app.last_thought_dimmed = true;
+        assert!(app.frame_skippable());
+
+        // Clearing the thought bumps `ai_thought_gen` -> must redraw once.
+        app.rt.as_mut().unwrap().set_ai_thought(None);
+        assert!(!app.frame_skippable());
+    }
+
+    #[test]
+    fn frame_skippable_allows_paused_replay_when_bar_unchanged() {
+        let mut app = test_app_with_runtime();
+        let bundle = ReplayBundle {
+            engine_version: ENGINE_VERSION.into(),
+            total_ticks: 100,
+            segments: vec![ReplaySegment {
+                index: 0,
+                start_tick: 0,
+                duration_ticks: 100,
+                scene_id: 1,
+                label: "Test".into(),
+                anchor: ReplayAnchor::NewGame { seed: 1 },
+                events: vec![],
+                annotations: vec![],
+                thumb_png: None,
+            }],
+            end_screenshot_png: None,
+            state_json: None,
+            note: None,
+            tainted_by_debug: false,
+            debug_mode: false,
+        };
+        let mut player = CoreReplayPlayer::from_bundle("t.repal".into(), bundle).unwrap();
+        player.paused = false;
+        app.core_replay = Some(player);
+
+        // Active (unpaused) replay never skips.
+        assert!(!app.frame_skippable());
+
+        // Pausing requires one redraw so the bar updates its play/pause icon.
+        app.core_replay.as_mut().unwrap().paused = true;
+        assert!(!app.frame_skippable());
+
+        // Once the paused bar key is presented, idle paused replay frames can skip.
+        app.last_replay_bar_key = app.current_replay_bar_key();
+        assert!(app.frame_skippable());
+
+        // Changing replay speed while paused forces a redraw for the speed pill.
+        app.core_replay.as_mut().unwrap().speed_up();
+        assert!(!app.frame_skippable());
+        app.last_replay_bar_key = app.current_replay_bar_key();
+        assert!(app.frame_skippable());
+    }
 }

@@ -440,6 +440,7 @@ impl Game {
                                 sc.teleport = ins.lbl[2];
                             }
                         }
+                        self.world.mark_scenes_dirty();
                     }
                 }
                 Flow::Next
@@ -450,6 +451,7 @@ impl Game {
                     if let Some(sc) = self.world.scenes.get_mut(&sid) {
                         let map_id = a[1] as u16;
                         sc.map_id = map_id;
+                        self.world.mark_scenes_dirty();
                         if sid == self.world.scene_id {
                             self.emit(HostCmd::LoadScene { scene_id: sid, map_id });
                             if auto {

@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 
 #[allow(dead_code)]
 struct SfxVoice {
@@ -143,6 +143,19 @@ impl AudioMixer {
     }
 }
 
+struct BgmDecodeRequest {
+    track_id: i32,
+    ext: &'static str,
+    bytes: Vec<u8>,
+    from_vfs: bool,
+}
+
+struct BgmDecodeResult {
+    track_id: i32,
+    from_vfs: bool,
+    decoded: Option<(u32, Pcm16, Pcm16)>,
+}
+
 pub struct NativeAudio {
     assets_root: PathBuf,
     mixer: Arc<Mutex<AudioMixer>>,
@@ -150,6 +163,9 @@ pub struct NativeAudio {
     hd_bgm_cache: HashMap<i32, (u32, Pcm16, Pcm16)>,
     hd_bgm_order: Vec<i32>,
     hd_bgm_missing: HashSet<i32>,
+    bgm_req_tx: mpsc::Sender<BgmDecodeRequest>,
+    bgm_res_rx: mpsc::Receiver<BgmDecodeResult>,
+    pending_bgm_decode: HashSet<i32>,
     sfx_cache: HashMap<i32, (u32, Arc<Vec<f32>>)>,
     current_track: i32,
     current_loop: bool,
@@ -167,6 +183,30 @@ impl NativeAudio {
             Arc::new(Mutex::new(AudioMixer::new(44100, hd_mode))),
         );
         let _ = sample_rate;
+        let (bgm_req_tx, bgm_req_rx) = mpsc::channel::<BgmDecodeRequest>();
+        let (bgm_res_tx, bgm_res_rx) = mpsc::channel::<BgmDecodeResult>();
+        let _ = std::thread::Builder::new()
+            .name("repal-bgm-decode".to_string())
+            .spawn(move || {
+                while let Ok(req) = bgm_req_rx.recv() {
+                    let decoded =
+                        decode_compressed_stereo(&req.bytes, req.ext).map(|(sr, l, r)| {
+                            let al = Arc::new(to_pcm16(&l));
+                            let ar = Arc::new(to_pcm16(&r));
+                            (sr, al, ar)
+                        });
+                    if bgm_res_tx
+                        .send(BgmDecodeResult {
+                            track_id: req.track_id,
+                            from_vfs: req.from_vfs,
+                            decoded,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
         Self {
             assets_root,
             mixer,
@@ -174,6 +214,9 @@ impl NativeAudio {
             hd_bgm_cache: HashMap::new(),
             hd_bgm_order: Vec::new(),
             hd_bgm_missing: HashSet::new(),
+            bgm_req_tx,
+            bgm_res_rx,
+            pending_bgm_decode: HashSet::new(),
             sfx_cache: HashMap::new(),
             current_track: 0,
             current_loop: true,
@@ -183,6 +226,7 @@ impl NativeAudio {
     }
 
     pub fn set_hd_mode(&mut self, hd: bool) {
+        self.poll_async_bgm();
         if let Ok(mut m) = self.mixer.lock() {
             m.synth.hd_mode = hd;
             if !hd {
@@ -235,16 +279,80 @@ impl NativeAudio {
         self.play_music_vfs(track_id, looped, None);
     }
 
-    fn load_hd_bgm(
+    fn touch_hd_bgm_order(&mut self, track_id: i32) {
+        if let Some(pos) = self.hd_bgm_order.iter().position(|&id| id == track_id) {
+            self.hd_bgm_order.remove(pos);
+        }
+        self.hd_bgm_order.push(track_id);
+    }
+
+    fn insert_hd_bgm_cache(&mut self, track_id: i32, sr: u32, left: Pcm16, right: Pcm16) {
+        if self.hd_bgm_cache.contains_key(&track_id) {
+            self.touch_hd_bgm_order(track_id);
+            self.hd_bgm_cache.insert(track_id, (sr, left, right));
+            return;
+        }
+        while self.hd_bgm_cache.len() >= HD_BGM_CACHE_TRACKS {
+            let Some(old_id) = self.hd_bgm_order.first().copied() else {
+                self.hd_bgm_cache.clear();
+                break;
+            };
+            self.hd_bgm_order.remove(0);
+            if old_id == self.current_track && !self.hd_bgm_order.is_empty() {
+                self.hd_bgm_order.push(old_id);
+                let victim = self.hd_bgm_order.remove(0);
+                self.hd_bgm_cache.remove(&victim);
+            } else {
+                self.hd_bgm_cache.remove(&old_id);
+            }
+        }
+        self.hd_bgm_order.push(track_id);
+        self.hd_bgm_cache.insert(track_id, (sr, left, right));
+    }
+
+    /// Drain completed background HD BGM decodes into `hd_bgm_cache`, and if the completed track
+    /// is still the active track in HD mode, seamlessly switch from MIDI fallback to HD PCM.
+    pub fn poll_async_bgm(&mut self) {
+        while let Ok(res) = self.bgm_res_rx.try_recv() {
+            self.pending_bgm_decode.remove(&res.track_id);
+            let Some((sr, left, right)) = res.decoded else {
+                if !res.from_vfs {
+                    self.hd_bgm_missing.insert(res.track_id);
+                }
+                continue;
+            };
+            self.insert_hd_bgm_cache(res.track_id, sr, left.clone(), right.clone());
+            if res.track_id == self.current_track {
+                if let Ok(mut m) = self.mixer.lock() {
+                    if m.synth.hd_mode {
+                        let step = (sr as f64 / m.sample_rate.max(1) as f64).max(0.05);
+                        m.hd_bgm = Some(HdBgmStream {
+                            left,
+                            right,
+                            pos: 0.0,
+                            step,
+                            looped: self.current_loop,
+                        });
+                        m.synth.stop();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Return cached HD BGM immediately on hit; on miss, read the compressed `.mp3`/`.ogg` bytes
+    /// and dispatch decoding to the persistent background worker thread so the UI never freezes.
+    fn lookup_or_queue_hd_bgm(
         &mut self,
         track_id: i32,
         vfs: Option<&mut pal_runtime::pack_vfs::OverlayVfs>,
     ) -> Option<(u32, Pcm16, Pcm16)> {
-        if self.hd_bgm_missing.contains(&track_id) {
-            return None;
+        if let Some(entry) = self.hd_bgm_cache.get(&track_id).cloned() {
+            self.touch_hd_bgm_order(track_id);
+            return Some(entry);
         }
-        if let Some(entry) = self.hd_bgm_cache.get(&track_id) {
-            return Some(entry.clone());
+        if self.hd_bgm_missing.contains(&track_id) || self.pending_bgm_decode.contains(&track_id) {
+            return None;
         }
         let mut vfs_opt = vfs;
         let has_vfs = vfs_opt.is_some();
@@ -255,23 +363,20 @@ impl NativeAudio {
             } else {
                 fs::read(self.assets_root.join(&key)).ok()
             };
-            let Some(bytes) = raw else { continue };
-            if let Some((sr, l, r)) = decode_compressed_stereo(&bytes, ext) {
-                let al = Arc::new(to_pcm16(&l));
-                let ar = Arc::new(to_pcm16(&r));
-                drop((l, r));
-                while self.hd_bgm_cache.len() >= HD_BGM_CACHE_TRACKS {
-                    let Some(old_id) = self.hd_bgm_order.first().copied() else {
-                        self.hd_bgm_cache.clear();
-                        break;
-                    };
-                    self.hd_bgm_order.remove(0);
-                    self.hd_bgm_cache.remove(&old_id);
+            if let Some(bytes) = raw {
+                if self
+                    .bgm_req_tx
+                    .send(BgmDecodeRequest {
+                        track_id,
+                        ext,
+                        bytes,
+                        from_vfs: has_vfs,
+                    })
+                    .is_ok()
+                {
+                    self.pending_bgm_decode.insert(track_id);
                 }
-                self.hd_bgm_order.push(track_id);
-                self.hd_bgm_cache
-                    .insert(track_id, (sr, al.clone(), ar.clone()));
-                return Some((sr, al, ar));
+                return None;
             }
         }
         // Only permanently mark missing for loose-file mode; in VFS pack mode a chapter pack
@@ -288,6 +393,7 @@ impl NativeAudio {
         looped: bool,
         mut vfs: Option<&mut pal_runtime::pack_vfs::OverlayVfs>,
     ) {
+        self.poll_async_bgm();
         if track_id <= 0 {
             self.stop_music();
             return;
@@ -301,7 +407,8 @@ impl NativeAudio {
             .map(|m| m.synth.hd_mode)
             .unwrap_or(true);
 
-        // Pre-cache MIDI bytes so instant [F2] HD <-> 1995 OPL2 toggling always works.
+        // Pre-cache MIDI bytes so instant [F2] HD <-> 1995 OPL2 toggling always works,
+        // and so MIDI plays immediately as a zero-stutter fallback while HD BGM decodes async.
         let midi_bytes = if let Some(b) = self.midi_cache.get(&track_id) {
             Some(b.clone())
         } else {
@@ -320,11 +427,13 @@ impl NativeAudio {
         };
 
         // Hybrid HD BGM (#3): prefer pre-rendered `audio/bgm_hd/mus_XXX.{mp3,ogg}` when in HD mode.
+        // On cache miss, decode runs asynchronously on the background thread while MIDI plays.
         let hd_entry = if hd_mode {
-            self.load_hd_bgm(track_id, vfs)
+            self.lookup_or_queue_hd_bgm(track_id, vfs)
         } else {
             None
         };
+        let async_pending = self.pending_bgm_decode.contains(&track_id);
 
         if let Ok(mut m) = self.mixer.lock() {
             if let Some((sr, left, right)) = hd_entry {
@@ -346,7 +455,14 @@ impl NativeAudio {
                 if m.synth.load_midi(&bytes, looped) {
                     self.current_track = track_id;
                     self.current_loop = looped;
+                } else if async_pending {
+                    self.current_track = track_id;
+                    self.current_loop = looped;
                 }
+            } else if async_pending {
+                m.synth.stop();
+                self.current_track = track_id;
+                self.current_loop = looped;
             }
         }
     }
@@ -790,5 +906,68 @@ mod tests {
         assert!(left.len() > 44100 * 10, "title track must be >10s, got {} samples", left.len());
         let peak = left.iter().chain(right.iter()).fold(0.0f32, |m, &x| m.max(x.abs()));
         assert!(peak > 0.05 && peak <= 1.05, "unexpected peak amplitude: {peak}");
+    }
+
+    /// Build a minimal valid silent MPEG-1 Layer III (44.1 kHz, 128 kbps, stereo) MP3 byte stream.
+    fn synthetic_silent_mp3(frames: usize) -> Vec<u8> {
+        const FRAME_LEN: usize = 417; // floor(144 * 128_000 / 44_100)
+        let mut out = Vec::with_capacity(frames * FRAME_LEN);
+        for _ in 0..frames {
+            out.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            out.resize(out.len() + FRAME_LEN - 4, 0u8);
+        }
+        out
+    }
+
+    #[test]
+    fn async_hd_bgm_decode_is_non_blocking_and_populates_cache() {
+        let root = std::env::temp_dir().join(format!("repal_async_bgm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bgm_dir = root.join("audio/bgm_hd");
+        fs::create_dir_all(&bgm_dir).unwrap();
+
+        let mp3 = synthetic_silent_mp3(4);
+        assert!(
+            decode_compressed_stereo(&mp3, "mp3").is_some(),
+            "synthetic MP3 test fixture must decode"
+        );
+        fs::write(bgm_dir.join("mus_001.mp3"), &mp3).unwrap();
+        fs::write(bgm_dir.join("mus_002.mp3"), &mp3).unwrap();
+        fs::write(bgm_dir.join("mus_003.mp3"), &mp3).unwrap();
+
+        let mut audio = NativeAudio::new(root.clone(), true);
+        audio.play_music_vfs(1, true, None);
+        // Must return immediately without synchronously populating hd_bgm_cache.
+        assert!(audio.pending_bgm_decode.contains(&1));
+        assert!(!audio.hd_bgm_cache.contains_key(&1));
+        assert_eq!(audio.current_track, 1);
+
+        // Wait for background worker to finish and poll into cache + active mixer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !audio.hd_bgm_cache.contains_key(&1) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for async HD BGM decode"
+            );
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!audio.pending_bgm_decode.contains(&1));
+        assert!(audio.mixer.lock().unwrap().hd_bgm.is_some());
+
+        // Decode two more tracks and verify HD_BGM_CACHE_TRACKS eviction cap is honored.
+        for id in [2, 3] {
+            audio.play_music_vfs(id, true, None);
+            let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !audio.hd_bgm_cache.contains_key(&id) {
+                assert!(std::time::Instant::now() < dl);
+                audio.poll_async_bgm();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(audio.hd_bgm_cache.len() <= HD_BGM_CACHE_TRACKS);
+        assert!(audio.hd_bgm_cache.contains_key(&3));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -62,10 +62,11 @@ impl ApplicationHandler for DesktopApp {
                     .create_window(attrs)
                     .expect("failed to create desktop window"),
             );
-            let ctx = Context::new(win.clone()).expect("failed to create softbuffer context");
-            let surface = Surface::new(&ctx, win.clone()).expect("failed to create surface");
+            let presenter = present::DesktopPresenter::new(win.clone(), self.perf.is_some())
+                .expect("failed to create desktop presenter");
             self.window = Some(win);
-            self.surface = Some(surface);
+            self.presenter = Some(presenter);
+            self.force_present = true;
             self.last_frame = Instant::now();
         }
     }
@@ -81,11 +82,20 @@ impl ApplicationHandler for DesktopApp {
                     self.load_file_or_replay(path);
                 }
             }
+            WindowEvent::Resized(size) => {
+                if let Some(presenter) = self.presenter.as_mut() {
+                    presenter.resize(size.width, size.height);
+                }
+                self.force_present = true;
+            }
             WindowEvent::Focused(true) => {
                 self.window_focused = true;
             }
             WindowEvent::Occluded(occluded) => {
                 self.window_occluded = occluded;
+                if !occluded {
+                    self.force_present = true;
+                }
             }
             WindowEvent::Focused(false) => {
                 self.window_focused = false;
