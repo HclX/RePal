@@ -27,6 +27,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 PYLIBS = ROOT / ".pylibs"
 if PYLIBS.exists() and str(PYLIBS) not in sys.path:
     sys.path.insert(0, str(PYLIBS))
@@ -46,6 +49,11 @@ from scipy.ndimage import (
 )
 from PIL import Image, ImageDraw, ImageFilter
 import yaml
+
+from remaster_lib.matting import voronoi_alpha_bleed
+from remaster_lib.metadata import atomic_write_json
+from remaster_lib.packing import is_split_atlas, load_ui_frame, save_ui_frame
+from remaster_lib.qc import audit_map_camera_bounds, audit_map_seams
 
 SITE = ROOT / "site"
 DATA = SITE / "assets" / "data"
@@ -1123,7 +1131,120 @@ def build_map_patch_prompt(scene_name: str, anchor_note: str = "") -> str:
     )
 
 
-def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, events, all_scripts) -> list[dict]:
+def _build_chained_overlap_canvas_2x(
+    map_id: int,
+    work_dir: Path,
+    donor_id: int | None = None,
+    ai_outputs: dict[str, Path] | None = None,
+    existing_islands: list[dict] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build a 4096x4096 (`2x`) canvas of already-baked HD map imagery for chained outpainting.
+
+    Sources (in increasing priority):
+      1. Already-baked story-variant donor HD map chunks (`donor_id`), if any.
+      2. Already-baked existing HD map chunks for `map_id` (useful when re-baking).
+      3. Already-generated patches listed in `ai_outputs` / `work_dir/ai_outputs.json`.
+    Returns `(canvas_rgb_2x, canvas_valid_2x)`.
+    """
+    canvas = np.zeros((4096, 4096, 3), dtype=np.uint8)
+    valid = np.zeros((4096, 4096), dtype=bool)
+
+    for src_mid in [m for m in (donor_id, map_id) if m is not None]:
+        mdir = GFX / "maps_hd" / f"map_{src_mid:03d}"
+        mp = mdir / "meta.json"
+        if not mp.is_file():
+            continue
+        meta = json.loads(mp.read_text(encoding="utf-8"))
+        for rm in meta.get("rooms") or []:
+            rp = mdir / rm["file"]
+            if not rp.is_file():
+                continue
+            rx, ry, rw, rh = int(rm["x"]), int(rm["y"]), int(rm["w"]), int(rm["h"])
+            with Image.open(rp) as im:
+                im2 = im.convert("RGBA").resize((rw * 2, rh * 2), Image.Resampling.LANCZOS)
+                arr2 = np.array(im2, dtype=np.uint8)
+            m2 = arr2[:, :, 3] >= 200
+            x0, y0 = max(0, rx * 2), max(0, ry * 2)
+            x1, y1 = min(4096, (rx + rw) * 2), min(4096, (ry + rh) * 2)
+            if x1 > x0 and y1 > y0:
+                sub_m = m2[:y1 - y0, :x1 - x0]
+                dst_rgb = canvas[y0:y1, x0:x1]
+                dst_rgb[sub_m] = arr2[:y1 - y0, :x1 - x0, :3][sub_m]
+                valid[y0:y1, x0:x1] |= sub_m
+
+    ai_map = ai_outputs if ai_outputs is not None else load_ai_outputs_map(work_dir)
+    if ai_map and existing_islands:
+        for isl in existing_islands:
+            for p in isl.get("patches") or []:
+                pkey = p.get("key")
+                p_ai = ai_map.get(pkey) if pkey else None
+                if not p_ai or not p_ai.is_file():
+                    continue
+                bx0, by0, bw, bh = [int(v) for v in p["box_1x"]]
+                with Image.open(p_ai) as im:
+                    im2 = im.convert("RGB")
+                    if im2.size != (bw * 2, bh * 2):
+                        im2 = im2.resize((bw * 2, bh * 2), Image.Resampling.LANCZOS)
+                    arr2 = np.array(im2, dtype=np.uint8)
+                nz = arr2.max(axis=2) > 8
+                y0, x0 = by0 * 2, bx0 * 2
+                y1, x1 = min(4096, y0 + bh * 2), min(4096, x0 + bw * 2)
+                sub_nz = nz[:y1 - y0, :x1 - x0]
+                dst_rgb = canvas[y0:y1, x0:x1]
+                dst_rgb[sub_nz] = arr2[:y1 - y0, :x1 - x0][sub_nz]
+                valid[y0:y1, x0:x1] |= sub_nz
+
+    return canvas, valid
+
+
+def prepare_chained_map_patch(
+    map_id: int,
+    patch_key: str,
+    work_dir: Path,
+    ai_outputs: dict[str, Path] | None = None,
+    donor_id: int | None = None,
+) -> Path:
+    """Re-render a single patch's 1376x768 input pre-seeded with already-baked neighbor overlap bands."""
+    islands_p = work_dir / f"map_{map_id:03d}_islands.json"
+    islands = json.loads(islands_p.read_text(encoding="utf-8"))
+    target_patch = None
+    for isl in islands:
+        for p in isl.get("patches") or []:
+            if p.get("key") == patch_key:
+                target_patch = p
+                if donor_id is None:
+                    donor_id = isl.get("story_variant_donor")
+                break
+        if target_patch is not None:
+            break
+    if target_patch is None:
+        raise KeyError(f"Patch key {patch_key} not found in {islands_p}")
+
+    canvas_2x, valid_2x = _build_chained_overlap_canvas_2x(
+        map_id, work_dir, donor_id=donor_id, ai_outputs=ai_outputs, existing_islands=islands
+    )
+    bx0, by0, bw, bh = [int(v) for v in target_patch["box_1x"]]
+    in_path = Path(target_patch["input_path"])
+    with Image.open(in_path) as base_im:
+        base_2x = np.array(base_im.convert("RGB").resize((bw * 2, bh * 2), Image.Resampling.NEAREST), dtype=np.uint8)
+
+    ov_rgb = canvas_2x[by0 * 2:(by0 + bh) * 2, bx0 * 2:(bx0 + bw) * 2]
+    ov_val = valid_2x[by0 * 2:(by0 + bh) * 2, bx0 * 2:(bx0 + bw) * 2] & (base_2x.max(axis=2) > 4)
+    if ov_val.any():
+        base_2x[ov_val] = ov_rgb[ov_val]
+    Image.fromarray(base_2x, "RGB").save(in_path)
+    return in_path
+
+
+def prepare_map_patches(
+    map_id: int,
+    scene_name: str,
+    work_dir: Path,
+    scenes,
+    events,
+    all_scripts,
+    chained: bool = False,
+) -> list[dict]:
     full_1x, sort_y_1x, tile_occ_1x = render_map_1x_and_sort_y(map_id)
     vis_1x = compute_camera_visible_mask_1x(map_id, tile_occ_1x, scenes, events, all_scripts)
 
@@ -1164,6 +1285,15 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
         else ""
     )
 
+    chained_canvas_2x: np.ndarray | None = None
+    chained_valid_2x: np.ndarray | None = None
+    if chained:
+        prev_islands_p = work_dir / f"map_{map_id:03d}_islands.json"
+        prev_islands = json.loads(prev_islands_p.read_text(encoding="utf-8")) if prev_islands_p.is_file() else None
+        chained_canvas_2x, chained_valid_2x = _build_chained_overlap_canvas_2x(
+            map_id, work_dir, donor_id=donor_id, existing_islands=prev_islands
+        )
+
     # Group visible map geometry into connected islands (dilated by 8px to bridge 1-tile gaps)
     lbl, n_isl = label(binary_dilation(vis_1x, iterations=8))
     islands_meta = []
@@ -1199,6 +1329,11 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
             merged_islands.append(cand)
 
     prompt = build_map_patch_prompt(scene_name, anchor_note=anchor_note)
+    chained_suffix = (
+        " CHAINED OUTPAINTING CONTINUITY: Any already-painted HD border overlap strip in the input is finalized — "
+        "preserve that overlap band faithfully and seamlessly continue its exact palette, brushwork, lighting, and "
+        "textures across the remaining pixelated region with zero visible seam."
+    )
     for isl_idx, isl_entry in enumerate(merged_islands, start=1):
         cids = isl_entry["cids"]
         ix0, iy0, ix1, cy1 = isl_entry["bbox"]
@@ -1239,18 +1374,31 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
                 crop[~sub_m, :3] = 0
                 crop[:, :, 3] = 255
                 in_path = work_dir / f"{pkey}_input_1376x768.png"
-                Image.fromarray(crop[:, :, :3]).resize((1376, 768), Image.Resampling.NEAREST).save(in_path)
+                up_2x = np.array(
+                    Image.fromarray(crop[:, :, :3]).resize((1376, 768), Image.Resampling.NEAREST),
+                    dtype=np.uint8,
+                )
+                has_chained_overlap = False
+                if chained and chained_canvas_2x is not None and chained_valid_2x is not None:
+                    sub_m_2x = np.repeat(np.repeat(sub_m, 2, axis=0), 2, axis=1)
+                    ov_val = chained_valid_2x[by0 * 2:(by0 + BOX_H) * 2, bx0 * 2:(bx0 + BOX_W) * 2] & sub_m_2x
+                    if int(ov_val.sum()) >= 256:
+                        up_2x[ov_val] = chained_canvas_2x[by0 * 2:(by0 + BOX_H) * 2, bx0 * 2:(bx0 + BOX_W) * 2][ov_val]
+                        has_chained_overlap = True
+                Image.fromarray(up_2x, "RGB").save(in_path)
 
                 patches.append({
                     "key": pkey,
                     "box_1x": [bx0, by0, BOX_W, BOX_H],
                     "input_path": str(in_path),
+                    "chained_overlap": has_chained_overlap,
                 })
                 item = {
                     "key": pkey,
                     "kind": "map_patch",
                     "input_path": str(in_path),
-                    "prompt": prompt,
+                    "prompt": prompt + (chained_suffix if has_chained_overlap else ""),
+                    "chained": bool(chained),
                 }
                 if anchor_p is not None:
                     item["style_anchor_path"] = str(anchor_p)
@@ -1262,6 +1410,7 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
             "bbox_1x": [ix0, iy0, iw, ih],
             "patches": patches,
             "story_variant_donor": donor_id,
+            "chained": bool(chained),
         })
         print(f"  [Map {map_id:03d}] Island {isl_idx}: bbox=({ix0},{iy0},{iw}x{ih}) -> {len(patches)} patch(es)")
 
@@ -1833,6 +1982,8 @@ def bake_map_hd(
     ai_map: dict[str, Path],
     verify: bool = True,
     out_dir: Path | None = None,
+    mask_only: bool = True,
+    strict_qc: bool = False,
 ):
     work_dir = resolve_work_or_asset_path(work_dir)
     if out_dir is None:
@@ -2379,7 +2530,14 @@ def bake_map_hd(
                 })
 
     _bake_write_occluders_and_meta(
-        map_id, out_dir, exported_rooms, occluder_strips_rgba, occluder_strips_info, verify=verify
+        map_id,
+        out_dir,
+        exported_rooms,
+        occluder_strips_rgba,
+        occluder_strips_info,
+        verify=verify,
+        mask_only=mask_only,
+        strict_qc=strict_qc,
     )
 
 
@@ -2797,31 +2955,37 @@ def _bake_write_occluders_and_meta(
     occluder_strips_rgba: list[np.ndarray],
     occluder_strips_info: list[dict],
     verify: bool,
+    mask_only: bool = True,
+    strict_qc: bool = False,
 ):
     page_files, strips_meta, page_dims = pack_spatial_occluder_pages(
-        occluder_strips_rgba, occluder_strips_info, out_dir
+        occluder_strips_rgba, occluder_strips_info, out_dir, mask_only=mask_only
     )
+    occ_out: dict = {
+        "pages": page_files,
+        "strips": strips_meta,
+    }
+    if mask_only:
+        occ_out["maskOnly"] = True
     meta_out = {
         "mapId": map_id,
         "scale": 4,
         "rooms": exported_rooms,
-        "occluders": {
-            "pages": page_files,
-            "strips": strips_meta,
-        },
+        "occluders": occ_out,
     }
     keep_files = {r["file"] for r in exported_rooms} | set(page_files)
     for stale_wp in out_dir.glob("isl*_4x.webp"):
         if stale_wp.name not in keep_files:
             stale_wp.unlink()
-    (out_dir / "meta.json").write_text(json.dumps(meta_out, separators=(",", ":")))
+    atomic_write_json(out_dir / "meta.json", meta_out, compact=True)
     max_dim = max((max(w, h) for w, h in page_dims), default=0)
     print(
         f"  [Map {map_id:03d}] Exported {len(exported_rooms)} HD chunk(s) + "
-        f"{len(strips_meta)} occluders across {len(page_files)} spatial page(s) (max {max_dim}px)"
+        f"{len(strips_meta)} occluders across {len(page_files)} spatial page(s) "
+        f"(max {max_dim}px, maskOnly={mask_only})"
     )
     if verify:
-        verify_map(map_id, out_dir=out_dir)
+        verify_map(map_id, out_dir=out_dir, strict_qc=strict_qc)
 
 
 def verify_map(
@@ -2831,6 +2995,7 @@ def verify_map(
     all_scripts=None,
     out_dir: Path | None = None,
     check_photometric: bool = True,
+    strict_qc: bool = False,
 ) -> dict:
     """Hard-gate verification of an HD map pack:
     1) Asserts 0 interior `alpha <= 200` holes across every chunk WebP in `maps_hd/map_<ID>/`.
@@ -3037,7 +3202,34 @@ def verify_map(
                     f"Contrast Lstd_ratio={lstd_ratio:.2f} out of bounds [0.72, 1.45] (ref_std={ref_std:.2f}, hd_std={hd_std:.2f})"
                 )
 
-    if hole_failures or occ_failures or photo_failures or block_failures or page_dim_failures:
+    # 6 & 7. Extended QC diagnostics / strict gates: chunk seam discontinuity & cutscene/camera envelope
+    assets_root = SITE / "assets"
+    seam_report = audit_map_seams(map_id, assets_root=assets_root, map_dir=out_dir)
+    cam_report = audit_map_camera_bounds(
+        map_id,
+        assets_root=assets_root,
+        map_dir=out_dir,
+        scenes=scenes,
+        events=events,
+        all_scripts=all_scripts,
+    )
+    strict_failures = []
+    if strict_qc:
+        if not seam_report.get("passed", True):
+            worst_s = seam_report.get("worst_boundary") or {}
+            strict_failures.append(
+                f"Map seam discontinuity ({len(seam_report.get('seam_warnings', []))} boundary warning(s), "
+                f"max ratio={seam_report.get('max_seam_ratio')}, excess={seam_report.get('max_seam_excess')}, "
+                f"worst={worst_s.get('rooms')})"
+            )
+        if not cam_report.get("passed", True):
+            oob = cam_report.get("out_of_bounds_events") or []
+            worst_c = ", ".join(f"{e['source']}({e['uncovered_px']}px)" for e in oob[:4])
+            strict_failures.append(
+                f"Camera-pan/cutscene envelope out-of-bounds ({len(oob)} viewport(s)): {worst_c}"
+            )
+
+    if hole_failures or occ_failures or photo_failures or block_failures or page_dim_failures or strict_failures:
         occ_failures.sort(reverse=True)
         block_failures.sort(reverse=True)
         msg_lines = [f"[VERIFY FAILED] Map {map_id:03d}:"]
@@ -3057,6 +3249,8 @@ def verify_map(
         if block_failures:
             worst_b = ", ".join(f"({bx},{by}) MAE={m:.1f}" for m, bx, by in block_failures[:6])
             msg_lines.append(f"  Anti-hallucination block failures (>42.0): {worst_b}")
+        if strict_failures:
+            msg_lines.append("  Strict QC gates: " + "; ".join(strict_failures))
         err_msg = "\n".join(msg_lines)
         print(err_msg)
         raise RuntimeError(err_msg)
@@ -3067,9 +3261,13 @@ def verify_map(
         if photo_metrics
         else ""
     )
+    seam_tag = "PASS" if seam_report.get("passed", True) else f"WARN({len(seam_report.get('seam_warnings', []))})"
+    cam_tag = "PASS" if cam_report.get("passed", True) else f"WARN({len(cam_report.get('out_of_bounds_events', []))})"
     print(
         f"  [Verify PASS] Map {map_id:03d}: {len(chunk_files)} chunk(s) 0 holes | "
-        f"{len(test_spots)} reachable spots swept (max_FN={max_fn}<=16, max_FP={max_fp}<=16){pm_str}"
+        f"{len(test_spots)} reachable spots swept (max_FN={max_fn}<=16, max_FP={max_fp}<=16){pm_str} | "
+        f"seams={seam_tag} (ratio={seam_report.get('max_seam_ratio', 0):.2f}) | "
+        f"camera={cam_tag} ({cam_report.get('viewports_checked', 0)} vp)"
     )
     return {
         "map_id": map_id,
@@ -3078,6 +3276,8 @@ def verify_map(
         "max_fn": max_fn,
         "max_fp": max_fp,
         **photo_metrics,
+        "seams": seam_report,
+        "camera_bounds": cam_report,
     }
 
 
@@ -3156,7 +3356,7 @@ def extract_sprite_or_portrait_cell(
                 shifted[y0_d:y1_d, x0_d:x1_d] = out[y0_s:y1_s, x0_s:x1_s]
                 out = shifted
 
-    return extrude_rgb_voronoi(out, iters=5)
+    return voronoi_alpha_bleed(out, radius=2)
 
 
 def prepare_sprite_sheets(scene_id: int, todo_mgos: list[int], mgo_char_hint: dict[int, bool], work_dir: Path) -> list[dict]:
@@ -3408,7 +3608,7 @@ def bake_sprites_hd(work_dir: Path, ai_map: dict[str, Path]):
                 continue
             if fi in fdict:
                 atlas_4x[sy * 4:(sy + sh) * 4, sx * 4:(sx + sw) * 4] = fdict[fi]
-        Image.fromarray(atlas_4x).save(p4, "WEBP", lossless=True, method=4)
+        Image.fromarray(atlas_4x).save(p4, "WEBP", lossless=True, exact=True, method=4)
         shadow_frames = [
             1 if (sw > 0 and sh > 0 and fi in extracted[mid] and extracted[mid][fi][1]) else 0
             for fi, (_, _, sw, sh) in enumerate(meta["frames"])
@@ -3428,8 +3628,9 @@ def prepare_portrait_sheets(scene_id: int, todo_rgms: list[int], work_dir: Path)
         return []
     CW, CH = 1376, 768
     BG = (22, 30, 36, 255)
-    rgm_meta = json.loads((GFX / "ui" / "rgm.json").read_text())["frames"]
-    rgm1 = Image.open(GFX / "ui" / "rgm_1x.webp").convert("RGBA")
+    ui_dir = GFX / "ui"
+    rgm_doc = json.loads((ui_dir / "rgm.json").read_text(encoding="utf-8"))
+    rgm_meta = rgm_doc["frames"]
 
     sheets_meta = []
     todo_items = []
@@ -3449,7 +3650,10 @@ def prepare_portrait_sheets(scene_id: int, todo_rgms: list[int], work_dir: Path)
         placements = []
         for slot, pid in enumerate(pids):
             sx, sy, sw, sh = rgm_meta[pid]
-            crop = rgm1.crop((sx, sy, sx + sw, sy + sh))
+            crop = load_ui_frame(ui_dir, "rgm", pid, tier="1x", meta=rgm_doc)
+            if crop is None:
+                continue
+            sw, sh = crop.size
             scale = 3
             while (sw * scale > cell_w - 20 or sh * scale > cell_h - 20) and scale > 1:
                 scale -= 1
@@ -3495,9 +3699,9 @@ def bake_portraits_hd(work_dir: Path, ai_map: dict[str, Path]):
     if not list_p.exists():
         return
     sheet_names = json.loads(list_p.read_text())
-    rgm1_full = np.array(Image.open(GFX / "ui" / "rgm_1x.webp").convert("RGBA"))
-    p4 = GFX / "ui" / "rgm_4x.webp"
-    rgm4_full = np.array(Image.open(p4).convert("RGBA"))
+    ui_dir = GFX / "ui"
+    rgm_doc = json.loads((ui_dir / "rgm.json").read_text(encoding="utf-8"))
+    split_mode = is_split_atlas(ui_dir, "rgm", meta=rgm_doc)
     done_set = get_done_rgm_set()
     updated = []
 
@@ -3515,7 +3719,11 @@ def bake_portraits_hd(work_dir: Path, ai_map: dict[str, Path]):
             pid = pl["portrait_id"]
             sx, sy, sw, sh = pl["orig_rect"]
             px, py, pw, ph = pl["paste_box"]
-            ref_1x = rgm1_full[sy:sy + sh, sx:sx + sw]
+            ref_im = load_ui_frame(ui_dir, "rgm", pid, tier="1x", meta=rgm_doc)
+            if ref_im is None:
+                continue
+            ref_1x = np.array(ref_im, dtype=np.uint8)
+            sw, sh = ref_im.size
 
             sub_ai = Image.fromarray(arr_ai[py:py + ph, px:px + pw]).resize(
                 (sw * 4, sh * 4), Image.Resampling.LANCZOS
@@ -3525,14 +3733,24 @@ def bake_portraits_hd(work_dir: Path, ai_map: dict[str, Path]):
                 np.array(sub_ai), ref_1x, sw * 4, sh * 4,
                 expected_bg=(22, 30, 36), is_prop=False, is_portrait=True
             )
-            rgm4_full[sy * 4:(sy + sh) * 4, sx * 4:(sx + sw) * 4] = rgba_4x
+            rgba_4x = voronoi_alpha_bleed(rgba_4x, radius=2)
+            save_ui_frame(
+                ui_dir,
+                "rgm",
+                pid,
+                Image.fromarray(rgba_4x, "RGBA"),
+                tier="4x",
+                meta=rgm_doc,
+                lossless=split_mode,
+                quality=94,
+            )
             done_set.add(pid)
             updated.append(pid)
 
     if updated:
-        Image.fromarray(rgm4_full).save(p4, "WEBP", quality=94, alpha_quality=100, exact=True, method=4)
         save_done_rgm_set(done_set)
-        print(f"  [RGM] Spliced {len(updated)} HD portraits into rgm_4x.webp: {sorted(updated)}")
+        target_desc = "ui/rgm/rgm_XXX_4x.webp" if split_mode else "rgm_4x.webp"
+        print(f"  [RGM] Saved {len(updated)} HD portraits to {target_desc}: {sorted(updated)}")
 
 
 def bump_asset_version(tag: str):
@@ -3581,7 +3799,7 @@ def cmd_status():
         print(f"  Scene {sid:3d} (Map {mid:3d}) {name:24s} -> map_todo={tm}, mgo_todo={n_mgo}, rgm_todo={n_rgm}")
 
 
-def cmd_prepare(scene_id: int, work_dir: Path):
+def cmd_prepare(scene_id: int, work_dir: Path, chained: bool = False):
     work_dir.mkdir(parents=True, exist_ok=True)
     for stale in ("sprite_sheets_list.json", "portrait_sheets_list.json"):
         sp = work_dir / stale
@@ -3589,12 +3807,14 @@ def cmd_prepare(scene_id: int, work_dir: Path):
             sp.unlink()
     scenes, events, all_scripts = load_game_tables()
     sc, todo_map, todo_mgos, mgo_char_hint, todo_rgms = collect_scene_requirements(scene_id, scenes, events, all_scripts)
-    print(f"=== Preparing Scene {scene_id}: {sc['name']} (Map {sc['map_id']}) ===")
+    print(f"=== Preparing Scene {scene_id}: {sc['name']} (Map {sc['map_id']}, chained={chained}) ===")
     print(f"  todo_map={todo_map}, todo_mgos={todo_mgos}, todo_rgms={todo_rgms}")
 
     todo_all = []
     if todo_map:
-        todo_all.extend(prepare_map_patches(sc["map_id"], sc["name"], work_dir, scenes, events, all_scripts))
+        todo_all.extend(
+            prepare_map_patches(sc["map_id"], sc["name"], work_dir, scenes, events, all_scripts, chained=chained)
+        )
     if todo_mgos:
         todo_all.extend(prepare_sprite_sheets(scene_id, todo_mgos, mgo_char_hint, work_dir))
     if todo_rgms:
@@ -3605,6 +3825,7 @@ def cmd_prepare(scene_id: int, work_dir: Path):
         "scene_name": sc["name"],
         "map_id": sc["map_id"],
         "todo_map": todo_map,
+        "chained": bool(chained),
         "todo_count": len(todo_all),
         "items": todo_all,
     }
@@ -3620,7 +3841,7 @@ def load_ai_outputs_map(work_dir: Path) -> dict[str, Path]:
     return {k: resolve_work_or_asset_path(v, work_dir) for k, v in ai_outputs.items()}
 
 
-def cmd_bake(scene_id: int, work_dir: Path):
+def cmd_bake(scene_id: int, work_dir: Path, strict_qc: bool = False):
     work_dir = resolve_work_or_asset_path(work_dir)
     manifest = json.loads((work_dir / "manifest_todo.json").read_text())
     if manifest["todo_count"] == 0 and not manifest.get("todo_map"):
@@ -3629,7 +3850,7 @@ def cmd_bake(scene_id: int, work_dir: Path):
     ai_map = load_ai_outputs_map(work_dir)
 
     if manifest["todo_map"]:
-        bake_map_hd(manifest["map_id"], work_dir, ai_map, verify=True)
+        bake_map_hd(manifest["map_id"], work_dir, ai_map, verify=True, strict_qc=strict_qc)
     bake_sprites_hd(work_dir, ai_map)
     bake_portraits_hd(work_dir, ai_map)
     bump_asset_version(f"sc{scene_id:03d}")
@@ -3992,12 +4213,12 @@ def cmd_calibrate_all_maps(no_bump: bool = False):
     )
 
 
-def cmd_verify_map(map_id: int):
-    print(f"=== Verifying HD Map {map_id:03d} ===")
-    verify_map(map_id)
+def cmd_verify_map(map_id: int, strict_qc: bool = False):
+    print(f"=== Verifying HD Map {map_id:03d} (strict_qc={strict_qc}) ===")
+    verify_map(map_id, strict_qc=strict_qc)
 
 
-def cmd_rebake_map(map_id: int, work_dir: Path):
+def cmd_rebake_map(map_id: int, work_dir: Path, strict_qc: bool = False):
     work_dir = resolve_work_or_asset_path(work_dir)
     print(f"=== Rebaking HD Map {map_id:03d} (work_dir={work_dir}) ===")
     scenes, events, all_scripts = load_game_tables()
@@ -4010,7 +4231,7 @@ def cmd_rebake_map(map_id: int, work_dir: Path):
     Image.fromarray(full_1x).save(work_dir / f"map_{map_id:03d}_full_1x.png")
 
     ai_map = load_ai_outputs_map(work_dir)
-    bake_map_hd(map_id, work_dir, ai_map, verify=True)
+    bake_map_hd(map_id, work_dir, ai_map, verify=True, strict_qc=strict_qc)
     print(f"=== Map {map_id:03d} Rebake + Verify Complete! ===")
 
 
@@ -4324,18 +4545,22 @@ def main():
     p_prep = sub.add_parser("prepare")
     p_prep.add_argument("--scene", type=int, required=True)
     p_prep.add_argument("--work-dir", type=Path, required=True)
+    p_prep.add_argument("--chained", action="store_true", help="Pre-seed overlap bands from already-baked HD neighbors")
 
     p_bake = sub.add_parser("bake")
     p_bake.add_argument("--scene", type=int, required=True)
     p_bake.add_argument("--work-dir", type=Path, required=True)
+    p_bake.add_argument("--strict-qc", action="store_true", help="Fail verify-map on seam discontinuity or camera OOB")
 
     p_ver = sub.add_parser("verify-map")
     p_ver.add_argument("--map", "--map-id", dest="map", type=int, required=True)
+    p_ver.add_argument("--strict-qc", action="store_true", help="Fail verify-map on seam discontinuity or camera OOB")
 
     p_rebake = sub.add_parser("rebake-map")
     p_rebake.add_argument("--map", "--map-id", dest="map", type=int, required=True)
     p_rebake.add_argument("--work-dir", type=Path, required=True)
     p_rebake.add_argument("--no-bump", action="store_true")
+    p_rebake.add_argument("--strict-qc", action="store_true", help="Fail verify-map on seam discontinuity or camera OOB")
 
     p_cutout = sub.add_parser("prepare-cutout-patches")
     p_cutout.add_argument("--map", "--map-id", dest="map", type=int, required=True)
@@ -4361,13 +4586,13 @@ def main():
     if args.cmd == "status":
         cmd_status()
     elif args.cmd == "prepare":
-        cmd_prepare(args.scene, resolve_work_or_asset_path(args.work_dir))
+        cmd_prepare(args.scene, resolve_work_or_asset_path(args.work_dir), chained=args.chained)
     elif args.cmd == "bake":
-        cmd_bake(args.scene, args.work_dir)
+        cmd_bake(args.scene, args.work_dir, strict_qc=args.strict_qc)
     elif args.cmd == "verify-map":
-        cmd_verify_map(args.map)
+        cmd_verify_map(args.map, strict_qc=args.strict_qc)
     elif args.cmd == "rebake-map":
-        cmd_rebake_map(args.map, args.work_dir)
+        cmd_rebake_map(args.map, args.work_dir, strict_qc=args.strict_qc)
     elif args.cmd == "prepare-cutout-patches":
         cmd_prepare_cutout_patches(args.map, args.work_dir)
     elif args.cmd == "calibrate-map":

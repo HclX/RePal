@@ -2,16 +2,17 @@
 """Unified 1x-to-4x Track-B HD remaster tool for RePal Battle Assets:
   - f/    (19 player battle sprite sheets)
   - abc/  (153 enemy battle sprite sheets)
-  - fire/ (55 spell VFX sprite sheets)
-  - fbp/  (72 battle backgrounds & cutscene CGs)
+  - fire/ (55 spell VFX sprite sheets — additive black `#000000` keying!)
+  - fbp/  (72 battle backgrounds & cutscene CGs — native 43:24 `1376x768` padded!)
 
-For multi-frame sprite sheets (f, abc, fire), packs all 1x frames onto a clean
-solid `#FF00FF` chroma-key contact sheet (`prepare`), then chroma-keys, despills,
-and places every 4x frame locked to its exact 1x bbox & foot-baseline (`bake`),
-marking `"hdTrackB": true` in its `.json` metadata.
-
-For full-screen 320x200 illustrations (fbp), prepares a crisp 1280x800 (or 1376x768)
-reference input and bakes the AI output back to exact 1280x800 `fbp_XXX_4x.webp`.
+Backed by shared `tools/remaster_lib/`:
+  - Upscales 1x sprite inputs 4x before packing onto native `1376x768` (43:24) sheets.
+  - Selects adaptive background key (`#FF00FF` magenta / `#00E050` green / `#000000`
+    black additive for `fire/` VFX).
+  - Applies unified global scale `s_global` + direct 1x global-anchor registration
+    (eliminating per-frame height bounce such as `fire_007` 13.78x / `abc_115` 1.82x).
+  - Applies Voronoi 2px alpha-bleed (`a0_bright -> 0`) and atomic JSON metadata sync.
+  - Pads FBP 320x200 inputs to native `1376x768` (43:24) and unpads back to `1280x800`.
 
 Usage:
   python3 tools/battle_remaster.py status
@@ -24,13 +25,39 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
+import os
 from pathlib import Path
+import sys
+import tempfile
+
 import numpy as np
 from PIL import Image
-from scipy import ndimage
 
-ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from remaster_lib.align import align_frames_global
+from remaster_lib.matting import (
+    choose_chroma_bg,
+    chroma_key_cell,
+    key_additive_black,
+    voronoi_alpha_bleed,
+)
+from remaster_lib.metadata import update_atlas_metadata
+from remaster_lib.packing import (
+    NATIVE_H,
+    NATIVE_W,
+    find_best_grid_offset,
+    get_frame_rect,
+    pack_native_sheet,
+    pad_to_native_aspect,
+    unpad_from_native_aspect,
+    write_logical_frame_to_atlas,
+)
+from remaster_lib.raw_store import save_raw_output
+
+ROOT = TOOLS_DIR.parent
 GRAPHICS = ROOT / "site" / "assets" / "graphics"
 TMP_ROOT = ROOT / ".tmp" / "hd_battle"
 
@@ -41,62 +68,22 @@ def _frame_rect(f) -> tuple[int, int, int, int]:
     return int(f[0]), int(f[1]), int(f[2]), int(f[3])
 
 
-def _chroma_key_despill(im: Image.Image) -> Image.Image:
-    """Chroma-key `#FF00FF` magenta background and strip purple fringe on 3px outer border.
-
-    Uses connected background keying + 3-ring outer border despill across all brightness
-    levels (including dark outlines where r, b <= 110) while leaving interior purple
-    clothing untouched.
-    """
-    arr = np.array(im.convert("RGBA"), dtype=np.float32)
-    r, g, b, a = arr[..., 0], arr[..., 1], arr[..., 2], arr[..., 3]
-    m = np.minimum(r, b) - g
-
-    # 1. Seed pure magenta background (exterior + enclosed magenta holes like between legs)
-    strict_bg = (m > 55.0) & (r > 130.0) & (b > 130.0) & (g < 145.0)
-    # Soft magenta candidate reachable from strict_bg (captures JPEG 4:2:0 halo without eating interior purple)
-    soft_bg = (m > 34.0) & (r > 85.0) & (b > 85.0) & (g < 145.0) & (np.abs(r - b) < 55.0)
-    bg = strict_bg | (ndimage.binary_dilation(strict_bg, iterations=2) & soft_bg)
-
-    # Zero out background pixels completely
-    out_r = r.copy()
-    out_g = g.copy()
-    out_b = b.copy()
-    out_a = a.copy()
-    out_r[bg] = 0.0
-    out_g[bg] = 0.0
-    out_b[bg] = 0.0
-    out_a[bg] = 0.0
-
-    # 2. 3px outer border rings adjacent to background: strip magenta spill at ALL brightness levels
-    d1 = ndimage.binary_dilation(bg, iterations=1) & ~bg
-    d2 = ndimage.binary_dilation(bg, iterations=2) & ~bg & ~d1
-    d3 = ndimage.binary_dilation(bg, iterations=3) & ~bg & ~d1 & ~d2
-
-    # Soft-feather translucent magenta rim pixels on ring 1 & ring 2
-    rim1_soft = d1 & (m > 22.0) & (np.abs(r - b) < 55.0)
-    t1 = np.clip((m - 18.0) / 72.0, 0.0, 1.0)
-    out_a = np.where(rim1_soft, np.clip(out_a * (1.0 - t1), 0.0, 255.0), out_a)
-
-    rim2_soft = d2 & (m > 42.0) & (np.abs(r - b) < 50.0)
-    t2 = np.clip((m - 38.0) / 80.0, 0.0, 0.75)
-    out_a = np.where(rim2_soft, np.clip(out_a * (1.0 - t2), 0.0, 255.0), out_a)
-
-    # Despill R and B by subtracting magenta excess (min(R, B) - G) on rings 1-3
-    for ring, strength in ((d1, 1.0), (d2, 0.95), (d3, 0.80)):
-        spill = np.where(ring & (m > 4.0), m * strength, 0.0)
-        out_r = np.clip(out_r - spill, 0.0, 255.0)
-        out_b = np.clip(out_b - spill, 0.0, 255.0)
-
-    # Zero RGB on effectively invisible pixels to avoid dark/colored bleed under linear filtering
-    inv = out_a < 10.0
-    out_r[inv] = 0.0
-    out_g[inv] = 0.0
-    out_b[inv] = 0.0
-    out_a[inv] = 0.0
-
-    res = np.stack([out_r, out_g, out_b, out_a], axis=-1)
-    return Image.fromarray(np.clip(np.rint(res), 0, 255).astype(np.uint8), "RGBA")
+def _atomic_save_webp(path: Path, im: Image.Image, *, lossless: bool = True, quality: int = 92) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".webp")
+    os.close(fd)
+    try:
+        if lossless:
+            im.save(tmp_name, format="WEBP", lossless=True, exact=True, method=4)
+        else:
+            im.save(tmp_name, format="WEBP", quality=quality, method=4)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def cmd_status() -> None:
@@ -107,7 +94,6 @@ def cmd_status() -> None:
         metas = sorted(d.glob("*.json"))
         if kind == "fbp":
             p1s = sorted(d.glob("*_1x.webp"))
-            # fbp may not have json; check metadata file if present
             hd = 0
             for p1 in p1s:
                 mp = d / (p1.name.replace("_1x.webp", ".json"))
@@ -123,94 +109,159 @@ def prepare_sprite(kind: str, idx: int) -> Path:
     d = GRAPHICS / kind
     stem = f"{kind}_{idx:03d}"
     im1 = Image.open(d / f"{stem}_1x.webp").convert("RGBA")
-    meta = json.loads((d / f"{stem}.json").read_text())
+    meta = json.loads((d / f"{stem}.json").read_text(encoding="utf-8"))
     frames = meta.get("frames") or []
     n = len(frames)
     if n == 0:
         raise ValueError(f"{stem} has 0 frames")
 
-    mw = max(_frame_rect(f)[2] for f in frames)
-    mh = max(_frame_rect(f)[3] for f in frames)
-    pad = max(6, int(round(max(mw, mh) * 0.08)))
-    cw, ch = mw + pad * 2, mh + pad * 2
-
-    # Choose compact grid close to 16:9 / 4:3
-    best_cols = max(1, min(n, int(math.ceil(math.sqrt(n * (ch / max(1, cw)) * 1.45)))))
-    rows = int(math.ceil(n / best_cols))
-
-    sheet = Image.new("RGB", (best_cols * cw, rows * ch), (255, 0, 255))
-    for i, f in enumerate(frames):
+    bg_rgb, bg_hex = choose_chroma_bg(im1, [list(_frame_rect(f)) for f in frames], category=kind)
+    crops_1x = []
+    for f in frames:
         x, y, w, h = _frame_rect(f)
-        crop = im1.crop((x, y, x + w, y + h))
-        r, c = divmod(i, best_cols)
-        ox = c * cw + (cw - w) // 2
-        oy = r * ch + (ch - h) // 2
-        sheet.paste(crop, (ox, oy), crop)
+        crops_1x.append(im1.crop((x, y, x + w, y + h)) if (w > 0 and h > 0) else Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
+
+    # Upscale 1x sprite inputs 4x and pack onto native 43:24 (1376x768) canvas
+    sheet, pack_layout = pack_native_sheet(
+        crops_1x,
+        bg_rgb=bg_rgb,
+        target_size=(NATIVE_W, NATIVE_H),
+        upscale_1x=4,
+        fit_to_target=True,
+        pad=12,
+    )
 
     out_dir = TMP_ROOT / kind
     out_dir.mkdir(parents=True, exist_ok=True)
     out_png = out_dir / f"{stem}_in.png"
-    sheet.save(out_png)
+    sheet.save(out_png, format="PNG")
     layout = {
         "kind": kind,
         "id": idx,
         "stem": stem,
         "n": n,
-        "cols": best_cols,
-        "rows": rows,
-        "cw": cw,
-        "ch": ch,
+        "cols": pack_layout["cols"],
+        "rows": pack_layout["rows"],
+        "cw": pack_layout["cell_w"],
+        "ch": pack_layout["cell_h"],
+        "canvas_w": pack_layout["canvas_w"],
+        "canvas_h": pack_layout["canvas_h"],
+        "scale": pack_layout["scale"],
+        "bg_rgb": list(bg_rgb),
+        "bg_hex": bg_hex,
+        "cells": pack_layout["cells"],
     }
     (out_dir / f"{stem}_layout.json").write_text(json.dumps(layout, indent=2))
-    print(f"Prepared {out_png} ({sheet.width}x{sheet.height}, {n}f, {best_cols}x{rows})")
+    print(
+        f"Prepared {out_png} ({sheet.width}x{sheet.height}, {n}f, "
+        f"{layout['cols']}x{layout['rows']}, scale={layout['scale']}x, bg={bg_hex})"
+    )
     return out_png
 
 
-def bake_sprite(kind: str, idx: int, ai_path: Path) -> Path:
+def bake_sprite(kind: str, idx: int, ai_path: Path, archive_raw: bool = True) -> Path:
     d = GRAPHICS / kind
     stem = f"{kind}_{idx:03d}"
-    layout = json.loads((TMP_ROOT / kind / f"{stem}_layout.json").read_text())
+    layout = json.loads((TMP_ROOT / kind / f"{stem}_layout.json").read_text(encoding="utf-8"))
     meta_p = d / f"{stem}.json"
-    meta = json.loads(meta_p.read_text())
+    meta = json.loads(meta_p.read_text(encoding="utf-8"))
     frames = meta.get("frames") or []
-    im1 = Image.open(d / f"{stem}_1x.webp").convert("RGBA")
+    p1 = d / f"{stem}_1x.webp"
+    im1 = Image.open(p1).convert("RGBA")
     ai = Image.open(ai_path).convert("RGBA")
 
     cols, rows = int(layout["cols"]), int(layout["rows"])
+    bg_rgb_raw = layout.get("bg_rgb")
+    if isinstance(bg_rgb_raw, list) and len(bg_rgb_raw) >= 3:
+        bg_rgb = (int(bg_rgb_raw[0]), int(bg_rgb_raw[1]), int(bg_rgb_raw[2]))
+    else:
+        bg_rgb = (0, 0, 0) if kind == "fire" else (255, 0, 255)
+    bg_hex = str(layout.get("bg_hex") or f"#{bg_rgb[0]:02X}{bg_rgb[1]:02X}{bg_rgb[2]:02X}")
+
+    if archive_raw:
+        save_raw_output(
+            kind,
+            stem,
+            ai,
+            input_1x_path=p1,
+            grid={"cols": cols, "rows": rows, "canvas_w": layout.get("canvas_w"), "canvas_h": layout.get("canvas_h")},
+            chroma_bg=bg_hex,
+            model=f"track_b_{kind}",
+        )
+
+    ref_1x_crops: list[Image.Image] = []
+    cell_boxes_ai: list[tuple[int, int, int, int]] = []
+    ref_masks_ai: list[np.ndarray] = []
+    layout_cells = layout.get("cells") or []
+    sx_ai = ai.width / float(max(1, int(layout.get("canvas_w") or ai.width)))
+    sy_ai = ai.height / float(max(1, int(layout.get("canvas_h") or ai.height)))
+
+    for i, f in enumerate(frames):
+        fx, fy, fw, fh = _frame_rect(f)
+        crop1 = im1.crop((fx, fy, fx + fw, fy + fh)) if (fw > 0 and fh > 0) else Image.new("RGBA", (0, 0), (0, 0, 0, 0))
+        ref_1x_crops.append(crop1)
+        if i < len(layout_cells) and "paste_box" in layout_cells[i]:
+            ox, oy, pw, ph = layout_cells[i]["paste_box"]
+            cell_boxes_ai.append((
+                int(round(ox * sx_ai)),
+                int(round(oy * sy_ai)),
+                max(1, int(round(pw * sx_ai))),
+                max(1, int(round(ph * sy_ai))),
+            ))
+        else:
+            r, c = divmod(i, cols)
+            cw_f = ai.width / float(cols)
+            ch_f = ai.height / float(rows)
+            cell_boxes_ai.append((int(round(c * cw_f)), int(round(r * ch_f)), max(1, int(round(cw_f))), max(1, int(round(ch_f)))))
+        sil = np.array(crop1, dtype=np.uint8)[:, :, 3] >= 64 if (crop1.width > 0 and crop1.height > 0) else np.zeros((1, 1), dtype=bool)
+        ref_masks_ai.append(sil)
+
+    grid_dx, grid_dy = find_best_grid_offset(ai, cell_boxes_ai, ref_masks_ai, bg_rgb=bg_rgb, max_shift=16, step=2)
+    if grid_dx != 0 or grid_dy != 0:
+        print(f"  [grid-shift] {stem}: dx={grid_dx:+d}, dy={grid_dy:+d}")
+
     cell_w = ai.width / float(cols)
     cell_h = ai.height / float(rows)
+    keyed_cells: list[Image.Image | None] = []
+    for i, crop1 in enumerate(ref_1x_crops):
+        if crop1.width <= 0 or crop1.height <= 0:
+            keyed_cells.append(None)
+            continue
+        r, c = divmod(i, cols)
+        x0 = max(0, min(ai.width - 1, int(round(c * cell_w)) + grid_dx))
+        y0 = max(0, min(ai.height - 1, int(round(r * cell_h)) + grid_dy))
+        x1 = max(x0 + 1, min(ai.width, int(round((c + 1) * cell_w)) + grid_dx))
+        y1 = max(y0 + 1, min(ai.height, int(round((r + 1) * cell_h)) + grid_dy))
+        sub = ai.crop((x0, y0, x1, y1))
+        if kind == "fire" or max(bg_rgb) < 20:
+            cell = key_additive_black(sub, ref_1x=crop1, bleed_radius=2)
+        else:
+            cell = chroma_key_cell(sub, bg_rgb=bg_rgb, ref_1x=crop1, bleed_radius=2)
+        keyed_cells.append(cell)
+
+    # Unified global scale `s_global` + direct 1x global-anchor registration (eliminates height bounce!)
+    anchor_mode = "center" if kind == "fire" else "foot_centroid"
+    aligned_4x, align_info = align_frames_global(
+        keyed_cells,
+        ref_1x_crops,
+        scale_factor=4,
+        anchor_mode=anchor_mode,
+        iou_refine=True,
+        alpha_thresh=24 if kind == "fire" else 64,
+    )
 
     out = Image.new("RGBA", (im1.width * 4, im1.height * 4), (0, 0, 0, 0))
-    for i, f in enumerate(frames):
-        r, c = divmod(i, cols)
-        x0 = int(round(c * cell_w))
-        y0 = int(round(r * cell_h))
-        x1 = int(round((c + 1) * cell_w))
-        y1 = int(round((r + 1) * cell_h))
-        cell = _chroma_key_despill(ai.crop((x0, y0, x1, y1)))
-        b4 = cell.getbbox()
-
-        fx, fy, fw, fh = _frame_rect(f)
-        b1 = im1.crop((fx, fy, fx + fw, fy + fh)).getbbox()
-        if b4 and b1:
-            spr = cell.crop(b4)
-            target_h = (b1[3] - b1[1]) * 4
-            scale = target_h / max(1, spr.height)
-            if spr.width * scale > fw * 4:
-                scale = (fw * 4) / max(1, spr.width)
-            nw = max(1, min(fw * 4, int(round(spr.width * scale))))
-            nh = max(1, min(fh * 4, int(round(spr.height * scale))))
-            spr_r = spr.resize((nw, nh), Image.LANCZOS)
-            cx_1x = ((b1[0] + b1[2]) / 2.0) * 4
-            dx = max(0, min(fw * 4 - nw, int(round(cx_1x - nw / 2.0))))
-            dy = max(0, min(fh * 4 - nh, b1[3] * 4 - nh))
-            out.paste(spr_r, (fx * 4 + dx, fy * 4 + dy), spr_r)
+    for i, slot_4x in enumerate(aligned_4x):
+        fx, fy, fw, fh = get_frame_rect(meta, i)
+        if fw <= 0 or fh <= 0:
+            continue
+        write_logical_frame_to_atlas(out, voronoi_alpha_bleed(slot_4x, radius=2), meta, i, scale=4)
+    out = voronoi_alpha_bleed(out, radius=2)
 
     out_p = d / f"{stem}_4x.webp"
-    out.save(out_p, format="WEBP", lossless=True, exact=True, method=4)
-    meta["hdTrackB"] = True
-    meta_p.write_text(json.dumps(meta, ensure_ascii=False))
-    print(f"Baked {out_p} ({out.width}x{out.height}, {len(frames)}f)")
+    _atomic_save_webp(out_p, out, lossless=True)
+    update_atlas_metadata(meta_p, hd_track_b=True)
+    print(f"Baked {out_p} ({out.width}x{out.height}, {len(frames)}f, s_global={align_info['s_global']:.4f})")
     return out_p
 
 
@@ -221,22 +272,58 @@ def prepare_fbp(idx: int) -> Path:
     out_dir = TMP_ROOT / "fbp"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_png = out_dir / f"{stem}_in.png"
-    im1.resize((1280, 800), Image.NEAREST).save(out_png)
-    print(f"Prepared {out_png} (1280x800)")
+    # Pad to native 43:24 (1376x768) to prevent model aspect-ratio stretch/cropping
+    padded, content_box = pad_to_native_aspect(
+        im1,
+        target_size=(NATIVE_W, NATIVE_H),
+        bg_rgb=(0, 0, 0),
+        resample=Image.Resampling.NEAREST,
+    )
+    padded.save(out_png, format="PNG")
+    layout = {
+        "kind": "fbp",
+        "id": idx,
+        "stem": stem,
+        "canvas_size": [NATIVE_W, NATIVE_H],
+        "content_box": list(content_box),
+        "out_size": [im1.width * 4, im1.height * 4],
+    }
+    (out_dir / f"{stem}_layout.json").write_text(json.dumps(layout, indent=2))
+    print(f"Prepared {out_png} ({NATIVE_W}x{NATIVE_H} 43:24 padded, content_box={content_box})")
     return out_png
 
 
-def bake_fbp(idx: int, ai_path: Path) -> Path:
+def bake_fbp(idx: int, ai_path: Path, archive_raw: bool = True) -> Path:
     d = GRAPHICS / "fbp"
     stem = f"fbp_{idx:03d}"
-    ai = Image.open(ai_path).convert("RGB").resize((1280, 800), Image.LANCZOS)
+    p1 = d / f"{stem}_1x.webp"
+    ai_raw = Image.open(ai_path).convert("RGB")
+    layout_p = TMP_ROOT / "fbp" / f"{stem}_layout.json"
+
+    if archive_raw:
+        save_raw_output(
+            "fbp",
+            stem,
+            ai_raw,
+            input_1x_path=p1 if p1.is_file() else None,
+            grid={"canvas_w": NATIVE_W, "canvas_h": NATIVE_H},
+            chroma_bg="#000000",
+            model="track_b_fbp",
+        )
+
+    if layout_p.is_file():
+        layout = json.loads(layout_p.read_text(encoding="utf-8"))
+        cbox = tuple(int(v) for v in layout["content_box"])
+        csize = tuple(int(v) for v in layout.get("canvas_size", [NATIVE_W, NATIVE_H]))
+        osize = tuple(int(v) for v in layout.get("out_size", [1280, 800]))
+        ai = unpad_from_native_aspect(ai_raw, cbox, out_size=osize, src_canvas_size=csize)
+    else:
+        ai = ai_raw.resize((1280, 800), Image.Resampling.LANCZOS)
+
     out_p = d / f"{stem}_4x.webp"
-    ai.save(out_p, format="WEBP", quality=92, method=4)
-    meta_p = d / f"{stem}.json"
-    meta = json.loads(meta_p.read_text()) if meta_p.exists() else {}
-    meta["hdTrackB"] = True
-    meta_p.write_text(json.dumps(meta, ensure_ascii=False))
-    print(f"Baked {out_p} (1280x800)")
+    _atomic_save_webp(out_p, ai, lossless=False, quality=92)
+    update_atlas_metadata(d / f"{stem}.json", hd_track_b=True)
+    print(f"Baked {out_p} ({ai.width}x{ai.height})")
     return out_p
 
 
