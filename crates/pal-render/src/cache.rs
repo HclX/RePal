@@ -29,8 +29,15 @@ pub struct Texture {
     pub pixels: Vec<u8>,
     pub last_used_tick: u64,
     pub pinned: bool,
-    /// True when this is an RGBA texture and every pixel has `alpha == 255` (always `false` for A8).
+    /// True when this is an RGBA HD room texture and every pixel has `alpha == 255` (always `false` for A8 or non-room textures).
     pub fully_opaque: bool,
+    /// Coarse opacity bitset for semi-transparent HD room textures (`fully_opaque == false`).
+    /// Each bit covers a `opaque_cell_px × opaque_cell_px` texel cell and is `1` iff every pixel
+    /// in that cell has `alpha == 255`. Empty when `fully_opaque == true` or for non-room / A8 textures.
+    opaque_cell_px: u32,
+    opaque_grid_w: u32,
+    opaque_grid_h: u32,
+    opaque_bits: Vec<u64>,
 }
 
 impl Texture {
@@ -39,6 +46,94 @@ impl Texture {
         let px = (self.width as usize).saturating_mul(self.height as usize);
         px > 0 && self.pixels.len() == px
     }
+
+    /// Returns `true` iff every texel in `[x0, x1) × [y0, y1)` is guaranteed to have `alpha == 255`.
+    /// Conservative: returns `false` if any overlapping coarse cell contains an `alpha < 255` pixel,
+    /// if the rectangle extends outside `[0, width) × [0, height)`, or if opacity metadata was not
+    /// computed (non-HD-room or A8 textures).
+    pub fn is_tex_rect_opaque(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+        if x0 >= x1 || y0 >= y1 {
+            return true;
+        }
+        if x1 > self.width || y1 > self.height || self.is_alpha_only() {
+            return false;
+        }
+        if self.fully_opaque {
+            return true;
+        }
+        if self.opaque_cell_px == 0 || self.opaque_bits.is_empty() {
+            return false;
+        }
+        let cell = self.opaque_cell_px;
+        let cx0 = (x0 / cell) as usize;
+        let cy0 = (y0 / cell) as usize;
+        let cx1 = ((x1 - 1) / cell) as usize;
+        let cy1 = ((y1 - 1) / cell) as usize;
+        let gw = self.opaque_grid_w as usize;
+        for cy in cy0..=cy1 {
+            let row = cy * gw;
+            for cx in cx0..=cx1 {
+                let idx = row + cx;
+                if (self.opaque_bits[idx >> 6] & (1u64 << (idx & 63))) == 0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+#[inline]
+fn is_hd_room_texture_key(key: &str) -> bool {
+    (key.contains("/maps_hd/") || key.starts_with("maps_hd/"))
+        && !key.contains("/occ_")
+        && !key.contains("/occluders")
+}
+
+/// Compute `(fully_opaque, cell_px, grid_w, grid_h, opaque_bits)` for an RGBA8 HD room texture.
+/// Fast-exits with empty `opaque_bits` (0 extra bytes) when every pixel has `alpha == 255`.
+fn compute_opacity_grid(width: u32, height: u32, pixels: &[u8]) -> (bool, u32, u32, u32, Vec<u64>) {
+    let px_count = (width as usize).saturating_mul(height as usize);
+    let expected_rgba = px_count.saturating_mul(4);
+    if width == 0 || height == 0 || pixels.len() < expected_rgba {
+        return (false, 0, 0, 0, Vec::new());
+    }
+    if pixels[..expected_rgba].chunks_exact(4).all(|p| p[3] == 255) {
+        return (true, 0, 0, 0, Vec::new());
+    }
+    let cell_px: u32 = if width >= 64 || height >= 64 { 32 } else { 1 };
+    let grid_w = width.div_ceil(cell_px);
+    let grid_h = height.div_ceil(cell_px);
+    let total_cells = (grid_w as usize).saturating_mul(grid_h as usize);
+    let mut bits = vec![0u64; total_cells.div_ceil(64)];
+    let w_usize = width as usize;
+    let h_usize = height as usize;
+    let cell_usize = cell_px as usize;
+    let gw_usize = grid_w as usize;
+    for cy in 0..grid_h as usize {
+        let y0 = cy * cell_usize;
+        let y1 = (y0 + cell_usize).min(h_usize);
+        for cx in 0..gw_usize {
+            let x0 = cx * cell_usize;
+            let x1 = (x0 + cell_usize).min(w_usize);
+            let mut all_opaque = true;
+            'cell: for y in y0..y1 {
+                let row_start = (y * w_usize + x0) * 4;
+                let row_end = (y * w_usize + x1) * 4;
+                for px in pixels[row_start..row_end].chunks_exact(4) {
+                    if px[3] != 255 {
+                        all_opaque = false;
+                        break 'cell;
+                    }
+                }
+            }
+            if all_opaque {
+                let idx = cy * gw_usize + cx;
+                bits[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
+    }
+    (false, cell_px, grid_w, grid_h, bits)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -821,6 +916,15 @@ impl AssetCache {
         tex.width *= 2;
         tex.height *= 2;
         tex.pixels = pixels;
+        if is_hd_room_texture_key(key) && !tex.fully_opaque {
+            let (fully_opaque, cell_px, grid_w, grid_h, bits) =
+                compute_opacity_grid(tex.width, tex.height, &tex.pixels);
+            tex.fully_opaque = fully_opaque;
+            tex.opaque_cell_px = cell_px;
+            tex.opaque_grid_w = grid_w;
+            tex.opaque_grid_h = grid_h;
+            tex.opaque_bits = bits;
+        }
         tex.last_used_tick = tick;
         self.evict_lru_if_needed();
         self.textures.get(key)
@@ -831,26 +935,30 @@ impl AssetCache {
         let px_count = (width as usize).saturating_mul(height as usize);
         let expected_rgba = px_count.saturating_mul(4);
         let is_mask_only = self.mask_only_textures.contains(&key);
-        let (pixels, fully_opaque) = if width == 0 || height == 0 {
-            self.mark_failed(AssetKind::Texture, &key);
-            return;
-        } else if is_mask_only && pixels.len() == px_count {
-            (pixels, false)
-        } else if pixels.len() >= expected_rgba {
-            if is_mask_only {
-                let a8: Vec<u8> = pixels[..expected_rgba]
-                    .chunks_exact(4)
-                    .map(|p| p[3])
-                    .collect();
-                (a8, false)
+        let (pixels, fully_opaque, opaque_cell_px, opaque_grid_w, opaque_grid_h, opaque_bits) =
+            if width == 0 || height == 0 {
+                self.mark_failed(AssetKind::Texture, &key);
+                return;
+            } else if is_mask_only && pixels.len() == px_count {
+                (pixels, false, 0, 0, 0, Vec::new())
+            } else if pixels.len() >= expected_rgba {
+                if is_mask_only {
+                    let a8: Vec<u8> = pixels[..expected_rgba]
+                        .chunks_exact(4)
+                        .map(|p| p[3])
+                        .collect();
+                    (a8, false, 0, 0, 0, Vec::new())
+                } else if is_hd_room_texture_key(&key) {
+                    let (opaque, cell_px, grid_w, grid_h, bits) =
+                        compute_opacity_grid(width, height, &pixels);
+                    (pixels, opaque, cell_px, grid_w, grid_h, bits)
+                } else {
+                    (pixels, false, 0, 0, 0, Vec::new())
+                }
             } else {
-                let opaque = pixels[..expected_rgba].chunks_exact(4).all(|p| p[3] == 255);
-                (pixels, opaque)
-            }
-        } else {
-            self.mark_failed(AssetKind::Texture, &key);
-            return;
-        };
+                self.mark_failed(AssetKind::Texture, &key);
+                return;
+            };
         self.stats_uploads += 1;
         if self.evicted_keys.remove(&key) {
             self.stats_reuploads += 1;
@@ -870,6 +978,10 @@ impl AssetCache {
                 last_used_tick: self.tick,
                 pinned,
                 fully_opaque,
+                opaque_cell_px,
+                opaque_grid_w,
+                opaque_grid_h,
+                opaque_bits,
             },
         );
         self.total_texture_bytes += byte_len;
@@ -950,6 +1062,10 @@ impl AssetCache {
                             let new_len = a8.len();
                             tex.pixels = a8;
                             tex.fully_opaque = false;
+                            tex.opaque_cell_px = 0;
+                            tex.opaque_grid_w = 0;
+                            tex.opaque_grid_h = 0;
+                            tex.opaque_bits.clear();
                             self.total_texture_bytes =
                                 self.total_texture_bytes.saturating_sub(old_len) + new_len;
                         }
@@ -1198,20 +1314,67 @@ mod tests {
     fn test_texture_fully_opaque_and_upscale_preservation() {
         let mut cache = AssetCache::new(64 * 1024 * 1024);
 
-        // Fully opaque RGBA
-        cache.upload_texture("opaque".into(), 4, 4, vec![255u8; 4 * 4 * 4], false);
-        assert!(cache.get_texture("opaque").unwrap().fully_opaque);
-        let up = cache.upscale_texture_in_place_2x("opaque").unwrap();
+        // Non-HD-room textures (sprites/UI/occluders) skip opacity scanning completely.
+        cache.upload_texture("graphics/mgo/mgo_002_4x.webp".into(), 4, 4, vec![255u8; 4 * 4 * 4], false);
+        let sprite = cache.get_texture("graphics/mgo/mgo_002_4x.webp").unwrap();
+        assert!(!sprite.fully_opaque);
+        assert!(!sprite.is_tex_rect_opaque(0, 0, 4, 4));
+
+        cache.upload_texture(
+            "graphics/maps_hd/map_001/occ_r0_c0_p0_4x.webp".into(),
+            4,
+            4,
+            vec![255u8; 4 * 4 * 4],
+            false,
+        );
+        assert!(!cache.get_texture("graphics/maps_hd/map_001/occ_r0_c0_p0_4x.webp").unwrap().fully_opaque);
+
+        // Fully opaque HD room RGBA (0 extra bytes for opaque_bits)
+        let op_key = "graphics/maps_hd/map_001/r0_4x.webp".to_string();
+        cache.upload_texture(op_key.clone(), 4, 4, vec![255u8; 4 * 4 * 4], false);
+        let op = cache.get_texture(&op_key).unwrap();
+        assert!(op.fully_opaque);
+        assert!(op.opaque_bits.is_empty());
+        assert!(op.is_tex_rect_opaque(0, 0, 4, 4));
+        let up = cache.upscale_texture_in_place_2x(&op_key).unwrap();
         assert_eq!((up.width, up.height), (8, 8));
         assert!(up.fully_opaque);
+        assert!(up.opaque_bits.is_empty());
+        assert!(up.is_tex_rect_opaque(0, 0, 8, 8));
 
-        // RGBA with a single non-opaque pixel
+        // Semi-transparent HD room (< 64px -> 1x1 cell precision)
+        let semi_key = "graphics/maps_hd/map_001/r1_4x.webp".to_string();
         let mut semi = vec![255u8; 4 * 4 * 4];
-        semi[3 * 4 + 3] = 254;
-        cache.upload_texture("semi".into(), 4, 4, semi, false);
-        assert!(!cache.get_texture("semi").unwrap().fully_opaque);
-        let up_semi = cache.upscale_texture_in_place_2x("semi").unwrap();
+        semi[3 * 4 + 3] = 254; // pixel (3, 0)
+        cache.upload_texture(semi_key.clone(), 4, 4, semi, false);
+        let t_semi = cache.get_texture(&semi_key).unwrap();
+        assert!(!t_semi.fully_opaque);
+        assert!(t_semi.is_tex_rect_opaque(0, 0, 3, 4));
+        assert!(!t_semi.is_tex_rect_opaque(3, 0, 4, 1));
+        assert!(t_semi.is_tex_rect_opaque(3, 1, 4, 4));
+        let up_semi = cache.upscale_texture_in_place_2x(&semi_key).unwrap();
         assert!(!up_semi.fully_opaque);
+        // Bottom rows (y >= 3) are unaffected by bilinear bleed from (3, 0)
+        assert!(up_semi.is_tex_rect_opaque(0, 3, 8, 8));
+        // Top-right corner around upscaled (3, 0) must remain non-opaque
+        assert!(!up_semi.is_tex_rect_opaque(6, 0, 8, 2));
+
+        // Large semi-transparent HD room (>= 64px -> 32x32 coarse cell grid)
+        let big_key = "graphics/maps_hd/map_002/r0_4x.webp".to_string();
+        let mut big = vec![0u8; 128 * 64 * 4];
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let i = (y * 128 + x) * 4;
+                big[i..i + 4].copy_from_slice(&[20, 180, 60, 255]);
+            }
+        }
+        cache.upload_texture(big_key.clone(), 128, 64, big, false);
+        let t_big = cache.get_texture(&big_key).unwrap();
+        assert!(!t_big.fully_opaque);
+        assert_eq!(t_big.opaque_cell_px, 32);
+        assert!(t_big.is_tex_rect_opaque(0, 0, 64, 64));
+        assert!(!t_big.is_tex_rect_opaque(64, 0, 128, 64));
+        assert!(!t_big.is_tex_rect_opaque(32, 0, 96, 64));
 
         // Mask-only A8 texture (even if alpha is 255 everywhere) must report fully_opaque == false
         let meta_key = "graphics/maps_hd/map_003/meta.json".to_string();
@@ -1220,8 +1383,10 @@ mod tests {
         cache.upload_texture(p0.clone(), 4, 4, vec![255u8; 4 * 4 * 4], false);
         assert!(cache.get_texture(&p0).unwrap().fully_opaque);
         assert!(cache.upload_hd_map_json(meta_key, meta_json));
-        // Compacted in-place to A8 -> fully_opaque must become false
-        assert!(!cache.get_texture(&p0).unwrap().fully_opaque);
+        // Compacted in-place to A8 -> fully_opaque & opaque_bits must be cleared
+        let t_p0 = cache.get_texture(&p0).unwrap();
+        assert!(!t_p0.fully_opaque);
+        assert!(!t_p0.is_tex_rect_opaque(0, 0, 4, 4));
         let p1 = "graphics/maps_hd/map_003/p1.webp".to_string();
         cache.upload_texture(p1.clone(), 4, 4, vec![255u8; 4 * 4], false);
         assert!(!cache.get_texture(&p1).unwrap().fully_opaque);

@@ -24,7 +24,7 @@ use crate::npc_ai::NpcWalkTracker;
 use crate::script::{LabelId, Program};
 use data::GameData;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicU16, AtomicU64};
 use world::{DialogueStyle, World};
 
 pub use battle::{BattleCmd, BattleCtx, BattleEnemy};
@@ -151,7 +151,7 @@ pub struct ScriptCoverage {
 /// can perform scene-scoped incremental updates while keeping `&self` and `Send + Sync`.
 #[derive(Default)]
 pub(crate) struct ProjCache {
-    pub(crate) gs_ptr: AtomicUsize,
+    pub(crate) last_gs_id: AtomicU64,
     pub(crate) world_gen: AtomicU64,
     pub(crate) scenes_gen: AtomicU64,
     pub(crate) scene_id: AtomicU16,

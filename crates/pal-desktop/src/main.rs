@@ -391,19 +391,23 @@ impl DesktopApp {
             && self.cfg.batch_cmds.is_none()
             && self.cfg.script_file.is_none();
 
-        let verify_sha256 = !pack_fetcher::all_packs_locally_verified(packs_dir);
+        let verified_files = pack_fetcher::locally_verified_pack_files(packs_dir);
         if self.perf.is_some() {
-            eprintln!("[perf] packs verify_sha256={verify_sha256}");
+            eprintln!(
+                "[perf] packs verify_sha256=true stamped_verified_files={}",
+                verified_files.len()
+            );
         }
 
         let mut retry_hint: Option<String> = None;
         match load_pack_key_for_packs(Some(&self.cfg.user_dir), packs_dir) {
             Ok(key) => {
-                match OverlayVfs::from_packs_dir(
+                match OverlayVfs::from_packs_dir_with_verified_stamps(
                     packs_dir.to_path_buf(),
                     key,
                     loose_overlay.clone(),
-                    verify_sha256,
+                    true,
+                    verified_files.clone(),
                 ) {
                     Ok(v) => return Ok(v),
                     Err(e) if !interactive || !Self::is_pack_key_error(&e) => {
@@ -462,11 +466,12 @@ impl DesktopApp {
                     continue;
                 }
             };
-            match OverlayVfs::from_packs_dir(
+            match OverlayVfs::from_packs_dir_with_verified_stamps(
                 packs_dir.to_path_buf(),
                 Some(parsed_key),
                 loose_overlay.clone(),
-                verify_sha256,
+                true,
+                verified_files.clone(),
             ) {
                 Ok(vfs) => {
                     // Always persist the resolved 64-hex master key (never the passphrase itself).

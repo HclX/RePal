@@ -631,13 +631,14 @@ impl Game {
         use std::sync::atomic::Ordering::Relaxed;
         let w = &self.world;
         let u16c = |v: i32| v.clamp(0, u16::MAX as i32) as u16;
-        let gs_ptr = (gs as *const GameState) as usize;
-        let prev_gs_ptr = self.proj_cache.gs_ptr.load(Relaxed);
+        let gs_id = gs.proj_id;
+        let prev_gs_id = self.proj_cache.last_gs_id.load(Relaxed);
         let prev_world_gen = self.proj_cache.world_gen.load(Relaxed);
         let prev_scenes_gen = self.proj_cache.scenes_gen.load(Relaxed);
         let prev_proj_scene = self.proj_cache.scene_id.load(Relaxed);
         let prev_gs_scene = gs.scene_id;
-        let same_target = prev_gs_ptr == gs_ptr
+        let same_target = prev_gs_id != 0
+            && prev_gs_id == gs_id
             && prev_world_gen == w.world_gen
             && !w.events.is_empty()
             && gs.events.len() == w.events.len()
@@ -804,7 +805,7 @@ impl Game {
         gs.ending_triggered = w.ending_triggered;
         gs.game_quit = w.game_quit;
 
-        self.proj_cache.gs_ptr.store(gs_ptr, Relaxed);
+        self.proj_cache.last_gs_id.store(gs_id, Relaxed);
         self.proj_cache.world_gen.store(w.world_gen, Relaxed);
         self.proj_cache.scenes_gen.store(w.scenes_gen, Relaxed);
         self.proj_cache.scene_id.store(w.scene_id, Relaxed);
@@ -1175,5 +1176,98 @@ mod batch_d2_save_tests {
         assert_eq!(gs.scenes[0].map_id, 12);
         assert_eq!(gs.events[1].x, 64);
         assert_eq!(gs.events[4].x, 160);
+    }
+
+    #[test]
+    fn proj_cache_monotonic_id_prevents_same_address_aba_stale_hit() {
+        use crate::game::data::EventDef;
+        let mut data = GameData::default();
+        for id in 0..6u16 {
+            data.roles.push(RoleDef {
+                role_id: id,
+                name: format!("Hero{id}"),
+                level: 1,
+                max_hp: 150,
+                max_mp: 100,
+                hp: 150,
+                mp: 100,
+                ..Default::default()
+            });
+        }
+        data.scenes.insert(
+            1,
+            SceneDef {
+                id: 1,
+                name: "S1".into(),
+                map_id: 12,
+                event_start: 1,
+                event_end: 3,
+                ..Default::default()
+            },
+        );
+        data.scenes.insert(
+            2,
+            SceneDef {
+                id: 2,
+                name: "S2".into(),
+                map_id: 15,
+                event_start: 4,
+                event_end: 6,
+                ..Default::default()
+            },
+        );
+        for eid in 1..=6u16 {
+            data.events.insert(
+                eid,
+                EventDef {
+                    id: eid,
+                    x: (eid as i32) * 32,
+                    y: (eid as i32) * 16,
+                    state: 1,
+                    ..Default::default()
+                },
+            );
+        }
+
+        let mut g = Game::new(data);
+        g.start_new_game(9);
+        let mut gs = GameState::new();
+        g.project_render_state(&mut gs);
+        let orig_ptr = (&gs as *const GameState) as usize;
+        let orig_id = gs.proj_id;
+
+        // Clone gets a fresh `proj_id` while remaining value-equal (`PartialEq` ignores `proj_id`).
+        let mut cloned = gs.clone();
+        assert_eq!(gs, cloned);
+        assert_ne!(orig_id, cloned.proj_id);
+
+        // Corrupt an off-scene event (#5 in Scene 2) and off-scene metadata (#2) in the clone
+        // while keeping `scene_id`, `events.len()`, and `scenes.len()` identical.
+        cloned.events[4].x = 9999;
+        cloned.scenes[1].map_id = 777;
+
+        // Replace `gs` in place at the EXACT SAME memory address (classic pointer-reuse ABA).
+        gs = cloned;
+        assert_eq!((&gs as *const GameState) as usize, orig_ptr);
+        assert_eq!(gs.scene_id, 1);
+        assert_eq!(gs.events.len(), 6);
+        assert_eq!(gs.scenes.len(), 2);
+
+        // Projection MUST detect the new `proj_id` and perform a full refresh instead of
+        // hitting the stale same-address cache and leaving off-scene entries corrupted.
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.events[4].x, 160, "off-scene event must be refreshed on ABA replacement");
+        assert_eq!(gs.scenes[1].map_id, 15, "off-scene metadata must be refreshed on ABA replacement");
+
+        // Replacing with a freshly constructed `GameState::new()` at the same address also refreshes.
+        let mut fresh = GameState::new();
+        fresh.scene_id = 1;
+        fresh.events = vec![EventState::default(); 6];
+        fresh.scenes = vec![SceneState::default(); 2];
+        gs = fresh;
+        assert_eq!((&gs as *const GameState) as usize, orig_ptr);
+        g.project_render_state(&mut gs);
+        assert_eq!(gs.events[4].x, 160);
+        assert_eq!(gs.scenes[1].map_id, 15);
     }
 }

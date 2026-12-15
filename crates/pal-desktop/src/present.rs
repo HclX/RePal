@@ -6,7 +6,10 @@
 //! - `REPAL_PRESENT=gpu`: prefer `wgpu` (including software Vulkan/GL adapters if needed)
 //! - unset: try hardware `wgpu`, falling back to `softbuffer` automatically if unavailable
 
-use crate::replay_ui::{render_replay_bar, CoreReplayPlayer};
+use crate::replay_ui::{
+    render_replay_bar, render_replay_bar_bottom_strip, render_replay_bar_top_warning_strip,
+    replay_bar_overlay_layout, CoreReplayPlayer, ReplayOverlayRect,
+};
 use crate::splash::{render_splash, SplashState};
 use pal_render::framebuffer::Framebuffer;
 use softbuffer::{Context as SoftbufferContext, Surface as SoftbufferSurface};
@@ -51,7 +54,51 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
     return select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(c.rgb, 1.0), inside);
 }
+
+@fragment
+fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
+    let uv = (in.screen_uv - u.vp.xy) / u.vp.zw;
+    // Sample unconditionally in uniform control flow, then mask outside the strip rect to transparent.
+    let c = textureSample(fb_tex, fb_sampler, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+    let inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
+    return select(vec4<f32>(0.0, 0.0, 0.0, 0.0), c, inside);
+}
 "#;
+
+const MAX_CONSECUTIVE_SURFACE_ERRORS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceErrorOutcome {
+    /// Transient surface failure: skip this frame and keep the GPU presenter.
+    SkipFrame,
+    /// Persistent or fatal GPU error: fall back cleanly to CPU `SoftbufferPresenter`.
+    FallbackToSoftbuffer,
+}
+
+fn classify_surface_error(
+    consecutive_errors: &mut u32,
+    err: &wgpu::SurfaceError,
+) -> SurfaceErrorOutcome {
+    *consecutive_errors = consecutive_errors.saturating_add(1);
+    if matches!(err, wgpu::SurfaceError::OutOfMemory)
+        || *consecutive_errors >= MAX_CONSECUTIVE_SURFACE_ERRORS
+    {
+        SurfaceErrorOutcome::FallbackToSoftbuffer
+    } else {
+        SurfaceErrorOutcome::SkipFrame
+    }
+}
+
+fn overlay_rect_to_vp(rect: ReplayOverlayRect, ow: u32, oh: u32) -> [f32; 4] {
+    let dw = ow.max(1) as f32;
+    let dh = oh.max(1) as f32;
+    [
+        rect.x as f32 / dw,
+        rect.y as f32 / dh,
+        (rect.w as f32 / dw).max(1e-6),
+        (rect.h as f32 / dh).max(1e-6),
+    ]
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -207,6 +254,17 @@ fn u32_rgb_to_rgba_bytes(src: &[u32], dst: &mut Vec<u8>) {
     }
 }
 
+/// Convert straight-alpha `0xAARRGGBB` pixel slice into tightly packed RGBA8 bytes (`[r, g, b, a]`).
+fn u32_argb_to_rgba_bytes(src: &[u32], dst: &mut Vec<u8>) {
+    dst.resize(src.len() * 4, 0);
+    for (&px, out) in src.iter().zip(dst.chunks_exact_mut(4)) {
+        out[0] = ((px >> 16) & 0xFF) as u8;
+        out[1] = ((px >> 8) & 0xFF) as u8;
+        out[2] = (px & 0xFF) as u8;
+        out[3] = ((px >> 24) & 0xFF) as u8;
+    }
+}
+
 pub struct SoftbufferPresenter {
     surface: SoftbufferSurface<Arc<Window>, Arc<Window>>,
     surface_size: (u32, u32),
@@ -292,6 +350,43 @@ impl SoftbufferPresenter {
     }
 }
 
+struct OverlaySlot {
+    texture: Option<wgpu::Texture>,
+    tex_size: (u32, u32),
+    uniform_buf: wgpu::Buffer,
+    last_uniforms: Option<PresentUniforms>,
+    bind_group_nearest: Option<wgpu::BindGroup>,
+    bind_group_linear: Option<wgpu::BindGroup>,
+}
+
+impl OverlaySlot {
+    fn new(device: &wgpu::Device, label: &str) -> Self {
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: std::mem::size_of::<PresentUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            texture: None,
+            tex_size: (0, 0),
+            uniform_buf,
+            last_uniforms: None,
+            bind_group_nearest: None,
+            bind_group_linear: None,
+        }
+    }
+
+    fn release_texture(&mut self) {
+        if self.texture.is_some() {
+            self.texture = None;
+            self.tex_size = (0, 0);
+            self.bind_group_nearest = None;
+            self.bind_group_linear = None;
+        }
+    }
+}
+
 pub struct WgpuPresenter {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -301,6 +396,7 @@ pub struct WgpuPresenter {
     tex_format: wgpu::TextureFormat,
     max_tex_dim: u32,
     pipeline: wgpu::RenderPipeline,
+    overlay_pipeline: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler_nearest: wgpu::Sampler,
     sampler_linear: wgpu::Sampler,
@@ -310,11 +406,12 @@ pub struct WgpuPresenter {
     fb_tex_size: (u32, u32),
     bind_group_nearest: Option<wgpu::BindGroup>,
     bind_group_linear: Option<wgpu::BindGroup>,
-    /// Lazy scratch buffers used ONLY while splash or replay bar (`&mut [u32]`) is active.
+    /// Lightweight GPU overlay strip textures (slot 0 = bottom replay bar, slot 1 = top legacy warning pill).
+    overlay_slots: [OverlaySlot; 2],
+    consecutive_surface_errors: u32,
+    /// Lazy scratch buffers used ONLY for splash screen or tiny replay-bar overlay strips.
     scratch_u32: Vec<u32>,
     scratch_rgba: Vec<u8>,
-    sx_lut: Vec<usize>,
-    sx_lut_key: (usize, usize),
     label: String,
     adapter_summary: String,
 }
@@ -463,6 +560,40 @@ impl WgpuPresenter {
             cache: None,
         });
 
+        let overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("repal-present-overlay-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_overlay"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         let sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("repal-present-nearest"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -490,6 +621,10 @@ impl WgpuPresenter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let overlay_slots = [
+            OverlaySlot::new(&device, "repal-overlay-bottom-uniforms"),
+            OverlaySlot::new(&device, "repal-overlay-top-uniforms"),
+        ];
 
         let max_tex_dim = device.limits().max_texture_dimension_2d.max(2048);
         let label = format!("wgpu({:?})", info.backend);
@@ -507,6 +642,7 @@ impl WgpuPresenter {
             tex_format,
             max_tex_dim,
             pipeline,
+            overlay_pipeline,
             bind_group_layout,
             sampler_nearest,
             sampler_linear,
@@ -516,10 +652,10 @@ impl WgpuPresenter {
             fb_tex_size: (0, 0),
             bind_group_nearest: None,
             bind_group_linear: None,
+            overlay_slots,
+            consecutive_surface_errors: 0,
             scratch_u32: Vec::new(),
             scratch_rgba: Vec::new(),
-            sx_lut: Vec::new(),
-            sx_lut_key: (0, 0),
             label,
             adapter_summary,
         })
@@ -582,6 +718,137 @@ impl WgpuPresenter {
         self.fb_tex_size = (width, height);
     }
 
+    fn upload_overlay_slot(
+        &mut self,
+        slot_idx: usize,
+        tex_w: u32,
+        tex_h: u32,
+        rgba_pixels: &[u8],
+        vp: [f32; 4],
+    ) {
+        if tex_w == 0 || tex_h == 0 {
+            return;
+        }
+        let expected_bytes = (tex_w as usize)
+            .saturating_mul(tex_h as usize)
+            .saturating_mul(4);
+        if rgba_pixels.len() < expected_bytes {
+            return;
+        }
+        let slot = &mut self.overlay_slots[slot_idx];
+        if slot.texture.is_none() || slot.tex_size != (tex_w, tex_h) {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("repal-overlay-strip-tex"),
+                size: wgpu::Extent3d {
+                    width: tex_w,
+                    height: tex_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.tex_format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let make_bg = |label, sampler| {
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: slot.uniform_buf.as_entire_binding(),
+                        },
+                    ],
+                })
+            };
+            slot.bind_group_nearest =
+                Some(make_bg("repal-overlay-bg-nearest", &self.sampler_nearest));
+            slot.bind_group_linear = Some(make_bg("repal-overlay-bg-linear", &self.sampler_linear));
+            slot.texture = Some(tex);
+            slot.tex_size = (tex_w, tex_h);
+        }
+        if let Some(tex) = slot.texture.as_ref() {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba_pixels[..expected_bytes],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(tex_w * 4),
+                    rows_per_image: Some(tex_h),
+                },
+                wgpu::Extent3d {
+                    width: tex_w,
+                    height: tex_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let uniforms = PresentUniforms { vp };
+        if slot.last_uniforms != Some(uniforms) {
+            self.queue
+                .write_buffer(&slot.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+            slot.last_uniforms = Some(uniforms);
+        }
+    }
+
+    fn acquire_surface_frame(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
+        match self.surface.get_current_texture() {
+            Ok(f) => {
+                self.consecutive_surface_errors = 0;
+                Ok(Some(f))
+            }
+            Err(e @ (wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated)) => {
+                if matches!(e, wgpu::SurfaceError::Lost) {
+                    eprintln!("[repal] wgpu surface error: {e:?}");
+                }
+                self.surface.configure(&self.device, &self.surface_config);
+                match self.surface.get_current_texture() {
+                    Ok(f) => {
+                        self.consecutive_surface_errors = 0;
+                        Ok(Some(f))
+                    }
+                    Err(e2) => {
+                        eprintln!("[repal] wgpu surface error: {e2:?}");
+                        match classify_surface_error(&mut self.consecutive_surface_errors, &e2) {
+                            SurfaceErrorOutcome::SkipFrame => Ok(None),
+                            SurfaceErrorOutcome::FallbackToSoftbuffer => Err(format!(
+                                "{e2:?} after reconfigure (consecutive={})",
+                                self.consecutive_surface_errors
+                            )),
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("[repal] wgpu surface error: {e:?}");
+                match classify_surface_error(&mut self.consecutive_surface_errors, &e) {
+                    SurfaceErrorOutcome::SkipFrame => Ok(None),
+                    SurfaceErrorOutcome::FallbackToSoftbuffer => Err(format!(
+                        "{e:?} (consecutive={})",
+                        self.consecutive_surface_errors
+                    )),
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn upload_and_draw(
         &mut self,
         win_w: u32,
@@ -591,21 +858,23 @@ impl WgpuPresenter {
         rgba_pixels: &[u8],
         vp: [f32; 4],
         use_linear: bool,
-    ) {
+        active_overlays: [bool; 2],
+        overlay_linear: bool,
+    ) -> Result<(), String> {
         if win_w == 0 || win_h == 0 || tex_w == 0 || tex_h == 0 {
-            return;
+            return Ok(());
         }
         let expected_bytes = (tex_w as usize)
             .saturating_mul(tex_h as usize)
             .saturating_mul(4);
         if rgba_pixels.len() < expected_bytes {
-            return;
+            return Ok(());
         }
         self.resize(win_w, win_h);
         self.ensure_fb_texture(tex_w, tex_h);
 
         let Some(tex) = self.fb_texture.as_ref() else {
-            return;
+            return Ok(());
         };
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -634,16 +903,8 @@ impl WgpuPresenter {
             self.last_uniforms = Some(uniforms);
         }
 
-        let frame = match self.surface.get_current_texture() {
-            Ok(f) => f,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                self.surface.configure(&self.device, &self.surface_config);
-                match self.surface.get_current_texture() {
-                    Ok(f) => f,
-                    Err(_) => return,
-                }
-            }
-            Err(_) => return,
+        let Some(frame) = self.acquire_surface_frame()? else {
+            return Ok(());
         };
 
         let view = frame
@@ -679,9 +940,27 @@ impl WgpuPresenter {
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..3, 0..1);
             }
+            if active_overlays.iter().any(|&a| a) {
+                pass.set_pipeline(&self.overlay_pipeline);
+                for (slot, &active) in self.overlay_slots.iter().zip(active_overlays.iter()) {
+                    if !active {
+                        continue;
+                    }
+                    let ov_bg = if overlay_linear {
+                        slot.bind_group_linear.as_ref()
+                    } else {
+                        slot.bind_group_nearest.as_ref()
+                    };
+                    if let Some(ov_bg) = ov_bg {
+                        pass.set_bind_group(0, ov_bg, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
         frame.present();
+        Ok(())
     }
 
     fn clamp_overlay_size(&self, width: u32, height: u32) -> (u32, u32) {
@@ -696,9 +975,22 @@ impl WgpuPresenter {
         )
     }
 
-    pub fn present_splash(&mut self, width: u32, height: u32, splash: &SplashState) {
+    fn shrink_scratch_if_oversized(&mut self, needed_pixels: usize) {
+        // Release oversized splash-screen scratch capacity when switching to tiny replay strips.
+        if needed_pixels > 0 && self.scratch_u32.capacity() > needed_pixels.saturating_mul(4) {
+            self.scratch_u32 = Vec::with_capacity(needed_pixels);
+            self.scratch_rgba = Vec::with_capacity(needed_pixels.saturating_mul(4));
+        }
+    }
+
+    pub fn present_splash(
+        &mut self,
+        width: u32,
+        height: u32,
+        splash: &SplashState,
+    ) -> Result<(), String> {
         if width == 0 || height == 0 {
-            return;
+            return Ok(());
         }
         let (ow, oh) = self.clamp_overlay_size(width, height);
         let len = (ow as usize).saturating_mul(oh as usize);
@@ -706,7 +998,7 @@ impl WgpuPresenter {
         render_splash(&mut self.scratch_u32, ow as usize, oh as usize, splash);
         u32_rgb_to_rgba_bytes(&self.scratch_u32, &mut self.scratch_rgba);
         let mut rgba = std::mem::take(&mut self.scratch_rgba);
-        self.upload_and_draw(
+        let res = self.upload_and_draw(
             width,
             height,
             ow,
@@ -714,9 +1006,12 @@ impl WgpuPresenter {
             &rgba,
             [0.0, 0.0, 1.0, 1.0],
             ow != width || oh != height,
+            [false, false],
+            false,
         );
         rgba.clear();
         self.scratch_rgba = rgba;
+        res
     }
 
     pub fn present_framebuffer(
@@ -725,45 +1020,63 @@ impl WgpuPresenter {
         height: u32,
         fb: &Framebuffer,
         replay_bar: Option<&CoreReplayPlayer>,
-    ) {
+    ) -> Result<(), String> {
         if width == 0 || height == 0 || fb.width == 0 || fb.height == 0 {
-            return;
+            return Ok(());
         }
-        if let Some(player) = replay_bar {
-            // Replay bar alpha-blends in window pixel coordinates (matching `hit_test_replay_bar`).
-            // Composite into scratch buffers only while the replay bar is active.
-            let (ow, oh) = self.clamp_overlay_size(width, height);
-            let len = (ow as usize).saturating_mul(oh as usize);
-            self.scratch_u32.resize(len, 0);
-            blit_fb_letterbox_u32(
-                fb,
-                &mut self.scratch_u32,
-                ow as usize,
-                oh as usize,
-                &mut self.sx_lut,
-                &mut self.sx_lut_key,
-            );
-            render_replay_bar(&mut self.scratch_u32, ow as usize, oh as usize, player);
-            u32_rgb_to_rgba_bytes(&self.scratch_u32, &mut self.scratch_rgba);
-            let mut rgba = std::mem::take(&mut self.scratch_rgba);
-            self.upload_and_draw(
-                width,
-                height,
-                ow,
-                oh,
-                &rgba,
-                [0.0, 0.0, 1.0, 1.0],
-                ow != width || oh != height,
-            );
-            rgba.clear();
-            self.scratch_rgba = rgba;
-            return;
-        }
+        let mut active_overlays = [false; 2];
+        let mut overlay_linear = false;
 
-        // Release overlay scratch memory once splash/replay ends.
-        if !self.scratch_u32.is_empty() || !self.scratch_rgba.is_empty() {
-            self.scratch_u32 = Vec::new();
-            self.scratch_rgba = Vec::new();
+        if let Some(player) = replay_bar {
+            // Composite ONLY the tiny replay-bar strip(s) as alpha-blended GPU overlay textures
+            // so the main game framebuffer stays native (zero full-window CPU scaling/upload!).
+            let (ow, oh) = self.clamp_overlay_size(width, height);
+            overlay_linear = ow != width || oh != height;
+            let layout = replay_bar_overlay_layout(ow as usize, oh as usize, player);
+            let max_strip_px = layout
+                .bottom
+                .map_or(0, |r| r.w.saturating_mul(r.h))
+                .max(layout.top_warning.map_or(0, |r| r.w.saturating_mul(r.h)));
+            self.shrink_scratch_if_oversized(max_strip_px);
+
+            if let Some(rect) = layout.bottom {
+                let len = rect.w.saturating_mul(rect.h);
+                self.scratch_u32.resize(len, 0);
+                render_replay_bar_bottom_strip(&mut self.scratch_u32[..len], rect, player);
+                u32_argb_to_rgba_bytes(&self.scratch_u32[..len], &mut self.scratch_rgba);
+                let mut rgba = std::mem::take(&mut self.scratch_rgba);
+                let ov_vp = overlay_rect_to_vp(rect, ow, oh);
+                self.upload_overlay_slot(0, rect.w as u32, rect.h as u32, &rgba, ov_vp);
+                rgba.clear();
+                self.scratch_rgba = rgba;
+                active_overlays[0] = true;
+            } else {
+                self.overlay_slots[0].release_texture();
+            }
+
+            if let Some(rect) = layout.top_warning {
+                let len = rect.w.saturating_mul(rect.h);
+                self.scratch_u32.resize(len, 0);
+                render_replay_bar_top_warning_strip(&mut self.scratch_u32[..len], rect, player);
+                u32_argb_to_rgba_bytes(&self.scratch_u32[..len], &mut self.scratch_rgba);
+                let mut rgba = std::mem::take(&mut self.scratch_rgba);
+                let ov_vp = overlay_rect_to_vp(rect, ow, oh);
+                self.upload_overlay_slot(1, rect.w as u32, rect.h as u32, &rgba, ov_vp);
+                rgba.clear();
+                self.scratch_rgba = rgba;
+                active_overlays[1] = true;
+            } else {
+                self.overlay_slots[1].release_texture();
+            }
+        } else {
+            // Release overlay scratch memory and GPU strip textures once splash/replay ends.
+            if !self.scratch_u32.is_empty() || !self.scratch_rgba.is_empty() {
+                self.scratch_u32 = Vec::new();
+                self.scratch_rgba = Vec::new();
+            }
+            for slot in &mut self.overlay_slots {
+                slot.release_texture();
+            }
         }
 
         let (dw, dh) = (width as usize, height as usize);
@@ -775,13 +1088,29 @@ impl WgpuPresenter {
             (vh as f32 / dh as f32).max(1e-6),
         ];
         let use_linear = should_use_linear_filter(fb.width as usize, fb.height as usize, vw, vh);
-        self.upload_and_draw(width, height, fb.width, fb.height, &fb.pixels, vp, use_linear);
+        self.upload_and_draw(
+            width,
+            height,
+            fb.width,
+            fb.height,
+            &fb.pixels,
+            vp,
+            use_linear,
+            active_overlays,
+            overlay_linear,
+        )
     }
 }
 
-pub enum DesktopPresenter {
+enum PresenterBackend {
     Gpu(WgpuPresenter),
     Softbuffer(SoftbufferPresenter),
+    Unavailable,
+}
+
+pub struct DesktopPresenter {
+    win: Arc<Window>,
+    backend: PresenterBackend,
 }
 
 impl DesktopPresenter {
@@ -789,50 +1118,86 @@ impl DesktopPresenter {
     pub fn new(win: Arc<Window>, log_perf: bool) -> Result<Self, String> {
         let env_val = std::env::var("REPAL_PRESENT").ok();
         let pref = parse_present_pref(env_val.as_deref());
-        let presenter = match pref {
-            PresentPref::Softbuffer => Self::Softbuffer(SoftbufferPresenter::new(win)?),
+        let backend = match pref {
+            PresentPref::Softbuffer => {
+                PresenterBackend::Softbuffer(SoftbufferPresenter::new(win.clone())?)
+            }
             PresentPref::Gpu | PresentPref::Auto => {
                 let allow_sw = pref == PresentPref::Gpu;
                 match WgpuPresenter::new(win.clone(), allow_sw) {
-                    Ok(gpu) => Self::Gpu(gpu),
+                    Ok(gpu) => PresenterBackend::Gpu(gpu),
                     Err(err) => {
                         if log_perf || pref == PresentPref::Gpu {
                             eprintln!(
                                 "[repal] GPU presenter unavailable ({err}); falling back to softbuffer"
                             );
                         }
-                        Self::Softbuffer(SoftbufferPresenter::new(win)?)
+                        PresenterBackend::Softbuffer(SoftbufferPresenter::new(win.clone())?)
                     }
                 }
             }
         };
         if log_perf {
-            match &presenter {
-                Self::Gpu(g) => eprintln!("[perf] presenter={} [{}]", g.label, g.adapter_summary),
-                Self::Softbuffer(_) => eprintln!("[perf] presenter=softbuffer"),
+            match &backend {
+                PresenterBackend::Gpu(g) => {
+                    eprintln!("[perf] presenter={} [{}]", g.label, g.adapter_summary)
+                }
+                PresenterBackend::Softbuffer(_) => eprintln!("[perf] presenter=softbuffer"),
+                PresenterBackend::Unavailable => eprintln!("[perf] presenter=unavailable"),
             }
         }
-        Ok(presenter)
+        Ok(Self { win, backend })
     }
 
     pub fn label(&self) -> &str {
-        match self {
-            Self::Gpu(g) => &g.label,
-            Self::Softbuffer(_) => "softbuffer",
+        match &self.backend {
+            PresenterBackend::Gpu(g) => &g.label,
+            PresenterBackend::Softbuffer(_) => "softbuffer",
+            PresenterBackend::Unavailable => "unavailable",
         }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
-        match self {
-            Self::Gpu(g) => g.resize(width, height),
-            Self::Softbuffer(s) => s.resize(width, height),
+        match &mut self.backend {
+            PresenterBackend::Gpu(g) => g.resize(width, height),
+            PresenterBackend::Softbuffer(s) => s.resize(width, height),
+            PresenterBackend::Unavailable => {}
+        }
+    }
+
+    fn fallback_to_softbuffer(&mut self, reason: &str) -> bool {
+        eprintln!(
+            "[repal] wgpu presenter failed persistently ({reason}); falling back to softbuffer"
+        );
+        // Drop the wgpu surface/device before attaching softbuffer to the same native window.
+        self.backend = PresenterBackend::Unavailable;
+        match SoftbufferPresenter::new(self.win.clone()) {
+            Ok(sb) => {
+                self.backend = PresenterBackend::Softbuffer(sb);
+                true
+            }
+            Err(err) => {
+                eprintln!("[repal] softbuffer fallback also failed: {err}");
+                false
+            }
         }
     }
 
     pub fn present_splash(&mut self, width: u32, height: u32, splash: &SplashState) {
-        match self {
-            Self::Gpu(g) => g.present_splash(width, height, splash),
-            Self::Softbuffer(s) => s.present_splash(width, height, splash),
+        let fallback_err = match &mut self.backend {
+            PresenterBackend::Gpu(g) => g.present_splash(width, height, splash).err(),
+            PresenterBackend::Softbuffer(s) => {
+                s.present_splash(width, height, splash);
+                return;
+            }
+            PresenterBackend::Unavailable => return,
+        };
+        if let Some(reason) = fallback_err {
+            if self.fallback_to_softbuffer(&reason) {
+                if let PresenterBackend::Softbuffer(s) = &mut self.backend {
+                    s.present_splash(width, height, splash);
+                }
+            }
         }
     }
 
@@ -843,9 +1208,22 @@ impl DesktopPresenter {
         fb: &Framebuffer,
         replay_bar: Option<&CoreReplayPlayer>,
     ) {
-        match self {
-            Self::Gpu(g) => g.present_framebuffer(width, height, fb, replay_bar),
-            Self::Softbuffer(s) => s.present_framebuffer(width, height, fb, replay_bar),
+        let fallback_err = match &mut self.backend {
+            PresenterBackend::Gpu(g) => {
+                g.present_framebuffer(width, height, fb, replay_bar).err()
+            }
+            PresenterBackend::Softbuffer(s) => {
+                s.present_framebuffer(width, height, fb, replay_bar);
+                return;
+            }
+            PresenterBackend::Unavailable => return,
+        };
+        if let Some(reason) = fallback_err {
+            if self.fallback_to_softbuffer(&reason) {
+                if let PresenterBackend::Softbuffer(s) = &mut self.backend {
+                    s.present_framebuffer(width, height, fb, replay_bar);
+                }
+            }
         }
     }
 }
@@ -917,6 +1295,141 @@ mod tests {
         let mut dst = Vec::new();
         u32_rgb_to_rgba_bytes(&src, &mut dst);
         assert_eq!(dst, vec![0x12, 0x34, 0x56, 255, 0xFF, 0x00, 0x80, 255]);
+    }
+
+    #[test]
+    fn u32_argb_to_rgba_conversion_preserves_alpha() {
+        let src = [0x0000_0000u32, 0xD412_3456u32, 0xFFFF_0080u32];
+        let mut dst = Vec::new();
+        u32_argb_to_rgba_bytes(&src, &mut dst);
+        assert_eq!(
+            dst,
+            vec![0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0xD4, 0xFF, 0x00, 0x80, 0xFF]
+        );
+    }
+
+    #[test]
+    fn surface_error_threshold_and_oom_trigger_softbuffer_fallback() {
+        let mut errs = 0u32;
+        assert_eq!(
+            classify_surface_error(&mut errs, &wgpu::SurfaceError::Timeout),
+            SurfaceErrorOutcome::SkipFrame
+        );
+        assert_eq!(errs, 1);
+        assert_eq!(
+            classify_surface_error(&mut errs, &wgpu::SurfaceError::Lost),
+            SurfaceErrorOutcome::SkipFrame
+        );
+        assert_eq!(errs, 2);
+        // Third consecutive unrecoverable surface error must trigger softbuffer fallback.
+        assert_eq!(
+            classify_surface_error(&mut errs, &wgpu::SurfaceError::Timeout),
+            SurfaceErrorOutcome::FallbackToSoftbuffer
+        );
+        assert_eq!(errs, MAX_CONSECUTIVE_SURFACE_ERRORS);
+
+        // OutOfMemory triggers immediate fallback on the very first occurrence.
+        let mut oom_errs = 0u32;
+        assert_eq!(
+            classify_surface_error(&mut oom_errs, &wgpu::SurfaceError::OutOfMemory),
+            SurfaceErrorOutcome::FallbackToSoftbuffer
+        );
+        assert_eq!(oom_errs, 1);
+    }
+
+    #[test]
+    fn replay_bar_overlay_geometry_uses_tiny_strips_instead_of_full_window() {
+        use crate::replay_ui::{CONTROLS_BAR_HEIGHT, THIN_BAR_HEIGHT};
+        use pal_core::game::replay_rec::{ReplayAnchor, ReplayBundle, ReplaySegment, ENGINE_VERSION};
+
+        let make_player = |version: &str, paused: bool| {
+            let bundle = ReplayBundle {
+                engine_version: version.into(),
+                total_ticks: 200,
+                segments: vec![ReplaySegment {
+                    index: 0,
+                    start_tick: 0,
+                    duration_ticks: 200,
+                    scene_id: 1,
+                    label: "Inn".into(),
+                    anchor: ReplayAnchor::NewGame { seed: 1 },
+                    events: vec![],
+                    annotations: vec![],
+                    thumb_png: None,
+                }],
+                end_screenshot_png: None,
+                state_json: None,
+                note: None,
+                tainted_by_debug: false,
+                debug_mode: false,
+            };
+            let mut p = CoreReplayPlayer::from_bundle("t.repal".into(), bundle).unwrap();
+            p.paused = paused;
+            p
+        };
+
+        // Controls visible (paused): bottom strip is only 49px tall at 4K (3840x49 = ~752 KB vs 33 MB!).
+        let p_controls = make_player(ENGINE_VERSION, true);
+        let lay_4k = replay_bar_overlay_layout(3840, 2160, &p_controls);
+        let bot = lay_4k.bottom.expect("bottom strip must exist");
+        assert_eq!(
+            bot,
+            ReplayOverlayRect {
+                x: 0,
+                y: 2160 - (THIN_BAR_HEIGHT + CONTROLS_BAR_HEIGHT),
+                w: 3840,
+                h: THIN_BAR_HEIGHT + CONTROLS_BAR_HEIGHT,
+            }
+        );
+        assert_eq!(lay_4k.top_warning, None);
+        // Strip area must be < 3% of full 4K window area.
+        assert!((bot.w * bot.h) * 40 < 3840 * 2160);
+
+        let vp = overlay_rect_to_vp(bot, 3840, 2160);
+        assert_eq!(vp[0], 0.0);
+        assert!((vp[1] - (2111.0 / 2160.0)).abs() < 1e-5);
+        assert_eq!(vp[2], 1.0);
+        assert!((vp[3] - (49.0 / 2160.0)).abs() < 1e-5);
+
+        // Render bottom strip into straight-alpha ARGB and verify translucent bar + opaque controls.
+        let mut argb = vec![0u32; bot.w * bot.h];
+        render_replay_bar_bottom_strip(&mut argb, bot, &p_controls);
+        let top_row_alpha = (argb[0] >> 24) & 0xFF;
+        assert!(top_row_alpha > 150 && top_row_alpha < 255);
+        // Bottom-left progress bar row must also have non-zero alpha.
+        let progress_alpha = (argb[(bot.h - 1) * bot.w] >> 24) & 0xFF;
+        assert!(progress_alpha >= 165);
+
+        // Controls auto-hidden: bottom strip shrinks to razor-thin 5px progress bar only!
+        let mut p_hidden = make_player(ENGINE_VERSION, false);
+        p_hidden.last_ui_activity =
+            std::time::Instant::now() - std::time::Duration::from_secs(10);
+        p_hidden.pointer_in_bottom = false;
+        let lay_hidden = replay_bar_overlay_layout(1920, 1080, &p_hidden);
+        assert_eq!(
+            lay_hidden.bottom,
+            Some(ReplayOverlayRect {
+                x: 0,
+                y: 1080 - THIN_BAR_HEIGHT,
+                w: 1920,
+                h: THIN_BAR_HEIGHT,
+            })
+        );
+
+        // Legacy incompatible replay adds only a compact top warning pill strip.
+        let p_legacy = make_player("0.3.8", true);
+        let lay_legacy = replay_bar_overlay_layout(1920, 1080, &p_legacy);
+        let top = lay_legacy
+            .top_warning
+            .expect("legacy replay must emit top warning pill strip");
+        assert_eq!(top.y, 12);
+        assert_eq!(top.h, 26);
+        assert!(top.w < 1920);
+        let mut top_argb = vec![0u32; top.w * top.h];
+        render_replay_bar_top_warning_strip(&mut top_argb, top, &p_legacy);
+        // Border pixel is opaque (alpha=255), interior background is translucent (alpha=210).
+        assert_eq!((top_argb[0] >> 24) & 0xFF, 255);
+        assert_eq!((top_argb[top.w + 2] >> 24) & 0xFF, 210);
     }
 
     #[test]
@@ -1002,6 +1515,31 @@ mod tests {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Bgra8Unorm,
                     blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let _overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_overlay"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
