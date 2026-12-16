@@ -366,6 +366,9 @@ impl Game {
             // block NW void neighbor (27, 21, 1) = (880, 344) so stepping NW cannot fall into the
             // 9,957-tile exterior void instead of stepping SE onto the inn balcony (912, 360) (#77).
             92 => grid.set_blocked(27, 21, 1, true),
+            // Scene #116 (尚书府·后院外廊): NW bridge stone-railing 1-tile gap at (41, 113, 1) = (1328, 1816)
+            // leaking 15,783 exterior lotus-pond and roof tiles (#97).
+            107 => grid.set_blocked(41, 113, 1, true),
             // Scene #129 (京城·澡堂): SE counter-back floor edge missing wall boundary (#49).
             116 => {
                 for (tx, ty, h) in [(35, 40, 0), (35, 41, 0), (35, 42, 0), (34, 40, 0)] {
@@ -394,6 +397,9 @@ impl Game {
             // Scene #162 (锁妖塔外·铁链桥二): main iron chain SW-side 1-tile cloud gap at (33, 32, 0) = (1056, 512).
             // Chain tile (33, 31, 1) remains open.
             138 => grid.set_blocked(33, 32, 0, true),
+            // Scene #148 (锁妖塔·五层 坛中妖怪): SE outer stone wall base 1-tile gap at (43, 48, 1) = (1392, 776)
+            // leaking 11,641 exterior blood-sea tiles.
+            146 => grid.set_blocked(43, 48, 1, true),
             // Scene #168 (锁妖塔·八层): central temple courtyard SE cliff-edge 1-tile gap at (40, 48, 0) = (1280, 768).
             // Chain tile (29, 54, 1) remains open.
             148 => grid.set_blocked(40, 48, 0, true),
@@ -407,6 +413,22 @@ impl Game {
             169 => {
                 grid.set_blocked(29, 77, 0, true);
                 grid.set_blocked(29, 52, 1, true);
+            }
+            // Scene #205/#267 (大理城·白苗族长殿外): wooden staircase left (5 tiles) and right (3 tiles) handrail gaps
+            // leaking 15,337 exterior grass/under-balcony tiles while keeping the 2-tile stairs & top portal open.
+            170 => {
+                for (tx, ty, h) in [
+                    (26, 78, 0),
+                    (26, 77, 1),
+                    (27, 77, 0),
+                    (27, 76, 1),
+                    (28, 76, 0),
+                    (29, 77, 1),
+                    (30, 77, 0),
+                    (30, 76, 1),
+                ] {
+                    grid.set_blocked(tx, ty, h, true);
+                }
             }
             // Scene #228/#234 (十年前·王宫内殿): locked prison cell iron-bar door 1-tile gap at (31, 60, 1) = (1008, 968).
             184 => grid.set_blocked(31, 60, 1, true),

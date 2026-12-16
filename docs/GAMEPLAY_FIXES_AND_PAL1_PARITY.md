@@ -16,6 +16,7 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
      - **Map 59** (Scene #54 白河村东·岔路口): `(1,83,1)`, `(1,84,0)`, `(1,84,1)`, `(2,85,0)`, `(1,85,1)`, `(2,86,0)` — SW exit road far-west cap behind `e926` (`x=32..64`), preventing north-edge bypass of `e926` into exterior forest/void.
      - **Map 60** (Scene #55 鬼阴山·入口山道, `#49`): `(47,96,0)`, `(47,97,0)` = `(1504, 1536..1552)` and east border `(63,87,0)` = `(2016, 1392)` — sealed cliff/bush corner void leak.
      - **Map 61** (Scene #68 鬼阴山·外山路, `#57`): Gap 1 `(10, 87, 1)` = `(336, 1400)` SW cliff-rim 1-tile hole leaking 14,015 cliff/edge/void tiles (`(2032, 1768)` off-map, `(2016, 2032)`, `(624, 1544)`), and Gap 2 `(28,17,1)..(32,21,0)` northern fenced-road NE cap sealing the `s69` entry pocket (`void=0, edge=0`).
+     - **Map 107** (Scene #116 尚书府·后院外廊, `#97`): `(41, 113, 1)` = `(1328, 1816)` — sealed NW stone bridge railing 1-tile gap leaking 15,783 exterior lotus-pond & corridor-roof tiles (`16,029 → 264`).
      - **Map 116** (Scene #129 京城·澡堂, `#49`): `(35,40,0)`, `(35,41,0)`, `(35,42,0)`, `(34,40,0)` = `(1088..1120, 640..672)` — sealed SE counter-back floor edge void leak.
      - **Map 119** (Scene #14 仙灵岛·灵池, `#41`, `#44`):
        - `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked exterior water tiles (`#41`).
@@ -23,9 +24,11 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
      - **Map 125** (Scene #57 玉佛寺·遗址林间空地, `#49`): `(59,126,0)`, `(59,127,0)` = `(1888, 2016..2032)` — sealed SE border 2-tile void leak.
      - **Map 137** (Scene #150/#161 锁妖塔外·铁链桥一, `#49`): `(37,34,0)`, `(37,35,0)`, `(37,36,0)` = `(1184, 544..576)` (NE snow-cliff cloud void leak) and `(36,66,0)` = `(1152, 1056)` (2nd snow-cliff 1-tile chasm gap), while preserving the legitimate iron chain bridge `(21,53,1)` = `(688, 856)`.
      - **Map 138** (Scene #162 锁妖塔外·铁链桥二): `(33,32,0)` = `(1056, 512)` — sealed main iron chain SW-side 1-tile cloud gap while preserving chain tile `(33,31,1)`.
+     - **Map 146** (Scene #148 锁妖塔·五层 坛中妖怪): `(43,48,1)` = `(1392, 776)` — sealed SE outer stone wall base 1-tile gap leaking 11,641 exterior blood-sea tiles (`14,786 → 3,145`).
      - **Map 148** (Scene #168 锁妖塔·八层): `(40,48,0)` = `(1280, 768)` — sealed central temple courtyard SE cliff-edge 1-tile gap while preserving chain tile `(29,54,1)`.
      - **Map 158** (Scene #175/#183 桃源村): `(22,78,1)` = `(720, 1256)`, `(28,64,0)` = `(896, 1024)`, `(44,106,0)` = `(1408, 1696)` — sealed 3 peach-forest border 1-tile gaps.
      - **Map 169** (Scene #209/#270 大理城·当铺与装备铺): `(29,77,0)` = `(928, 1232)` (armor-shop back wall) and `(29,52,1)` = `(944, 840)` (pawnshop jar-side wall base).
+     - **Map 170** (Scene #205/#267 大理城·白苗族长殿外): `(26,78,0)`, `(26,77,1)`, `(27,77,0)`, `(27,76,1)`, `(28,76,0)` (left stair handrail) and `(29,77,1)`, `(30,77,0)`, `(30,76,1)` (right stair handrail) — sealed 15,337 leaked exterior grass/under-balcony tiles (`15,948 → 611`) while preserving the 2-tile wooden staircase and top portal.
      - **Map 184** (Scene #228/#234 十年前·王宫内殿): `(31,60,1)` = `(1008, 968)` — sealed locked prison cell iron-bar door 1-tile gap.
      - **Map 188** (Scene #231 十年前·地下水道深处): `(53,75,1)` = `(1712, 1208)`, `(54,76,0)` = `(1728, 1216)`, `(55,78,0)` = `(1760, 1248)` — sealed east dead-end cliff-wall 3-tile gap while keeping corridor `(53,76,0)` walkable.
      - **Map 191** (Scene #292 南诏王宫·海底通道二): `(53,88,0)` = `(1696, 1408)` — sealed SE cliff-wall 1-tile gap while keeping walkway `(52,88,1)` open.
@@ -41,7 +44,7 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
    - `is_exit_or_stair_event()` (`crates/pal-headless/src/text_mode/response/mod.rs`) previously stopped at 16 ops and broke on `op.text > 0`, hiding `ev#692` completely in `--obs fair`.
    - Updated to allow branch-free linear dialogue (up to 64 ops, aborting on any branch/jump/battle) before unconditional `0x0059` on initially-active touch triggers (`def.state > 0 && trigger_mode >= 4`), plus visible-landing check when the trigger tile itself is occluded inside a cave arch.
    - Full 11-chapter audit verified this surfaces exactly **4** genuine main-story exits (`S#18 ev#266`, `S#42 ev#692`, `S#100 ev#1895`, `S#145 ev#2475`) with **zero** secret-passage leaks.
-- **Regression tests**: `text_mode_issue_41_42_wall_hole_patches_and_cave_exit`, `text_mode_issue_57_map_61_cliff_and_north_fence_patches`, and `text_mode_portal_aware_10_map_wall_hole_patches` in `crates/pal-headless/tests/text_mode_tests.rs`.
+- **Regression tests**: `text_mode_issue_41_42_wall_hole_patches_and_cave_exit`, `text_mode_issue_57_map_61_cliff_and_north_fence_patches`, `text_mode_portal_aware_10_map_wall_hole_patches`, and `text_mode_issue_97_nonvoid_map_wall_hole_patches` in `crates/pal-headless/tests/text_mode_tests.rs`.
 
 ---
 

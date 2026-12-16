@@ -3514,3 +3514,151 @@ fn text_mode_issue_65_listen_exits_cleanly_on_shutdown_signal() {
     assert!(handle.is_finished(), "text-mode --listen ignored shutdown signal (#65)");
     assert_eq!(handle.join().expect("server thread panicked"), 0);
 }
+
+#[test]
+fn text_mode_issue_97_nonvoid_map_wall_hole_patches() {
+    use pal_core::isometric::{half_tile_to_world, step_half_tile, world_to_half_tile, CollisionGrid};
+    use pal_headless::text_mode::ObsMode;
+    use std::collections::{HashSet, VecDeque};
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    dbg_engine.settle_sync(&mut host, 120);
+
+    let bfs_grid = |grid: &CollisionGrid,
+                    start: (i32, i32, i32),
+                    portals: &[(i32, i32, i32)]|
+     -> HashSet<(i32, i32, i32)> {
+        let in_portal = |tx: i32, ty: i32, h: i32| -> bool {
+            let (wx, wy) = half_tile_to_world(tx, ty, h);
+            portals
+                .iter()
+                .any(|&(ex, ey, radius)| (ex - wx).abs() + (ey - wy).abs() * 2 < radius)
+        };
+        assert!(
+            !grid.is_blocked(start.0, start.1, start.2),
+            "start {start:?} must be unblocked"
+        );
+        let mut seen = HashSet::new();
+        let mut q = VecDeque::new();
+        seen.insert(start);
+        q.push_back(start);
+        while let Some((x, y, h)) = q.pop_front() {
+            for dir in 0..4u8 {
+                let (nx, ny, nh) = step_half_tile(x, y, h, dir);
+                if (0..64).contains(&nx)
+                    && (0..128).contains(&ny)
+                    && !grid.is_blocked(nx, ny, nh)
+                    && !in_portal(nx, ny, nh)
+                    && seen.insert((nx, ny, nh))
+                {
+                    q.push_back((nx, ny, nh));
+                }
+            }
+        }
+        seen
+    };
+
+    // 1. S#116 map_107 (尚书府·后院外廊, #97): NW bridge railing 1-tile gap (41, 113, 1) = (1328, 1816)
+    let tp116 = dbg_engine.execute_sync(&mut host, "/tp 116 1728 1776", false);
+    assert_eq!(tp116.response["ok"], true, "/tp 116 failed: {}", tp116.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(
+            grid.is_blocked(41, 113, 1),
+            "map_107 railing gap (41,113,1) must be blocked (#97)"
+        );
+        assert!(
+            !grid.is_blocked(42, 114, 0),
+            "map_107 bridge floor (42,114,0) must remain walkable"
+        );
+        let reach = bfs_grid(
+            grid,
+            world_to_half_tile(1728, 1776),
+            &[(608, 1424, 48), (1808, 1800, 48)],
+        );
+        assert!(reach.len() <= 300, "map_107 reach {} > 300 (leaked onto pond)", reach.len());
+        assert!(
+            !reach.contains(&world_to_half_tile(896, 1424)),
+            "lotus pond water (896,1424) must be unreachable"
+        );
+        assert!(
+            !reach.contains(&world_to_half_tile(1024, 1360)),
+            "lotus pond water (1024,1360) must be unreachable"
+        );
+        assert!(
+            !reach.contains(&world_to_half_tile(1456, 1544)),
+            "corridor roof (1456,1544) must be unreachable"
+        );
+        assert!(
+            reach.contains(&world_to_half_tile(640, 1440)),
+            "approach to exit e2224 must remain reachable"
+        );
+    }
+
+    // 2. S#148 map_146 (锁妖塔·五层 坛中妖怪): SE outer wall base 1-tile gap (43, 48, 1) = (1392, 776)
+    let tp148 = dbg_engine.execute_sync(&mut host, "/tp 148 1344 752", false);
+    assert_eq!(tp148.response["ok"], true, "/tp 148 failed: {}", tp148.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(
+            grid.is_blocked(43, 48, 1),
+            "map_146 SE outer wall gap (43,48,1) must be blocked"
+        );
+        let reach = bfs_grid(grid, (42, 47, 0), &[]);
+        let edge_hits = reach
+            .iter()
+            .filter(|&&(x, y, _)| x == 0 || x == 63 || y == 0 || y == 127)
+            .count();
+        assert_eq!(edge_hits, 0, "map_146 must not leak to map edge");
+        assert!(
+            !reach.contains(&(45, 52, 0)),
+            "map_146 exterior blood sea (45,52,0) must be unreachable"
+        );
+    }
+
+    // 3. S#205 map_170 (大理城·白苗族长殿外): wooden stairs left & right handrails (8 tiles)
+    let tp205 = dbg_engine.execute_sync(&mut host, "/tp 205 864 1344", false);
+    assert_eq!(tp205.response["ok"], true, "/tp 205 failed: {}", tp205.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        for t in [
+            (26, 78, 0),
+            (26, 77, 1),
+            (27, 77, 0),
+            (27, 76, 1),
+            (28, 76, 0),
+            (29, 77, 1),
+            (30, 77, 0),
+            (30, 76, 1),
+        ] {
+            assert!(grid.is_blocked(t.0, t.1, t.2), "map_170 handrail {t:?} must be blocked");
+        }
+        // Center of the wooden staircase must stay open
+        assert!(!grid.is_blocked(27, 78, 0), "map_170 stair center (27,78,0) must stay open");
+        assert!(!grid.is_blocked(28, 77, 0), "map_170 stair center (28,77,0) must stay open");
+        let reach = bfs_grid(
+            grid,
+            world_to_half_tile(864, 1344),
+            &[(1520, 1608, 48), (1136, 1192, 48), (928, 1200, 48)],
+        );
+        let edge_hits = reach
+            .iter()
+            .filter(|&&(x, y, _)| x == 0 || x == 63 || y == 0 || y == 127)
+            .count();
+        assert_eq!(edge_hits, 0, "map_170 must not leak to map edge");
+        assert!(reach.len() <= 700, "map_170 reach {} > 700", reach.len());
+    }
+}
