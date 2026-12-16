@@ -1,13 +1,31 @@
 """Lossless raw AI output archive and recipe provenance (`raw_store`).
 
-Default archive layout:
-    <repo>/.raw_store/<category>/<asset_id>/
-        raw_ai.png      (lossless raw AI generation output)
-        recipe.json     (input_1x_sha256, grid, chroma_bg, model, prompt_hash, created_at)
+Supports both:
+  1. **Versioned iteration layout** (recommended for Google Drive / `rclone` sync):
+       <raw_root>/
+         maps/map_<NNN>/
+           inputs/                 # 1x / prepared inputs + old_stitched backup
+           iterations/
+             iter_001/
+               recipe.json         # full provenance (scene, style, prompt_hint, parent_iter, ...)
+               ai_outputs.json     # portable relative filenames inside iter_001
+               *_ai.jpg            # generated AI outputs
+               overview/           # stitched triptych & 1:1 zoom crops
+           latest.json             # {"iteration": "iter_001", "updated_at": "..."} (no symlinks!)
+         sprites/<category>/<asset_id>/
+           inputs/                 # archived 1x / packed input sheet
+           iterations/
+             iter_001/
+               recipe.json
+               raw_ai.png
+           latest.json
+  2. **Legacy flat layout** (`<store_root>/<category>/<asset_id>/{raw_ai.png,recipe.json}`),
+     preserved for backward compatibility when `iteration=None`.
 
-Keeping raw lossless AI PNGs alongside their exact recipe guarantees that
-every downstream re-bake (matting, alignment, Voronoi alpha-bleed, metadata
-sync) is 100% reproducible without destructive re-edits on baked `.webp`s.
+Root resolution order (`default_raw_store_root`):
+  1. `$REPAL_RAW_DIR` environment variable (if set)
+  2. Sibling `<repo>/../RePal_Raw` (if directory exists)
+  3. Fallback `<repo>/.raw_store`
 """
 
 from __future__ import annotations
@@ -17,6 +35,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import tempfile
 from typing import Any
 
@@ -24,11 +44,19 @@ from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STORE_DIRNAME = ".raw_store"
+SIBLING_RAW_DIRNAME = "RePal_Raw"
+_ITER_RE = re.compile(r"^iter_(\d+)$")
 
 
 def default_raw_store_root(repo_root: Path | None = None) -> Path:
-    """Return `<repo>/.raw_store` (created lazily on write)."""
-    base = Path(repo_root) if repo_root is not None else REPO_ROOT
+    """Resolve raw archive root (`$REPAL_RAW_DIR` -> `../RePal_Raw` -> `<repo>/.raw_store`)."""
+    env_dir = os.environ.get("REPAL_RAW_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    base = Path(repo_root).resolve() if repo_root is not None else REPO_ROOT
+    sibling = base.parent / SIBLING_RAW_DIRNAME
+    if sibling.is_dir():
+        return sibling
     return base / DEFAULT_STORE_DIRNAME
 
 
@@ -61,6 +89,91 @@ def asset_dir(
 ) -> Path:
     root = default_raw_store_root() if store_root is None else Path(store_root)
     return root / str(category) / normalize_asset_id(asset_id)
+
+
+def list_iterations(base_dir: Path) -> list[str]:
+    """Return sorted `iter_NNN` directory names under `<base_dir>/iterations/`."""
+    iters_root = Path(base_dir) / "iterations"
+    if not iters_root.is_dir():
+        return []
+    found: list[tuple[int, str]] = []
+    for child in iters_root.iterdir():
+        if child.is_dir():
+            m = _ITER_RE.match(child.name)
+            if m:
+                found.append((int(m.group(1)), child.name))
+    found.sort(key=lambda x: x[0])
+    return [name for _, name in found]
+
+
+def next_iteration_name(base_dir: Path) -> str:
+    """Return the next sequential iteration name (`iter_001`, `iter_002`, ...)."""
+    existing = list_iterations(base_dir)
+    if not existing:
+        return "iter_001"
+    last_num = int(_ITER_RE.match(existing[-1]).group(1))
+    return f"iter_{last_num + 1:03d}"
+
+
+def read_latest_iteration(base_dir: Path) -> str | None:
+    """Read `latest.json` pointer (falls back to highest `iter_NNN`)."""
+    lp = Path(base_dir) / "latest.json"
+    if lp.is_file():
+        try:
+            data = json.loads(lp.read_text(encoding="utf-8"))
+            it = str(data.get("iteration") or "").strip()
+            if it and (Path(base_dir) / "iterations" / it).is_dir():
+                return it
+        except Exception:
+            pass
+    existing = list_iterations(base_dir)
+    return existing[-1] if existing else None
+
+
+def write_latest_iteration(base_dir: Path, iteration: str) -> Path:
+    """Atomically update `<base_dir>/latest.json` (plain JSON, cloud-sync safe)."""
+    lp = Path(base_dir) / "latest.json"
+    payload = {
+        "iteration": str(iteration),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _atomic_write_text(lp, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return lp
+
+
+def map_store_paths(
+    map_id: int,
+    *,
+    iteration: str = "auto",
+    store_root: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve versioned raw-store directories for `map_<NNN>`.
+
+    `iteration`:
+      - `"auto"` / `"new"`: allocates the next `iter_NNN` directory
+      - `"latest"`: reuses `latest.json` (or allocates `iter_001` if none exists)
+      - explicit `"iter_001"` / `"v2"` etc.: uses that exact directory under `iterations/`
+    """
+    root = default_raw_store_root() if store_root is None else Path(store_root)
+    map_base = root / "maps" / f"map_{int(map_id):03d}"
+    inputs_dir = map_base / "inputs"
+    if iteration in ("auto", "new"):
+        iter_name = next_iteration_name(map_base)
+    elif iteration == "latest":
+        iter_name = read_latest_iteration(map_base) or "iter_001"
+    else:
+        iter_name = str(iteration).strip()
+    iter_dir = map_base / "iterations" / iter_name
+    return {
+        "store_root": root,
+        "map_base": map_base,
+        "inputs_dir": inputs_dir,
+        "iteration": iter_name,
+        "iter_dir": iter_dir,
+        "overview_dir": iter_dir / "overview",
+        "recipe_path": iter_dir / "recipe.json",
+        "ai_outputs_path": iter_dir / "ai_outputs.json",
+    }
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -109,12 +222,30 @@ def save_raw_output(
     store_root: Path | None = None,
     created_at: str | None = None,
     extra: dict[str, Any] | None = None,
+    iteration: str | None = None,
+    save_input_copy: bool = False,
 ) -> tuple[Path, Path]:
     """Archive a raw lossless PNG AI output and its `recipe.json` atomically.
 
+    When `iteration` is provided (`"auto"`, `"latest"`, or `"iter_NNN"`), writes into
+    `<asset_dir>/iterations/<iter_name>/` and updates `<asset_dir>/latest.json`.
+    When `save_input_copy=True` and `input_1x_path` exists, copies the input image into
+    `<asset_dir>/inputs/`.
+
     Returns `(png_path, recipe_path)`.
     """
-    dst_dir = asset_dir(category, asset_id, store_root=store_root)
+    base_dir = asset_dir(category, asset_id, store_root=store_root)
+    iter_name: str | None = None
+    if iteration is not None:
+        if iteration in ("auto", "new"):
+            iter_name = next_iteration_name(base_dir)
+        elif iteration == "latest":
+            iter_name = read_latest_iteration(base_dir) or "iter_001"
+        else:
+            iter_name = str(iteration).strip()
+        dst_dir = base_dir / "iterations" / iter_name
+    else:
+        dst_dir = base_dir
     dst_dir.mkdir(parents=True, exist_ok=True)
 
     if isinstance(image, (Path, str)):
@@ -123,10 +254,19 @@ def save_raw_output(
     else:
         img = image
 
-    if input_1x_sha256 is None and input_1x_path is not None:
+    archived_input_rel = ""
+    if input_1x_path is not None:
         p1 = Path(input_1x_path)
         if p1.is_file():
-            input_1x_sha256 = sha256_file(p1)
+            if input_1x_sha256 is None:
+                input_1x_sha256 = sha256_file(p1)
+            if save_input_copy:
+                in_dir = base_dir / "inputs"
+                in_dir.mkdir(parents=True, exist_ok=True)
+                in_dst = in_dir / p1.name
+                if not in_dst.is_file() or sha256_file(in_dst) != input_1x_sha256:
+                    shutil.copy2(p1, in_dst)
+                archived_input_rel = f"inputs/{p1.name}"
     if input_1x_sha256 is None:
         input_1x_sha256 = ""
 
@@ -150,6 +290,10 @@ def save_raw_output(
         "prompt_hash": prompt_hash,
         "created_at": created_at,
     }
+    if iter_name is not None:
+        recipe["iteration"] = iter_name
+    if archived_input_rel:
+        recipe["input_file"] = archived_input_rel
     if extra:
         for k, v in extra.items():
             if k not in recipe:
@@ -157,7 +301,32 @@ def save_raw_output(
 
     recipe_path = dst_dir / "recipe.json"
     _atomic_write_text(recipe_path, json.dumps(recipe, ensure_ascii=False, indent=2) + "\n")
+    if iter_name is not None:
+        write_latest_iteration(base_dir, iter_name)
     return png_path, recipe_path
+
+
+def _resolve_read_dir(
+    category: str,
+    asset_id: str | int,
+    *,
+    store_root: Path | None = None,
+    iteration: str | None = None,
+) -> Path:
+    base_dir = asset_dir(category, asset_id, store_root=store_root)
+    if iteration is not None:
+        if iteration == "latest":
+            it = read_latest_iteration(base_dir)
+            if it is not None:
+                return base_dir / "iterations" / it
+            return base_dir
+        return base_dir / "iterations" / str(iteration).strip()
+    if (base_dir / "recipe.json").is_file():
+        return base_dir
+    it = read_latest_iteration(base_dir)
+    if it is not None:
+        return base_dir / "iterations" / it
+    return base_dir
 
 
 def load_recipe(
@@ -165,8 +334,9 @@ def load_recipe(
     asset_id: str | int,
     *,
     store_root: Path | None = None,
+    iteration: str | None = None,
 ) -> dict[str, Any] | None:
-    rp = asset_dir(category, asset_id, store_root=store_root) / "recipe.json"
+    rp = _resolve_read_dir(category, asset_id, store_root=store_root, iteration=iteration) / "recipe.json"
     if not rp.is_file():
         return None
     return json.loads(rp.read_text(encoding="utf-8"))
@@ -178,12 +348,15 @@ def has_raw_output(
     *,
     filename: str | None = None,
     store_root: Path | None = None,
+    iteration: str | None = None,
 ) -> bool:
-    recipe = load_recipe(category, asset_id, store_root=store_root)
-    if not recipe:
+    d = _resolve_read_dir(category, asset_id, store_root=store_root, iteration=iteration)
+    rp = d / "recipe.json"
+    if not rp.is_file():
         return False
+    recipe = json.loads(rp.read_text(encoding="utf-8"))
     fname = filename or str(recipe.get("raw_file") or "raw_ai.png")
-    return (asset_dir(category, asset_id, store_root=store_root) / fname).is_file()
+    return (d / fname).is_file()
 
 
 def load_raw_output(
@@ -192,9 +365,10 @@ def load_raw_output(
     *,
     filename: str | None = None,
     store_root: Path | None = None,
+    iteration: str | None = None,
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Load archived lossless PNG and its `recipe.json`."""
-    d = asset_dir(category, asset_id, store_root=store_root)
+    d = _resolve_read_dir(category, asset_id, store_root=store_root, iteration=iteration)
     recipe_path = d / "recipe.json"
     if not recipe_path.is_file():
         raise FileNotFoundError(f"Missing raw_store recipe: {recipe_path}")

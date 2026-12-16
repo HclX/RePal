@@ -18,8 +18,20 @@ cross-tile seams, using only public Antigravity built-in `generate_image`
 - **No `GEMINI_API_KEY` or cloud billing required.**
 - **No per-map custom scripts:** per-map biome hints and defaults live
   declaratively in [`tools/map_remaster_recipes.yaml`](../../../tools/map_remaster_recipes.yaml).
-- **100% checkpointed:** every generated image is saved to `<work_dir>/ai_outputs.json`
-  so runs can resume cleanly after rate limits or surgical tile re-rolls.
+- **Versioned raw-store archiving (Google Drive / `rclone` ready):** inputs, per-iteration AI outputs, `recipe.json`, and overviews are stored directly under `$REPAL_RAW_DIR` (or sibling `../RePal_Raw` if present, fallback `.raw_store`) with zero symlinks:
+  ```text
+  RePal_Raw/
+    maps/map_<NNN>/
+      inputs/                  # 1x prepared patches, manifest_todo.json, old_stitched.png
+      iterations/
+        iter_001/
+          recipe.json          # full provenance (scene, style, prompt_hint, parent_iteration, QC)
+          ai_outputs.json      # portable relative filenames
+          *_ai.jpg             # generated Stage-1 & Stage-2 outputs
+          overview/            # stitched triptych & 1:1 zoom crops
+      latest.json              # active iteration pointer
+  ```
+- **100% checkpointed:** every generated image is saved immediately into `iterations/iter_NNN/ai_outputs.json` so runs can resume cleanly after rate limits or branch into `iter_002` (`iteration="new"`, `from_iteration="iter_001"`) for surgical tile re-rolls.
 
 ## Prerequisites
 

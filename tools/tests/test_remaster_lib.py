@@ -623,6 +623,47 @@ class TestRawStoreAndMetadata(unittest.TestCase):
             self.assertTrue(recipe["created_at"])
             self.assertTrue(raw_store.verify_recipe_input(recipe, inp))
 
+    def test_raw_store_versioned_iterations_and_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "RePal_Raw"
+            inp = Path(td) / "mgo_002_1x.webp"
+            Image.new("RGBA", (16, 16), (10, 20, 30, 255)).save(inp, format="WEBP", lossless=True)
+            im1 = Image.new("RGB", (32, 32), (10, 10, 10))
+            im2 = Image.new("RGB", (32, 32), (99, 88, 77))
+
+            p1, r1 = raw_store.save_raw_output(
+                "mgo", 2, im1, input_1x_path=inp, store_root=root,
+                iteration="auto", save_input_copy=True, model="v1",
+            )
+            p2, r2 = raw_store.save_raw_output(
+                "mgo", 2, im2, input_1x_path=inp, store_root=root,
+                iteration="auto", save_input_copy=True, model="v2",
+            )
+            self.assertIn("iterations/iter_001", str(p1))
+            self.assertIn("iterations/iter_002", str(p2))
+            self.assertTrue((root / "mgo" / "002" / "inputs" / "mgo_002_1x.webp").is_file())
+            self.assertEqual(raw_store.list_iterations(root / "mgo" / "002"), ["iter_001", "iter_002"])
+            self.assertEqual(raw_store.read_latest_iteration(root / "mgo" / "002"), "iter_002")
+
+            loaded_latest, rec_latest = raw_store.load_raw_output("mgo", 2, store_root=root)
+            self.assertEqual(loaded_latest.getpixel((0, 0)), (99, 88, 77))
+            self.assertEqual(rec_latest["iteration"], "iter_002")
+            self.assertEqual(rec_latest["input_file"], "inputs/mgo_002_1x.webp")
+
+            loaded_v1, rec_v1 = raw_store.load_raw_output("mgo", 2, store_root=root, iteration="iter_001")
+            self.assertEqual(loaded_v1.getpixel((0, 0)), (10, 10, 10))
+            self.assertEqual(rec_v1["model"], "v1")
+
+            mp1 = raw_store.map_store_paths(6, iteration="auto", store_root=root)
+            self.assertEqual(mp1["iteration"], "iter_001")
+            self.assertEqual(mp1["inputs_dir"], root / "maps" / "map_006" / "inputs")
+            mp1["iter_dir"].mkdir(parents=True, exist_ok=True)
+            raw_store.write_latest_iteration(mp1["map_base"], "iter_001")
+            mp2 = raw_store.map_store_paths(6, iteration="auto", store_root=root)
+            self.assertEqual(mp2["iteration"], "iter_002")
+            mp_lat = raw_store.map_store_paths(6, iteration="latest", store_root=root)
+            self.assertEqual(mp_lat["iteration"], "iter_001")
+
     def test_update_atlas_metadata_and_shadow_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             mp = Path(td) / "mgo_259.json"

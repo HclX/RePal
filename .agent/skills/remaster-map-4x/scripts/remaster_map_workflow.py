@@ -4,12 +4,23 @@ Uses only public Antigravity `generate_image` (via `image-generator` subagent)
 and deterministic `RePal/tools/track_b_pipeline.py` + `render_map_overview.py`
 CLI commands. Contains zero hardcoded user paths or external API dependencies.
 
-Supports both single-map mode (`map_id` + `work_dir` in `args`) and multi-map
-batch mode (`maps: [{map_id, scene_id, work_dir, old_stitched?}, ...]`) so an
-entire level can be approved and executed in one checkpointed run.
+Versioned Raw-Store Layout (default when `work_dir` is omitted or `raw_store` is set):
+    <raw_store>/maps/map_<NNN>/
+      inputs/                   # 1x / prepared input patches, manifest_todo.json, old_stitched.png
+      iterations/
+        iter_001/
+          recipe.json           # full provenance (scene, style, prompt_hint, parent_iter, timestamps, QC)
+          ai_outputs.json       # portable relative filenames inside iter_001
+          *_ai.jpg              # generated Stage-1 & Stage-2 AI outputs
+          overview/             # stitched triptych + 1:1 zoom crops for this iteration
+      latest.json               # plain JSON pointer (Google Drive / rclone safe)
+
+Supports both single-map mode (`map_id` in `args`) and multi-map batch mode
+(`maps: [{map_id, scene_id, ...}, ...]`).
 """
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -18,7 +29,10 @@ import subprocess
 import time
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None
 
 
 def _resolve_repal_root() -> Path:
@@ -37,6 +51,7 @@ REPAL_ROOT = _resolve_repal_root()
 PIPELINE_PY = REPAL_ROOT / "tools" / "track_b_pipeline.py"
 OVERVIEW_PY = REPAL_ROOT / "tools" / "render_map_overview.py"
 DEFAULT_RECIPE = REPAL_ROOT / "tools" / "map_remaster_recipes.yaml"
+_ITER_RE = re.compile(r"^iter_(\d+)$")
 
 RESULT_SCHEMA = {
     "type": "object",
@@ -48,6 +63,66 @@ RESULT_SCHEMA = {
 }
 
 
+def _resolve_raw_store(cfg: dict) -> Path:
+    raw_arg = cfg.get("raw_store") or args.get("raw_store")
+    if raw_arg:
+        return Path(str(raw_arg)).expanduser().resolve()
+    env_dir = os.environ.get("REPAL_RAW_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    sibling = REPAL_ROOT.parent / "RePal_Raw"
+    if sibling.is_dir():
+        return sibling
+    return REPAL_ROOT / ".raw_store"
+
+
+def _list_iterations(map_base: Path) -> list[str]:
+    iters_root = map_base / "iterations"
+    if not iters_root.is_dir():
+        return []
+    found: list[tuple[int, str]] = []
+    for child in iters_root.iterdir():
+        if child.is_dir():
+            m = _ITER_RE.match(child.name)
+            if m:
+                found.append((int(m.group(1)), child.name))
+    found.sort(key=lambda x: x[0])
+    return [name for _, name in found]
+
+
+def _next_iteration_name(map_base: Path) -> str:
+    existing = _list_iterations(map_base)
+    if not existing:
+        return "iter_001"
+    last_num = int(_ITER_RE.match(existing[-1]).group(1))
+    return f"iter_{last_num + 1:03d}"
+
+
+def _read_latest_iteration(map_base: Path) -> str | None:
+    lp = map_base / "latest.json"
+    if lp.is_file():
+        try:
+            it = str(json.loads(lp.read_text(encoding="utf-8")).get("iteration") or "").strip()
+            if it and (map_base / "iterations" / it).is_dir():
+                return it
+        except Exception:
+            pass
+    existing = _list_iterations(map_base)
+    return existing[-1] if existing else None
+
+
+def _write_latest_iteration(map_base: Path, iter_name: str) -> None:
+    lp = map_base / "latest.json"
+    lp.write_text(
+        json.dumps(
+            {"iteration": iter_name, "updated_at": datetime.now(timezone.utc).isoformat()},
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n",
+        encoding="utf-8",
+    )
+
+
 def _candidate_search_dirs() -> list[Path]:
     dirs: list[Path] = []
     for raw in args.get("search_dirs") or []:
@@ -57,6 +132,7 @@ def _candidate_search_dirs() -> list[Path]:
     for root in (
         Path.home() / ".gemini" / "jetski" / "brain",
         Path.home() / ".gemini" / "antigravity" / "brain",
+        Path.home() / ".gemini" / "antigravity-cli" / "brain",
         Path(os.environ["ANTIGRAVITY_BRAIN_DIR"]) if os.environ.get("ANTIGRAVITY_BRAIN_DIR") else None,
     ):
         if root is not None and root.is_dir():
@@ -96,7 +172,7 @@ def find_generated_file(returned_path: str, image_name: str, since_ts: float) ->
 
 def load_recipe(map_id: int, recipe_path: Path) -> dict:
     rec: dict = {}
-    if recipe_path.is_file():
+    if yaml is not None and recipe_path.is_file():
         raw = yaml.safe_load(recipe_path.read_text(encoding="utf-8")) or {}
         rec.update(raw.get("defaults") or {})
         maps_tbl = raw.get("maps") or {}
@@ -108,9 +184,6 @@ def load_recipe(map_id: int, recipe_path: Path) -> dict:
 
 async def run_one_map(cfg: dict) -> dict:
     map_id = int(cfg["map_id"])
-    work_dir = Path(cfg["work_dir"]).expanduser().resolve()
-    work_dir.mkdir(parents=True, exist_ok=True)
-
     rpath = Path(cfg["recipe_path"]).expanduser().resolve() if cfg.get("recipe_path") else DEFAULT_RECIPE
     recipe = load_recipe(map_id, rpath)
     scene_id = int(cfg.get("scene_id") or recipe.get("scene_id") or 0)
@@ -119,11 +192,52 @@ async def run_one_map(cfg: dict) -> dict:
     pause_s = float(cfg.get("pause_s", args.get("pause_s", recipe.get("pause_s", 3.0))))
     only_globals = list(cfg.get("global_keys") or [])
     only_patches = list(cfg.get("patch_keys") or [])
-    auto_prepare = bool(cfg.get("auto_prepare", args.get("auto_prepare", False)))
+    auto_prepare = bool(cfg.get("auto_prepare", args.get("auto_prepare", True)))
     auto_bake = bool(cfg.get("auto_bake", args.get("auto_bake", False)))
     auto_overview = bool(cfg.get("auto_overview", args.get("auto_overview", False)))
-    overview_dir = Path(cfg.get("overview_dir") or args.get("overview_dir") or work_dir).expanduser().resolve()
+    auto_backup = bool(cfg.get("auto_backup", args.get("auto_backup", True)))
 
+    # Resolve storage layout: versioned raw_store (default) vs legacy flat work_dir
+    use_versioned = bool(cfg.get("raw_store") or args.get("raw_store") or not cfg.get("work_dir"))
+    iter_name: str | None = None
+    parent_iter = str(cfg.get("from_iteration") or args.get("from_iteration") or "").strip() or None
+
+    if use_versioned:
+        raw_root = _resolve_raw_store(cfg)
+        map_base = raw_root / "maps" / f"map_{map_id:03d}"
+        work_dir = map_base / "inputs"
+        iter_spec = str(cfg.get("iteration") or args.get("iteration") or "latest").strip()
+        if iter_spec in ("new", "auto"):
+            iter_name = _next_iteration_name(map_base)
+        elif iter_spec == "latest":
+            iter_name = _read_latest_iteration(map_base) or "iter_001"
+        else:
+            iter_name = iter_spec
+        out_dir = map_base / "iterations" / iter_name
+        overview_dir = Path(cfg.get("overview_dir") or args.get("overview_dir") or (out_dir / "overview")).expanduser().resolve()
+        work_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_latest_iteration(map_base, iter_name)
+    else:
+        map_base = None
+        work_dir = Path(cfg["work_dir"]).expanduser().resolve()
+        out_dir = work_dir
+        overview_dir = Path(cfg.get("overview_dir") or args.get("overview_dir") or work_dir).expanduser().resolve()
+        work_dir.mkdir(parents=True, exist_ok=True)
+
+    # Optional BEFORE backup saved directly into inputs/old_stitched.png
+    old_stitched_p = Path(cfg["old_stitched"]).expanduser().resolve() if cfg.get("old_stitched") else (work_dir / "old_stitched.png")
+    if auto_backup and not old_stitched_p.is_file():
+        cp_b = subprocess.run(
+            ["python3", str(OVERVIEW_PY), "backup", "--map", str(map_id), "--out", str(old_stitched_p)],
+            cwd=str(REPAL_ROOT), capture_output=True, text=True,
+        )
+        if cp_b.returncode == 0:
+            log(f"[BACKUP] Saved {old_stitched_p}")
+        else:
+            log(f"[WARN] backup map_{map_id:03d} skipped: {cp_b.stderr.strip()}")
+
+    # Prepare Stage-1 / Stage-2 inputs directly inside inputs/
     manifest_p = work_dir / "manifest_todo.json"
     if auto_prepare and not manifest_p.is_file():
         if scene_id <= 0:
@@ -140,11 +254,79 @@ async def run_one_map(cfg: dict) -> dict:
             raise RuntimeError(f"prepare map_{map_id:03d} failed:\n{cp.stdout}\n{cp.stderr}")
 
     manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {"items": []}
-    ai_out_p = work_dir / "ai_outputs.json"
-    ai_outputs = json.loads(ai_out_p.read_text(encoding="utf-8")) if ai_out_p.is_file() else {}
+
+    # Load (or seed from parent_iter) iteration outputs; keep portable ai_outputs.json in out_dir
+    # and active runtime ai_outputs.json (with resolved paths) in work_dir for track_b_pipeline.py
+    iter_ai_out_p = out_dir / "ai_outputs.json"
+    work_ai_out_p = work_dir / "ai_outputs.json"
+
+    def _load_portable_ai(p: Path, base: Path) -> dict[str, str]:
+        if not p.is_file():
+            return {}
+        raw_map = json.loads(p.read_text(encoding="utf-8"))
+        resolved: dict[str, str] = {}
+        for k, v in raw_map.items():
+            vp = Path(v)
+            if not vp.is_absolute():
+                vp = base / vp
+            if vp.is_file():
+                resolved[k] = str(vp.resolve())
+        return resolved
+
+    ai_outputs = _load_portable_ai(iter_ai_out_p, out_dir)
+    if use_versioned and parent_iter and map_base is not None:
+        parent_dir = map_base / "iterations" / parent_iter
+        parent_ai = _load_portable_ai(parent_dir / "ai_outputs.json", parent_dir)
+        reroll_set = set(only_globals) | set(only_patches)
+        inherited = 0
+        for k, src_str in parent_ai.items():
+            if k in reroll_set or k in ai_outputs:
+                continue
+            src_p = Path(src_str)
+            dst_p = out_dir / src_p.name
+            if not dst_p.is_file():
+                shutil.copy2(src_p, dst_p)
+            ai_outputs[k] = str(dst_p.resolve())
+            inherited += 1
+        if inherited:
+            log(f"[INHERIT] Copied {inherited} unchanged tiles from {parent_iter} -> {iter_name}")
+
+    def _sync_ai_outputs() -> None:
+        portable = {k: Path(v).name for k, v in ai_outputs.items()}
+        iter_ai_out_p.write_text(json.dumps(portable, indent=2) + "\n", encoding="utf-8")
+        if work_ai_out_p != iter_ai_out_p:
+            work_ai_out_p.write_text(json.dumps(ai_outputs, indent=2) + "\n", encoding="utf-8")
+
+    _sync_ai_outputs()
+
+    # Save / update iteration recipe.json
+    recipe_record = {
+        "map_id": map_id,
+        "scene_id": scene_id,
+        "iteration": iter_name or "flat",
+        "parent_iteration": parent_iter,
+        "style": style,
+        "native_4x": True,
+        "chained": True,
+        "prompt_hint": prompt_hint,
+        "pause_s": pause_s,
+        "only_globals": only_globals,
+        "only_patches": only_patches,
+        "inputs_dir": "../inputs" if use_versioned else ".",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    iter_recipe_p = out_dir / "recipe.json"
+    if iter_recipe_p.is_file():
+        try:
+            prev_rec = json.loads(iter_recipe_p.read_text(encoding="utf-8"))
+            if prev_rec.get("created_at"):
+                recipe_record["created_at"] = prev_rec["created_at"]
+        except Exception:
+            pass
+    iter_recipe_p.write_text(json.dumps(recipe_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     async def generate_one(key: str, image_paths: list[str], prompt_text: str, role_label: str) -> Path:
-        dst = work_dir / f"{key}_ai.jpg"
+        dst = out_dir / f"{key}_ai.jpg"
         if key in ai_outputs and Path(ai_outputs[key]).is_file():
             log(f"[SKIP] {key} already generated")
             return Path(ai_outputs[key])
@@ -175,8 +357,8 @@ async def run_one_map(cfg: dict) -> dict:
             found = find_generated_file(saved_str, img_name, t0)
             if found is not None and found.stat().st_size > 4096:
                 shutil.copy2(found, dst)
-                ai_outputs[key] = str(dst)
-                ai_out_p.write_text(json.dumps(ai_outputs, indent=2), encoding="utf-8")
+                ai_outputs[key] = str(dst.resolve())
+                _sync_ai_outputs()
                 log(f"[OK] {key} -> {dst.name} ({dst.stat().st_size // 1024} KB)")
                 return dst
             last_err = f"attempt {attempt}: status={status_str!r}, saved={saved_str!r}"
@@ -212,7 +394,7 @@ async def run_one_map(cfg: dict) -> dict:
         ]
 
     if stage1_items:
-        phase(f"Map {map_id:03d} Stage 1 Global Anchors ({len(stage1_items)})")
+        phase(f"Map {map_id:03d} ({iter_name or 'flat'}) Stage 1 Global Anchors ({len(stage1_items)})")
         first_global_dst: Path | None = None
         for idx, it in enumerate(stage1_items, 1):
             key = it["key"]
@@ -233,7 +415,7 @@ async def run_one_map(cfg: dict) -> dict:
                 await asyncio.sleep(pause_s)
 
     if stage2_items:
-        phase(f"Map {map_id:03d} Stage 2 Chained Native-4x Tiles ({len(stage2_items)})")
+        phase(f"Map {map_id:03d} ({iter_name or 'flat'}) Stage 2 Chained Native-4x Tiles ({len(stage2_items)})")
         for idx, it in enumerate(stage2_items, 1):
             key = it["key"]
             if key in ai_outputs and Path(ai_outputs[key]).is_file():
@@ -287,27 +469,38 @@ async def run_one_map(cfg: dict) -> dict:
         out_full = overview_dir / f"map{map_id:03d}_new_stitched_full.png"
         out_crops = overview_dir / f"map{map_id:03d}_zoom_crops.png"
         cmd_t = ["python3", str(OVERVIEW_PY), "triptych", "--map", str(map_id), "--out", str(out_tri), "--out-full", str(out_full)]
-        old_p = cfg.get("old_stitched")
-        if old_p and Path(old_p).expanduser().is_file():
-            cmd_t.extend(["--old", str(Path(old_p).expanduser().resolve())])
+        if old_stitched_p.is_file():
+            cmd_t.extend(["--old", str(old_stitched_p)])
         cp_t = subprocess.run(cmd_t, cwd=str(REPAL_ROOT), capture_output=True, text=True)
         if cp_t.returncode == 0:
             overview_path = str(out_tri)
             cmd_c = ["python3", str(OVERVIEW_PY), "crops", "--new", str(out_full), "--out", str(out_crops)]
-            if old_p and Path(old_p).expanduser().is_file():
-                cmd_c.extend(["--old", str(Path(old_p).expanduser().resolve())])
+            if old_stitched_p.is_file():
+                cmd_c.extend(["--old", str(old_stitched_p)])
             subprocess.run(cmd_c, cwd=str(REPAL_ROOT), capture_output=True, text=True)
             log(f"[OVERVIEW] {out_tri.name}")
         else:
             log(f"[WARN] overview map_{map_id:03d} failed: {cp_t.stderr.strip()}")
 
+    recipe_record.update({
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_count": len(ai_outputs),
+        "bake_ok": bake_ok,
+        "overview_dir": "overview" if overview_path else "",
+    })
+    iter_recipe_p.write_text(json.dumps(recipe_record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     return {
         "map_id": map_id,
         "scene_id": scene_id,
+        "iteration": iter_name or "flat",
+        "inputs_dir": str(work_dir),
+        "iter_dir": str(out_dir),
+        "recipe_path": str(iter_recipe_p),
         "generated": len(ai_outputs),
         "bake_ok": bake_ok,
         "overview": overview_path,
-        "ai_outputs": str(ai_out_p),
+        "ai_outputs": str(iter_ai_out_p),
         "bake_tail": bake_msg.splitlines()[-3:] if bake_msg else [],
     }
 
