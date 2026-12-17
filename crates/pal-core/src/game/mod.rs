@@ -386,11 +386,12 @@ impl Game {
                 grid.set_blocked(59, 126, 0, true);
                 grid.set_blocked(59, 127, 0, true);
             }
-            // Scene #150/#161 (锁妖塔外·铁链桥一): NE snow-cliff edge leaking onto cloud void at (1184, 544..576) (#49)
-            // and 2nd snow-cliff 1-tile chasm gap at (36, 66, 0) = (1152, 1056).
-            // Note: (21, 53, 1) = (688, 856) is the legitimate 1-tile iron chain bridge and must stay open.
+            // Scene #150/#161 (锁妖塔外·铁链桥一): NE snow-cliff edge leaking onto cloud void at (1184, 544..576) (#49),
+            // 2nd snow-cliff 1-tile chasm gap at (36, 66, 0) = (1152, 1056), and the 1-tile floating cloud-strip
+            // mouth between the two east chains at (40, 62, 0) = (1280, 992) leading to the cliff foot (1472, 896) (#99).
+            // Note: (21, 53, 1) = (688, 856) and both east chains remain open.
             137 => {
-                for (tx, ty, h) in [(37, 34, 0), (37, 35, 0), (37, 36, 0), (36, 66, 0)] {
+                for (tx, ty, h) in [(37, 34, 0), (37, 35, 0), (37, 36, 0), (36, 66, 0), (40, 62, 0)] {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }

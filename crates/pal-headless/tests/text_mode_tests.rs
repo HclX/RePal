@@ -3661,4 +3661,33 @@ fn text_mode_issue_97_nonvoid_map_wall_hole_patches() {
         assert_eq!(edge_hits, 0, "map_170 must not leak to map edge");
         assert!(reach.len() <= 700, "map_170 reach {} > 700", reach.len());
     }
+
+    // 4. S#161 map_137 (锁妖塔外·铁链桥一, #99): seal floating cloud-strip mouth (40, 62, 0) = (1280, 992)
+    // while keeping both east iron chains and the path to exit ev#2792 (1792, 928) open.
+    let tp161 = dbg_engine.execute_sync(&mut host, "/tp 161 1184 992", false);
+    assert_eq!(tp161.response["ok"], true, "/tp 161 failed: {}", tp161.response);
+    {
+        let grid = host.runtime().game.as_ref().unwrap().base_grid();
+        assert!(
+            grid.is_blocked(40, 62, 0),
+            "map_137 cloud-strip mouth (40,62,0) must be blocked (#99)"
+        );
+        let reach = bfs_grid(
+            grid,
+            world_to_half_tile(1184, 992),
+            &[(400, 1768, 80), (1792, 928, 48)],
+        );
+        assert!(
+            !reach.contains(&world_to_half_tile(1472, 896)),
+            "dead-end cloud cliff foot (1472,896) must be unreachable"
+        );
+        assert!(
+            reach.contains(&world_to_half_tile(1504, 848)),
+            "NE high snow platform via upper chain must remain reachable"
+        );
+        assert!(
+            reach.contains(&world_to_half_tile(1552, 896)),
+            "small round platform via lower chain must remain reachable"
+        );
+    }
 }

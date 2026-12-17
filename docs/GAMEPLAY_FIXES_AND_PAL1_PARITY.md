@@ -22,7 +22,7 @@ This document records verified root causes and authentic 1995 DOS PAL1 / SDLPAL 
        - `(24, 11, 1)` = `(784, 184)` — sealed 4,697 leaked exterior water tiles (`#41`).
        - `(33, 43, 0)` = `(1056, 688)` — sealed 68 leaked interior pond tiles (`#44`, SE stone-ring gap allowing walking onto `(896, 656)`).
      - **Map 125** (Scene #57 玉佛寺·遗址林间空地, `#49`): `(59,126,0)`, `(59,127,0)` = `(1888, 2016..2032)` — sealed SE border 2-tile void leak.
-     - **Map 137** (Scene #150/#161 锁妖塔外·铁链桥一, `#49`): `(37,34,0)`, `(37,35,0)`, `(37,36,0)` = `(1184, 544..576)` (NE snow-cliff cloud void leak) and `(36,66,0)` = `(1152, 1056)` (2nd snow-cliff 1-tile chasm gap), while preserving the legitimate iron chain bridge `(21,53,1)` = `(688, 856)`.
+     - **Map 137** (Scene #150/#161 锁妖塔外·铁链桥一, `#49`, `#99`): `(37,34,0)`, `(37,35,0)`, `(37,36,0)` = `(1184, 544..576)` (NE snow-cliff cloud void leak), `(36,66,0)` = `(1152, 1056)` (2nd snow-cliff 1-tile chasm gap), and `(40,62,0)` = `(1280, 992)` (1-tile floating cloud-strip mouth between the two east chains leading to dead-end cliff foot `(1472, 896)`), while preserving the legitimate iron chain bridges (`(21,53,1)` and both east chains).
      - **Map 138** (Scene #162 锁妖塔外·铁链桥二): `(33,32,0)` = `(1056, 512)` — sealed main iron chain SW-side 1-tile cloud gap while preserving chain tile `(33,31,1)`.
      - **Map 146** (Scene #148 锁妖塔·五层 坛中妖怪): `(43,48,1)` = `(1392, 776)` — sealed SE outer stone wall base 1-tile gap leaking 11,641 exterior blood-sea tiles (`14,786 → 3,145`).
      - **Map 148** (Scene #168 锁妖塔·八层): `(40,48,0)` = `(1280, 768)` — sealed central temple courtyard SE cliff-edge 1-tile gap while preserving chain tile `(29,54,1)`.
