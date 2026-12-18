@@ -12,7 +12,7 @@ mod opcodes_rpg;
 use super::world::{CounterKey, DialogueStyle};
 use super::{ms_to_ticks, BattleOutcome, Game, HostCmd, HostReply, FRAME_TICKS};
 use crate::isometric::direction_between;
-use crate::npc_ai::{is_world_blocked, npc_advance_walk, npc_monster_step, npc_walk_dir, NpcWalkOutcome};
+use crate::npc_ai::{is_world_blocked, npc_monster_step, npc_walk_dir, npc_walk_to_step, NpcWalkOutcome};
 use crate::script::{opcode_name, Instr, LabelId, Program, ScriptPos, NO_LABEL};
 use std::collections::VecDeque;
 
@@ -588,13 +588,12 @@ impl Game {
                     finished
                 }
             }
-            Wait::WalkNpc { ev, gx, gy, spd, interval, leg_key, iter, stall_iters, cd } => {
+            Wait::WalkNpc { ev, gx, gy, spd, interval, leg_key: _, iter, stall_iters, cd } => {
                 if *cd > 0 && (!consume || { *cd -= 1; *cd > 0 }) {
                     false
                 } else {
                     let ev_id = *ev;
-                    self.sync_obstacles(ev_id);
-                    let r = self.npc_walk_step(ev_id, *gx, *gy, *spd, *leg_key);
+                    let r = self.npc_walk_step(ev_id, *gx, *gy, *spd);
                     *iter += 1;
                     if r == 2 {
                         *stall_iters += 1;

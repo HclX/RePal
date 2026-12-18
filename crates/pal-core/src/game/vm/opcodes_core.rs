@@ -652,19 +652,20 @@ impl Game {
                     return Flow::Next;
                 }
                 let (tx, ty, th) = (a[off], a[off + 1], a[off + 2]);
-                self.sync_obstacles(id);
                 let gx = tx * 32 + th * 16;
                 let gy = ty * 16 + th * 8;
-                // Authentic SDLPAL `script.c` (`PAL_NPCWalkTo`, `sqrt(5)*iSpeed` px/step):
-                // - 0x0011 (`npc_walk_to_slow`): iSpeed=2 (~4.5 px), odd/even half-rate (200 ms)
-                // - 0x0010 (`npc_walk_to`):      iSpeed=3 (~6.7 px), every frame (100 ms)
-                // - 0x007C (`npc_walk_to_2`):    iSpeed=4 (~8.9 px), odd/even half-rate (200 ms)
-                // - 0x0082 (`npc_walk_to_fast_2`): iSpeed=8 (~17.9 px), every frame (100 ms)
+                // Authentic SDLPAL `script.c:31-98` (`PAL_NPCWalkTo`) + `scene.c:857-909`
+                // (`PAL_NPCWalkOneStep`), stepping straight by `(±2*iSpeed, ±iSpeed)` with no
+                // obstacle checks or A* detours (#84):
+                // - 0x0011 (`npc_walk_to_slow`):   iSpeed=2, odd/even half-rate (200 ms)
+                // - 0x0010 (`npc_walk_to`):        iSpeed=3, every frame (100 ms)
+                // - 0x007C (`npc_walk_to_2`):      iSpeed=4, odd/even half-rate (200 ms)
+                // - 0x0082 (`npc_walk_to_fast_2`): iSpeed=8, every frame (100 ms)
                 let (spd, half_rate) = match name {
-                    "npc_walk_to_slow" => (4, true),
-                    "npc_walk_to" => (7, false),
-                    "npc_walk_to_2" => (9, true),
-                    _ => (18, false),
+                    "npc_walk_to_slow" => (2, true),
+                    "npc_walk_to" => (3, false),
+                    "npc_walk_to_2" => (4, true),
+                    _ => (8, false),
                 };
                 let key_str = format!("{}:{}:{gx},{gy}", self.prog.label_name(cur.label), cur.idx);
                 let leg_key = fnv_leg_key(&key_str);
@@ -675,7 +676,7 @@ impl Game {
                         self.update_caller(caller, cur);
                         return Flow::End(true);
                     }
-                    let r = self.npc_walk_step(id, gx, gy, spd, leg_key);
+                    let r = self.npc_walk_step(id, gx, gy, spd);
                     if r == 1 {
                         self.clear_walk_state(id);
                         if initial > 0.0 {
