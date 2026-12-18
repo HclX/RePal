@@ -204,7 +204,7 @@ pub(crate) struct DesktopApp {
     last_thought_gen: u64,
     last_thought_at: Option<Instant>,
     pub(crate) file_picker_rx: Option<Receiver<Option<PathBuf>>>,
-    pub(crate) bug_report_rx: Option<Receiver<Result<String, String>>>,
+    pub(crate) bug_report_rx: Option<Receiver<Result<String, os_bridge::GhIssueError>>>,
     update_rx: Option<Receiver<updater::UpdateMsg>>,
     pending_update: Option<updater::AvailableUpdate>,
     /// Rolling live-session replay checkpoint state (#37): periodically flushes the active

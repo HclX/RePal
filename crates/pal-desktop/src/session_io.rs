@@ -3,6 +3,7 @@
 
 use crate::os_bridge::{
     open_folder_in_os, run_os_file_picker, sanitize_local_path_for_issue, spawn_gh_issue_create,
+    GhIssueError,
 };
 use crate::replay_ui::{encode_fb_png, CoreReplayPlayer, ReplayHudHit};
 use crate::saves::UserConfig;
@@ -189,7 +190,7 @@ impl DesktopApp {
             Some(desc) => format!("Bug Report: {} (Scene #{scene_id})", desc.trim()),
             None => format!("Desktop Bug Report: Scene #{scene_id} (tick {tick})"),
         };
-        let state_pretty = serde_json::to_string_pretty(&state_json).unwrap_or_default();
+        let state_snapshot = format_bug_report_state_snapshot(&state_json);
         let repal_display = sanitize_local_path_for_issue(&repal_path);
         let taint_line = if tainted_by_debug {
             "- **Tainted by Debug**: `true` (debug/cheat commands were used in this session)\n"
@@ -206,7 +207,7 @@ impl DesktopApp {
              <details>\n<summary>Canonical State Snapshot</summary>\n\n```json\n{}\n```\n</details>",
             std::env::consts::OS,
             std::env::consts::ARCH,
-            state_pretty,
+            state_snapshot,
         );
         self.bug_report_rx = Some(spawn_gh_issue_create(title, body, saved_png));
         Some(repal_path)
@@ -747,18 +748,73 @@ impl DesktopApp {
                         };
                         rt.show_toast(msg, 220);
                     }
-                    Err(_) => {
+                    Err(GhIssueError::NotFound) => {
+                        let msg = match rt.ui.lang {
+                            pal_core::Language::En => "Saved locally (gh CLI not installed)",
+                            pal_core::Language::ZhHans => "已保存本地诊断包 (未安装 gh CLI)",
+                            pal_core::Language::ZhHant => "已儲存本機診斷包 (未安裝 gh CLI)",
+                        };
+                        rt.show_toast(msg, 180);
+                    }
+                    Err(GhIssueError::NotLoggedIn) => {
                         let msg = match rt.ui.lang {
                             pal_core::Language::En => "Saved locally (gh CLI not logged in)",
                             pal_core::Language::ZhHans => "已保存本地诊断包 (未检测到 gh 登录)",
                             pal_core::Language::ZhHant => "已儲存本機診斷包 (未偵測到 gh 登入)",
                         };
-                        rt.show_toast(msg, 160);
+                        rt.show_toast(msg, 180);
+                    }
+                    Err(GhIssueError::Failed(reason)) => {
+                        let msg = match rt.ui.lang {
+                            pal_core::Language::En => format!("Saved locally (gh failed: {reason})"),
+                            pal_core::Language::ZhHans => format!("已保存本地诊断包 (gh 提交失败：{reason})"),
+                            pal_core::Language::ZhHant => format!("已儲存本機診斷包 (gh 提交失敗：{reason})"),
+                        };
+                        rt.show_toast(msg, 220);
                     }
                 }
             }
         }
     }
+}
+
+/// Format `state_json` for the GitHub issue body without exceeding GitHub's 65,536-char hard cap
+/// (leaving headroom for metadata and `--attach` markdown URLs). The complete untruncated snapshot
+/// is always stored inside the local `.repal.gz` archive (#95).
+pub(crate) fn format_bug_report_state_snapshot(state_json: &serde_json::Value) -> String {
+    const SOFT_BUDGET: usize = 48_000;
+    const HARD_LIMIT: usize = 56_000;
+    let compact = serde_json::to_string(state_json).unwrap_or_default();
+    if compact.len() <= SOFT_BUDGET {
+        return compact;
+    }
+    let mut trimmed = state_json.clone();
+    if let Some(obj) = trimmed.as_object_mut() {
+        if let Some(dirty) = obj.remove("dirtyEvents") {
+            let count = dirty
+                .as_object()
+                .map(|m| m.len())
+                .or_else(|| dirty.as_array().map(|a| a.len()))
+                .unwrap_or(0);
+            obj.insert("dirtyEventsOmittedCount".to_string(), serde_json::json!(count));
+            obj.insert(
+                "dirtyEventsNote".to_string(),
+                serde_json::json!("omitted to fit GitHub issue body limit; see local .repal.gz"),
+            );
+        }
+    }
+    let compact_trimmed = serde_json::to_string(&trimmed).unwrap_or_default();
+    if compact_trimmed.len() <= HARD_LIMIT {
+        return compact_trimmed;
+    }
+    let mut end = HARD_LIMIT;
+    while end > 0 && !compact_trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n/* truncated to fit GitHub issue body limit; see local .repal.gz */",
+        &compact_trimmed[..end]
+    )
 }
 
 /// Bucket desktop user replays under `<user_dir>/replays/v<version>` so recordings
@@ -1079,5 +1135,35 @@ quit
         assert_eq!(load_or_create_lan_token_at(&path), t3);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bug_report_snapshot_stays_within_github_body_limit_95() {
+        let small = serde_json::json!({"sceneId": 1, "cash": 100});
+        assert_eq!(
+            format_bug_report_state_snapshot(&small),
+            r#"{"cash":100,"sceneId":1}"#
+        );
+
+        // Oversized dirtyEvents should be summarized cleanly instead of failing GitHub's 65,536-char cap.
+        let mut dirty = serde_json::Map::new();
+        for i in 0..2000 {
+            dirty.insert(
+                i.to_string(),
+                serde_json::json!({"x": i * 16, "y": i * 8, "state": 1, "frame": 2}),
+            );
+        }
+        let big = serde_json::json!({"sceneId": 40, "dirtyEvents": dirty});
+        let out = format_bug_report_state_snapshot(&big);
+        assert!(out.len() < 1024, "expected compact summary, got {} bytes", out.len());
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["dirtyEventsOmittedCount"], 2000);
+        assert!(parsed.get("dirtyEvents").is_none());
+
+        // Pathological non-dirtyEvents payload must still be capped safely below 65,536 bytes.
+        let huge = serde_json::json!({"blob": "a".repeat(80_000)});
+        let out_huge = format_bug_report_state_snapshot(&huge);
+        assert!(out_huge.len() < 60_000, "got {} bytes", out_huge.len());
+        assert!(out_huge.contains("truncated to fit GitHub issue body limit"));
     }
 }

@@ -1,7 +1,9 @@
 //! OS integration helpers: folder opener, native file picker, and background `gh issue create`.
 
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver};
 
 /// Escape a filesystem path for inclusion inside a single-quoted PowerShell string literal.
@@ -225,14 +227,58 @@ pub(crate) fn save_pack_key_file(user_dir: &Path, key_hex: &str) -> Result<PathB
     Ok(path)
 }
 
+/// Classified failure returned by [`spawn_gh_issue_create`] so the UI toast never misreports
+/// body-size/network errors as "not logged in" (#95).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GhIssueError {
+    NotFound,
+    NotLoggedIn,
+    Failed(String),
+}
+
+/// Classify `gh issue create` stderr output into an accurate user-facing category.
+pub(crate) fn classify_gh_error(stderr: &str) -> GhIssueError {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("gh auth login")
+        || lower.contains("not logged into")
+        || lower.contains("http 401")
+        || lower.contains("authentication failed")
+        || lower.contains("to get started with github cli")
+        || lower.contains("no oauth token")
+    {
+        return GhIssueError::NotLoggedIn;
+    }
+    let summary = summarize_gh_error(stderr);
+    GhIssueError::Failed(summary)
+}
+
+/// Extract a concise single-line summary from `gh` stderr suitable for a toast banner.
+pub(crate) fn summarize_gh_error(stderr: &str) -> String {
+    let first = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.eq_ignore_ascii_case("working..."))
+        .unwrap_or("unknown error");
+    const MAX_CHARS: usize = 96;
+    if first.chars().count() <= MAX_CHARS {
+        first.to_string()
+    } else {
+        let mut s: String = first.chars().take(MAX_CHARS - 1).collect();
+        s.push('…');
+        s
+    }
+}
+
 /// Submit a GitHub Issue on `HclX/RePal` via `gh issue create` in a background thread.
-/// When `screenshot_png` is provided, attaches it inline via `gh issue create --attach` (#167),
-/// automatically falling back to without `--attach` if an older `gh` CLI does not support it.
+/// Passes the body via `--body-file -` (stdin) to avoid OS command-line length limits (e.g.
+/// Windows' 32 KB `CreateProcess` cap). When `screenshot_png` is provided, attaches it inline via
+/// `gh issue create --attach` (#167), automatically falling back to without `--attach` if an older
+/// `gh` CLI does not support it.
 pub(crate) fn spawn_gh_issue_create(
     title: String,
     body: String,
     screenshot_png: Option<PathBuf>,
-) -> Receiver<Result<String, String>> {
+) -> Receiver<Result<String, GhIssueError>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let run_gh = |attach: Option<&Path>| {
@@ -249,8 +295,8 @@ pub(crate) fn spawn_gh_issue_create(
                 "HclX/RePal",
                 "--title",
                 &title,
-                "--body",
-                &body,
+                "--body-file",
+                "-",
             ]);
             if let Some(png) = attach {
                 if png.is_file() {
@@ -258,7 +304,14 @@ pub(crate) fn spawn_gh_issue_create(
                         .arg(format!("{}#screenshot", png.display()));
                 }
             }
-            cmd.output()
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = cmd.spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(body.as_bytes());
+            }
+            child.wait_with_output()
         };
 
         let mut res = run_gh(screenshot_png.as_deref());
@@ -279,12 +332,16 @@ pub(crate) fn spawn_gh_issue_create(
             }
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                eprintln!("[repal] gh issue create skipped: {err}");
-                Err(err)
+                eprintln!("[repal] gh issue create failed: {err}");
+                Err(classify_gh_error(&err))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                eprintln!("[repal] gh CLI not found for auto bug report: {e}");
+                Err(GhIssueError::NotFound)
             }
             Err(e) => {
                 eprintln!("[repal] gh not available for auto bug report: {e}");
-                Err(e.to_string())
+                Err(GhIssueError::Failed(summarize_gh_error(&e.to_string())))
             }
         };
         let _ = tx.send(msg);
@@ -369,5 +426,27 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_gh_error_distinguishes_auth_from_body_too_long_95() {
+        assert_eq!(
+            classify_gh_error("To get started with GitHub CLI, please run:  gh auth login"),
+            GhIssueError::NotLoggedIn
+        );
+        assert_eq!(
+            classify_gh_error("HTTP 401: Bad credentials"),
+            GhIssueError::NotLoggedIn
+        );
+        assert_eq!(
+            classify_gh_error("Working...\nGraphQL: Body is too long (maximum is 65536 characters) (createIssue)"),
+            GhIssueError::Failed(
+                "GraphQL: Body is too long (maximum is 65536 characters) (createIssue)".to_string()
+            )
+        );
+        let long_err = "x".repeat(200);
+        let summary = summarize_gh_error(&long_err);
+        assert_eq!(summary.chars().count(), 96);
+        assert!(summary.ends_with('…'));
     }
 }
