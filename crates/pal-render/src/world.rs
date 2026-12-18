@@ -1209,11 +1209,49 @@ pub fn render_battle(
         );
     }
 
-    // Draw enemies (top-left diagonal formation, 1995 DOS PAL style)
-    for (idx, enemy) in battle.enemies.iter().enumerate() {
-        if !enemy.alive && enemy.fade_out == 0 {
-            continue;
+    // Draw enemies Y-sorted by foot depth (`enemy.y` ascending, tie-broken by slot index) so
+    // back-row summons never draw on top of front-row bosses or allies.
+    // Pre-pass soft ground ellipse shadows underneath all enemy sprites so back-row shadows never
+    // darken front-row bodies.
+    let mut enemy_order: Vec<usize> = (0..battle.enemies.len())
+        .filter(|&idx| {
+            let e = &battle.enemies[idx];
+            e.alive || e.fade_out > 0
+        })
+        .collect();
+    enemy_order.sort_by_key(|&idx| (battle.enemies[idx].y, idx));
+
+    if hd {
+        for &idx in &enemy_order {
+            let enemy = &battle.enemies[idx];
+            if !enemy.alive {
+                continue;
+            }
+            let base = format!("abc_{:03}", enemy.sprite_id);
+            let meta_key = atlas_meta_key("abc", &base);
+            let _ = cache.get_or_request_atlas(&meta_key);
+            let fh = cache
+                .get_atlas(&meta_key)
+                .and_then(|m| {
+                    m.frames
+                        .get(enemy.frame.min(m.frames.len().saturating_sub(1)))
+                        .map(|f| f[3])
+                })
+                .unwrap_or(48);
+            let dy = (enemy.y * scale - fh * scale + sh_y).max(2 * scale);
+            let foot_y = dy + fh * scale;
+            fb.draw_soft_ellipse_shadow(
+                enemy.x * scale + sh_x,
+                foot_y - 4 * scale,
+                16 * scale,
+                6 * scale,
+                88,
+            );
         }
+    }
+
+    for idx in enemy_order {
+        let enemy = &battle.enemies[idx];
         let alpha = if enemy.alive { 255 } else { enemy.fade_out };
         let base = format!("abc_{:03}", enemy.sprite_id);
         let meta_key = atlas_meta_key("abc", &base);
@@ -1226,16 +1264,6 @@ pub fn render_battle(
         // Clamp tall boss sprites (Snake Demon, Fox Demon, Master Zhixiu) so heads/weapons are
         // never clipped off above the top viewport edge (#180).
         let dy = (enemy.y * scale - fh * scale + sh_y).max(2 * scale);
-        let foot_y = dy + fh * scale;
-        if hd && enemy.alive {
-            fb.draw_soft_ellipse_shadow(
-                enemy.x * scale + sh_x,
-                foot_y - 4 * scale,
-                16 * scale,
-                6 * scale,
-                88,
-            );
-        }
         let target_flash =
             enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
         blit_atlas_frame_alpha(

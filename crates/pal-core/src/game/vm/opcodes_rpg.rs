@@ -817,16 +817,14 @@ impl Game {
                         .and_then(|b| b.enemies.get(self_idx?))
                         .map(|e| e.enemy_id)
                         .unwrap_or(0)
-                } else if a[0] >= 398 {
-                    (a[0] - 397) as u16
                 } else {
-                    a[0].max(0) as u16
+                    self.data.resolve_enemy_id(a[0])
                 };
                 let count = ins.arg_nz(1, 1).clamp(1, 4);
                 let mut summoned = 0;
                 if eid > 0 {
                     for _ in 0..count {
-                        if self.battle_summon(eid).is_some() {
+                        if self.battle_summon_inner(eid, true).is_some() {
                             summoned += 1;
                         }
                     }
@@ -856,7 +854,7 @@ impl Game {
                 let cloned = if can_clone {
                     src_opt.and_then(|i| {
                         let id = self.battle.as_ref()?.enemies.get(i)?.enemy_id.max(1);
-                        self.battle_summon(id).map(|slot| (i, slot))
+                        self.battle_summon_inner(id, false).map(|slot| (i, slot))
                     })
                 } else {
                     None
@@ -883,7 +881,7 @@ impl Game {
                 // SDLPAL 0x009F (`script.c:2956-2981`): only morph when party not hidden and enemy
                 // is not Sleep/Paralyzed/Confused; preserve `old.hp` verbatim.
                 let t = self.target_enemies(false).first().copied();
-                let eid = if a[0] >= 398 { (a[0] - 397) as u16 } else { a[0].max(0) as u16 };
+                let eid = self.data.resolve_enemy_id(a[0]);
                 let can_morph = self
                     .battle
                     .as_ref()
@@ -898,11 +896,16 @@ impl Game {
                     })
                     .unwrap_or(false);
                 if let (Some(i), true, true) = (t, eid > 0, can_morph) {
-                    if let Some(old) = self.battle.as_ref().and_then(|b| b.enemies.get(i)).cloned() {
-                        let mut n = self.battle_enemy_template_with_obj(eid, i, a[0]);
+                    if let Some((team_count, old)) = self
+                        .battle
+                        .as_ref()
+                        .and_then(|b| Some((b.enemies.len(), b.enemies.get(i)?.clone())))
+                    {
+                        let mut n = self.battle_enemy_template_with_obj(eid, i, team_count, a[0]);
                         n.x = old.x;
-                        n.y = old.y;
+                        n.y = old.y - old.y_offset + n.y_offset;
                         n.hp = old.hp;
+                        n.spawn_gen = old.spawn_gen;
                         if let Some(slot) = self.battle.as_mut().and_then(|b| b.enemies.get_mut(i)) {
                             *slot = n;
                         }
