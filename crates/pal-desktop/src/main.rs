@@ -207,13 +207,8 @@ pub(crate) struct DesktopApp {
     pub(crate) bug_report_rx: Option<Receiver<Result<String, os_bridge::GhIssueError>>>,
     update_rx: Option<Receiver<updater::UpdateMsg>>,
     pending_update: Option<updater::AvailableUpdate>,
-    /// Rolling live-session replay checkpoint state (#37): periodically flushes the active
-    /// recording to disk on a background thread so SIGTERM/SIGKILL/crashes never lose a session.
-    pub(crate) live_replay_path: Option<PathBuf>,
-    pub(crate) live_replay_last_flush: Instant,
-    pub(crate) live_replay_flushed_events: usize,
-    pub(crate) live_replay_flushed_segments: usize,
-    pub(crate) live_replay_in_flight: Arc<AtomicBool>,
+    /// Shared rolling live-session replay archiver (#37, #78).
+    pub(crate) replay_archiver: pal_runtime::repal_archive::AutoReplayArchiver,
     should_exit: bool,
     exit_code: i32,
 }
@@ -279,6 +274,12 @@ impl DesktopApp {
 
         let mut text_engine = TextEngine::with_obs(obs_mode, pace_ticks);
         text_engine.minimap_mode = cfg.minimap_mode;
+        let replay_archiver = pal_runtime::repal_archive::AutoReplayArchiver::new(
+            pal_runtime::profile::versioned_replays_dir(
+                &cfg.user_dir,
+                crate::updater::current_version(),
+            ),
+        );
         let mut app = Self {
             cfg,
             vfs,
@@ -332,11 +333,7 @@ impl DesktopApp {
             bug_report_rx: None,
             update_rx: Some(updater::spawn_update_check(true, pal_core::Language::default())),
             pending_update: None,
-            live_replay_path: None,
-            live_replay_last_flush: Instant::now(),
-            live_replay_flushed_events: 0,
-            live_replay_flushed_segments: 0,
-            live_replay_in_flight: Arc::new(AtomicBool::new(false)),
+            replay_archiver,
             should_exit: false,
             exit_code: 0,
         };

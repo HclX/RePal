@@ -79,56 +79,8 @@ fn attach_parent_console() {
 #[cfg(not(target_os = "windows"))]
 fn attach_parent_console() {}
 
-/// Resolve the OS-standard per-user profile data directory for RePal:
-/// - Windows: `%APPDATA%\RePal` (fallback `%USERPROFILE%\AppData\Roaming\RePal`)
-/// - macOS:   `$HOME/Library/Application Support/RePal`
-/// - Linux:   `$XDG_DATA_HOME/RePal` (fallback `$HOME/.local/share/RePal`)
-pub(crate) fn default_user_data_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(appdata) = env::var("APPDATA") {
-            if !appdata.is_empty() {
-                return PathBuf::from(appdata).join("RePal");
-            }
-        }
-        if let Ok(profile) = env::var("USERPROFILE") {
-            if !profile.is_empty() {
-                return PathBuf::from(profile)
-                    .join("AppData")
-                    .join("Roaming")
-                    .join("RePal");
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = env::var("HOME") {
-            if !home.is_empty() {
-                return PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-                    .join("RePal");
-            }
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Ok(xdg) = env::var("XDG_DATA_HOME") {
-            if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("RePal");
-            }
-        }
-        if let Ok(home) = env::var("HOME") {
-            if !home.is_empty() {
-                return PathBuf::from(home)
-                    .join(".local")
-                    .join("share")
-                    .join("RePal");
-            }
-        }
-    }
-    PathBuf::from(".")
-}
+/// Resolve the OS-standard per-user profile data directory (shared via `pal-runtime`).
+pub(crate) use pal_runtime::profile::default_user_data_dir;
 
 /// Auto-detect desktop-cached `.rpk` packs at `<assets_cache_dir>/packs` when neither explicit
 /// `--packs-dir` nor loose assets are present.
@@ -174,6 +126,7 @@ fn help_text() -> String {
            --packs-dir <DIR>      Mount local pack-manifest.json + .rpk asset packs (zero network)\n\
            --assets-cache <DIR>   Hash-keyed asset cache dir\n\
            --assets-url <URL>     Override download URL for the pinned asset archive\n\
+           --user-dir <DIR>       Override profile data dir (alias: --profile)\n\
            --saves <DIR>          Directory for local JSON saves\n\
            --config <FILE>        Path to user config JSON\n\
            --new                  Start a new game from Scene 1\n\
@@ -199,15 +152,14 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
     let mut assets_url_arg: Option<String> = None;
-    let user_dir = default_user_data_dir();
-    let mut assets_cache_dir = env::var("REPAL_ASSETS_CACHE_DIR")
+    let mut user_dir = default_user_data_dir();
+    let mut assets_cache_override: Option<PathBuf> = env::var("REPAL_ASSETS_CACHE_DIR")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| env::var("PAL_ASSETS_CACHE_DIR").ok().filter(|s| !s.is_empty()))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| user_dir.join("assets_cache"));
-    let mut saves_dir = user_dir.join("saves");
-    let mut config_path = user_dir.join("config.json");
+        .map(PathBuf::from);
+    let mut saves_dir_override: Option<PathBuf> = None;
+    let mut config_path_override: Option<PathBuf> = None;
     let mut hd_mode_override: Option<bool> = None;
     let mut fullscreen_override: Option<bool> = None;
     let mut lang_override: Option<pal_core::Language> = None;
@@ -335,14 +287,17 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
             "--assets-url" => {
                 assets_url_arg = Some(next_arg(args, &mut i, "--assets-url")?.to_string());
             }
+            "--user-dir" | "--profile" => {
+                user_dir = PathBuf::from(next_arg(args, &mut i, &flag)?);
+            }
             "--assets-cache" => {
-                assets_cache_dir = PathBuf::from(next_arg(args, &mut i, "--assets-cache")?);
+                assets_cache_override = Some(PathBuf::from(next_arg(args, &mut i, "--assets-cache")?));
             }
             "--saves" => {
-                saves_dir = PathBuf::from(next_arg(args, &mut i, "--saves")?);
+                saves_dir_override = Some(PathBuf::from(next_arg(args, &mut i, "--saves")?));
             }
             "--config" => {
-                config_path = PathBuf::from(next_arg(args, &mut i, "--config")?);
+                config_path_override = Some(PathBuf::from(next_arg(args, &mut i, "--config")?));
             }
             "--save" => {
                 initial_save = Some(PathBuf::from(next_arg(args, &mut i, "--save")?));
@@ -427,6 +382,8 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                         }
                     }
                 }
+                let export_cache_dir = assets_cache_override
+                    .unwrap_or_else(|| user_dir.join("assets_cache"));
                 return Ok(LaunchMode::ExportVideo {
                     input,
                     output,
@@ -434,7 +391,7 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
                     assets_dir: export_assets,
                     packs_dir: export_packs,
                     user_dir,
-                    assets_cache_dir,
+                    assets_cache_dir: export_cache_dir,
                 });
             }
             "--scene" => {
@@ -523,8 +480,14 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
         ));
     }
 
+    let profile = pal_runtime::profile::ProfilePaths::from_user_dir(user_dir.clone());
+    let assets_cache_dir = assets_cache_override.unwrap_or(profile.assets_cache_dir.clone());
+    let saves_dir = saves_dir_override.unwrap_or(profile.saves_dir.clone());
+    let config_path = config_path_override.unwrap_or(profile.config_path.clone());
+
     // Pure headless Text Mode (`--text` without `--gui`)
     if want_text && !want_gui {
+        let user_cfg = pal_runtime::profile::UserConfig::load(&config_path);
         let local_assets = try_resolve_local_assets(assets_arg.as_deref(), &assets_cache_dir);
         let auto_packs = if packs_dir_arg.is_none() && assets_arg.is_none() && local_assets.is_none() {
             resolve_cached_packs_dir(&assets_cache_dir)
@@ -542,20 +505,28 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
         // directory rather than CWD `.` so desktop/daemon launches never expose `$HOME` (#236).
         let out_dir = out_dir_opt.unwrap_or_else(|| {
             if listen_addr.is_some() {
-                user_dir.join("agent_out")
+                profile.agent_out_dir()
             } else {
                 PathBuf::from(".")
             }
         });
         let loose_overlay = assets_arg.as_deref().map(PathBuf::from);
+        let replays_dir = Some(profile.replays_dir(crate::updater::current_version()));
+        let bug_reports_dir = Some(profile.bug_reports_dir());
+        let lan_token_path = Some(profile.lan_token_path());
         return Ok(LaunchMode::Text(TextModeConfig {
             assets_root: resolved_assets,
             packs_dir,
             loose_overlay,
             user_dir: Some(user_dir),
+            saves_dir: Some(saves_dir),
+            config_path: Some(config_path),
+            replays_dir,
+            bug_reports_dir,
+            lan_token_path,
             json_mode,
-            hd_mode: hd_mode_override.unwrap_or(true),
-            lang: lang_override.unwrap_or(pal_core::Language::ZhHans),
+            hd_mode: hd_mode_override.unwrap_or(user_cfg.hd_mode),
+            lang: lang_override.unwrap_or(user_cfg.lang),
             fog,
             obs_mode,
             minimap_mode,
@@ -790,6 +761,77 @@ mod tests {
         assert_eq!(resolve_cached_packs_dir(&tmp), None);
         std::fs::write(tmp.join("packs/pack-manifest.json"), "{}").unwrap();
         assert_eq!(resolve_cached_packs_dir(&tmp), Some(tmp.join("packs")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn user_dir_flag_unifies_profile_paths_across_gui_and_headless_text() {
+        let tmp = std::env::temp_dir().join(format!("repal_cli_profile_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ucfg = pal_runtime::profile::UserConfig {
+            hd_mode: false,
+            lang: pal_core::Language::En,
+            ..Default::default()
+        };
+        ucfg.save(&tmp.join("config.json"));
+
+        // Headless --text honors --user-dir, --saves, config.json, and sets replays/bug_reports/token paths.
+        let custom_saves = tmp.join("custom_saves");
+        match parse_cli_from(&argv(&[
+            "repal",
+            "--text",
+            "--saves",
+            custom_saves.to_str().unwrap(),
+            "--user-dir",
+            tmp.to_str().unwrap(),
+        ])) {
+            Ok(LaunchMode::Text(cfg)) => {
+                assert_eq!(cfg.user_dir.as_deref(), Some(tmp.as_path()));
+                assert_eq!(cfg.saves_dir.as_deref(), Some(custom_saves.as_path()));
+                assert_eq!(cfg.config_path, Some(tmp.join("config.json")));
+                assert_eq!(cfg.bug_reports_dir, Some(tmp.join("bug_reports")));
+                assert_eq!(cfg.lan_token_path, Some(tmp.join("agent_lan_token.txt")));
+                let rdir = cfg.replays_dir.expect("replays_dir must be populated");
+                assert_eq!(rdir.parent(), Some(tmp.join("replays").as_path()));
+                assert!(
+                    rdir.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with('v')),
+                    "unexpected replays_dir: {rdir:?}"
+                );
+                assert!(!cfg.hd_mode, "headless --text must inherit hd_mode from config.json");
+                assert_eq!(cfg.lang, pal_core::Language::En, "headless --text must inherit lang from config.json");
+            }
+            _ => panic!("expected LaunchMode::Text"),
+        }
+
+        // Explicit CLI flags still override config.json.
+        match parse_cli_from(&argv(&[
+            "repal",
+            "--text",
+            "--profile",
+            tmp.to_str().unwrap(),
+            "--hd",
+            "--lang",
+            "hans",
+        ])) {
+            Ok(LaunchMode::Text(cfg)) => {
+                assert!(cfg.hd_mode);
+                assert_eq!(cfg.lang, pal_core::Language::ZhHans);
+                assert_eq!(cfg.saves_dir, Some(tmp.join("saves")));
+            }
+            _ => panic!("expected LaunchMode::Text"),
+        }
+
+        // GUI resolves the exact same profile root.
+        match parse_cli_from(&argv(&["repal", "--user-dir", tmp.to_str().unwrap()])) {
+            Ok(LaunchMode::Gui(cfg)) => {
+                assert_eq!(cfg.user_dir, tmp);
+                assert_eq!(cfg.saves_dir, tmp.join("saves"));
+                assert_eq!(cfg.config_path, tmp.join("config.json"));
+            }
+            _ => panic!("expected LaunchMode::Gui"),
+        }
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -29,16 +29,18 @@ RePal ships lightweight executables decoupled from copyrighted game assets. Asse
 3. **Default**: the pinned pack manifest from `assets-lock.json` (raw.githubusercontent.com first, jsDelivr as fallback). Override with `--assets-url <URL>` / `REPAL_ASSETS_URL`.
 
 ### User Profile Directories (Saves, Config, Bug Reports, Asset Cache)
+Both GUI and headless `--text` modes share the same profile directory (override explicitly with `--user-dir <DIR>` / `--profile <DIR>`):
 - **Windows**: `%APPDATA%\RePal\`
 - **Linux**: `~/.local/share/RePal/` (or `$XDG_DATA_HOME/RePal/`)
 - **macOS**: `~/Library/Application Support/RePal/`
 
 Inside that directory:
-- `saves/slot_0.json` .. `slot_99.json` — 100 save slots (20 pages × 5 slots/page; press `←`/`→` in Save/Load menu to flip pages).
-- `config.json` — Persisted HD/Retro mode, language (繁/简/EN), music/SFX toggles, and fullscreen preference.
+- `saves/slot_0.json` .. `slot_99.json` — 100 save slots (20 pages × 5 slots/page; press `←`/`→` in Save/Load menu to flip pages). Override with `--saves <DIR>`.
+- `config.json` — Persisted HD/Retro mode, language (繁/简/EN), music/SFX toggles, and fullscreen preference (loaded by both GUI and headless `--text`). Override with `--config <FILE>`.
 - `pack.key` — Saved pack key (written after you enter the passphrase once).
+- `agent_lan_token.txt` — Persisted LAN auth token for non-loopback `--listen` sockets (shared by GUI+Text and headless `--text`).
 - `assets_cache/packs/` — Downloaded, verified `.rpk` packs (customizable via `--assets-cache <DIR>` or `REPAL_ASSETS_CACHE_DIR`). Legacy loose-asset caches from older versions are cleaned up automatically.
-- `replays/<version>/` — Auto-archived `.repal.gz` deterministic gameplay replays (bucketed by engine version, e.g. `v0.3.11/`).
+- `replays/<version>/` — Auto-archived `.repal.gz` deterministic gameplay replays across GUI, GUI+Text, and headless `--text` (including rolling checkpoints, `ReturnToTitle`/`GameOver`, and clean exit/`SIGTERM`/`SIGINT` flush; bucketed by engine version, e.g. `v0.6.14/`).
 - `agent_out/` — Default `--out-dir` for `shot` / `save` / `replay-export` when running GUI+Text or `--listen` socket modes.
 - `bug_reports/` & `screenshots/` — Saved `F9` bug report bundles (`.repal.gz` + `.png`) and `F10` screenshots.
 

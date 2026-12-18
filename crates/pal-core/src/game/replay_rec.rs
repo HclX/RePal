@@ -918,6 +918,20 @@ impl ReplayRecorder {
         self.export_bundle(abs_tick).to_json()
     }
 
+    /// Clear in-memory recording segments and reset counters after archiving on session end
+    /// (e.g. Return to Title / Game Over) so the next `reset_with_anchor` starts cleanly with
+    /// zero duplicate writes.
+    pub fn clear_active_segments(&mut self) {
+        self.segments.clear();
+        self.cumulative_ticks = 0;
+        self.total_events = 0;
+        self.last_held_dir = -1;
+        self.last_steer = None;
+        self.pending_split_hint = false;
+        self.tainted_by_debug = false;
+        self.debug_mode = false;
+    }
+
     /// Archive the previous session (if it has enough events) and start a fresh recording.
     pub fn reset_with_anchor(
         &mut self,

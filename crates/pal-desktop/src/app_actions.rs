@@ -292,6 +292,7 @@ impl DesktopApp {
                     return;
                 }
                 self.return_title_armed = None;
+                self.archive_active_replay_on_return_to_title();
                 self.core_replay = None;
                 self.rng_play = None;
                 if let Some(audio) = self.audio.as_mut() {
@@ -392,6 +393,7 @@ impl DesktopApp {
             return;
         }
         let mut deferred: Option<(u16, u16, Vec<String>)> = None;
+        let mut returned_to_title = false;
         let (Some(rt), Some(audio)) = (self.rt.as_mut(), self.audio.as_mut()) else {
             return;
         };
@@ -472,11 +474,13 @@ impl DesktopApp {
                     self.rng_play = None;
                     audio.stop_music();
                     rt.set_in_title(true);
+                    returned_to_title = true;
                 }
                 HostCmd::GameOver => {
                     self.rng_play = None;
                     audio.stop_music();
                     rt.set_in_title(true);
+                    returned_to_title = true;
                     rt.show_toast(
                         tl(rt.ui.lang, "胜败乃兵家常事，请重新来过", "勝敗乃兵家常事，請重新來過", "Victory and defeat are common in battle. Try again!"),
                         180,
@@ -484,6 +488,9 @@ impl DesktopApp {
                 }
                 _ => {}
             }
+        }
+        if returned_to_title {
+            self.archive_active_replay_on_return_to_title();
         }
         if let (Some((scene_id, map_id, missing)), Some(fetcher)) =
             (deferred, self.pack_fetcher.as_ref())

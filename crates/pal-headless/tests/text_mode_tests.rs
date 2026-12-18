@@ -3691,3 +3691,81 @@ fn text_mode_issue_97_nonvoid_map_wall_hole_patches() {
         );
     }
 }
+
+#[test]
+fn issue78_headless_text_mode_uses_profile_paths_and_auto_archives_replays() {
+    let assets = std::env::var("REPAL_ASSETS_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(assets_root);
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found at {}", assets.display());
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("repal_issue78_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let saves_dir = tmp.join("saves");
+    let replays_dir = tmp.join("replays/v0.6.14");
+    let bug_dir = tmp.join("bug_reports");
+    let out_dir = tmp.join("agent_out");
+
+    // 1. Short batch session (< 20 events) writes no auto-replay.
+    let cfg_short = TextModeConfig {
+        assets_root: assets.clone(),
+        out_dir: out_dir.clone(),
+        saves_dir: Some(saves_dir.clone()),
+        replays_dir: Some(replays_dir.clone()),
+        bug_reports_dir: Some(bug_dir.clone()),
+        save_path: Some(assets.join("orig_saves/10.rpg")),
+        batch_cmds: Some("wait 200; quit".into()),
+        ..Default::default()
+    };
+    assert_eq!(pal_headless::text_mode::run_text_mode(cfg_short), 0);
+    assert!(
+        !replays_dir.exists() || std::fs::read_dir(&replays_dir).unwrap().count() == 0,
+        "trivial session must not emit an auto-replay"
+    );
+
+    // 2. Host saves into profile `saves_dir` (not `out_dir`) and archives on ReturnToTitle without double-writing.
+    let cfg = TextModeConfig {
+        assets_root: assets.clone(),
+        out_dir: out_dir.clone(),
+        saves_dir: Some(saves_dir.clone()),
+        replays_dir: Some(replays_dir.clone()),
+        bug_reports_dir: Some(bug_dir.clone()),
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).unwrap();
+    host.handle_ui_action(pal_ui::UiAction::SaveSlot(3));
+    assert!(saves_dir.join("slot_3.json").is_file(), "SaveSlot must write to profile saves_dir");
+    assert!(!out_dir.join("slot_3.json").exists(), "SaveSlot must not pollute out_dir");
+
+    {
+        let g = host.runtime_mut().game.as_mut().unwrap();
+        for i in 0..(pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE + 4) {
+            g.recorder.push(
+                g.tick_count + i as u64,
+                pal_core::game::replay_rec::ReplayEvent::Interact,
+            );
+        }
+    }
+    host.handle_ui_action(pal_ui::UiAction::ReturnToTitle);
+    assert!(host.runtime().game.as_ref().unwrap().in_title);
+    let count_after_title = std::fs::read_dir(&replays_dir)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".repal.gz"))
+        .count();
+    assert_eq!(count_after_title, 1, "ReturnToTitle must archive active replay immediately");
+
+    // Calling exit flush afterwards must NOT write a duplicate archive.
+    host.archive_active_replay_on_exit();
+    let count_after_exit = std::fs::read_dir(&replays_dir)
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".repal.gz"))
+        .count();
+    assert_eq!(count_after_exit, 1, "exit flush after ReturnToTitle must not duplicate replay");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

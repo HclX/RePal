@@ -598,6 +598,185 @@ pub fn write_repal_to_dir(
     Some(path)
 }
 
+/// Shared rolling auto-replay archiver used identically by `pal-desktop` (GUI / GUI+Text) and
+/// `pal-headless` (headless `--text` `--listen`, stdio, and batch).
+///
+/// Reuses one rolling path per live gameplay session (`auto_<YYYY-MM-DD_HH-MM-SS>_<seq>_sc<S>.repal.gz`)
+/// updated atomically via `.tmp -> rename` on a background thread so crashes / `SIGTERM` never lose
+/// long sessions and clean exits / `ReturnToTitle` / `GameOver` finalize cleanly with zero duplicates.
+pub struct AutoReplayArchiver {
+    replays_dir: PathBuf,
+    live_path: Option<PathBuf>,
+    last_flush: std::time::Instant,
+    flushed_events: usize,
+    flushed_segments: usize,
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AutoReplayArchiver {
+    pub const SEGMENT_CHECKPOINT_INTERVAL: std::time::Duration =
+        std::time::Duration::from_secs(60);
+    pub const PERIODIC_CHECKPOINT_INTERVAL: std::time::Duration =
+        std::time::Duration::from_secs(180);
+
+    pub fn new(replays_dir: PathBuf) -> Self {
+        Self {
+            replays_dir,
+            live_path: None,
+            last_flush: std::time::Instant::now(),
+            flushed_events: 0,
+            flushed_segments: 0,
+            in_flight: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    pub fn replays_dir(&self) -> &Path {
+        &self.replays_dir
+    }
+
+    pub fn reset_rolling(&mut self) {
+        self.live_path = None;
+        self.flushed_events = 0;
+        self.flushed_segments = 0;
+        self.last_flush = std::time::Instant::now();
+    }
+
+    /// Wait briefly for any in-flight background checkpoint write to complete so finalization
+    /// writes cleanly to the same rolling path without racing.
+    pub fn wait_in_flight(&self) {
+        let wait_start = std::time::Instant::now();
+        while self.in_flight.load(std::sync::atomic::Ordering::Acquire)
+            && wait_start.elapsed() < std::time::Duration::from_secs(2)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Synchronously finalize `bundle` into the active rolling file (or allocate a new one).
+    pub fn finalize_bundle(&mut self, bundle: &ReplayBundle, scene_id: u16) -> Option<PathBuf> {
+        let dir = self.replays_dir.clone();
+        let path = if let Some(live_path) = self.live_path.take() {
+            self.wait_in_flight();
+            let _ = fs::create_dir_all(&dir);
+            if write_repal_archive(&live_path, bundle).is_ok() {
+                rotate_auto_replays(&dir);
+                Some(live_path)
+            } else {
+                write_repal_to_dir(&dir, bundle, "auto", scene_id, true)
+            }
+        } else {
+            write_repal_to_dir(&dir, bundle, "auto", scene_id, true)
+        };
+        self.flushed_events = 0;
+        self.flushed_segments = 0;
+        self.last_flush = std::time::Instant::now();
+        path
+    }
+
+    /// Drain any finished archive produced by `reset_with_anchor` (`NewGame` / `LoadSave`).
+    pub fn flush_archived(
+        &mut self,
+        game: &mut pal_core::game::Game,
+        make_end_png: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<PathBuf> {
+        let mut bundle = game.take_archived_replay()?;
+        if bundle.end_screenshot_png.is_none() {
+            bundle.end_screenshot_png = make_end_png();
+        }
+        let sid = bundle.last_scene_id();
+        let path = self.finalize_bundle(&bundle, sid)?;
+        eprintln!("[repal] Auto-archived replay: {}", path.display());
+        Some(path)
+    }
+
+    /// Periodically flush a background checkpoint of the active live recording.
+    pub fn maybe_checkpoint(&mut self, game: &pal_core::game::Game, is_replaying: bool) -> bool {
+        if is_replaying || self.in_flight.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        if !game.recorder.is_active()
+            || game.recorder.total_events < pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE
+        {
+            return false;
+        }
+        let events = game.recorder.total_events;
+        let segs = game.recorder.segments.len();
+        if events <= self.flushed_events {
+            return false;
+        }
+        let elapsed = self.last_flush.elapsed();
+        let first_flush = self.live_path.is_none() && elapsed >= Self::SEGMENT_CHECKPOINT_INTERVAL;
+        let seg_due = segs > self.flushed_segments && elapsed >= Self::SEGMENT_CHECKPOINT_INTERVAL;
+        let time_due = elapsed >= Self::PERIODIC_CHECKPOINT_INTERVAL;
+        if !(first_flush || seg_due || time_due) {
+            return false;
+        }
+        let bundle = game.export_replay_bundle();
+        let sid = game.world.scene_id;
+        let dir = self.replays_dir.clone();
+        let is_new = self.live_path.is_none();
+        let path = self
+            .live_path
+            .get_or_insert_with(|| allocate_repal_path(&dir, "auto", sid))
+            .clone();
+        self.last_flush = std::time::Instant::now();
+        self.flushed_events = events;
+        self.flushed_segments = segs;
+        self.in_flight
+            .store(true, std::sync::atomic::Ordering::Release);
+        let in_flight = self.in_flight.clone();
+        let _ = std::thread::Builder::new()
+            .name("repal-replay-ckpt".into())
+            .spawn(move || {
+                let _ = fs::create_dir_all(&dir);
+                if write_repal_archive(&path, &bundle).is_ok() && is_new {
+                    rotate_auto_replays(&dir);
+                    eprintln!("[repal] Live replay checkpoint: {}", path.display());
+                }
+                in_flight.store(false, std::sync::atomic::Ordering::Release);
+            });
+        true
+    }
+
+    /// Synchronously finalize the active recording (e.g. on exit, `ReturnToTitle`, or `GameOver`).
+    /// When `clear_recorder` is true, also clears the in-memory recording segments so returning to
+    /// title and later starting a New Game / Load never double-writes the same replay.
+    pub fn finalize_active(
+        &mut self,
+        game: &mut pal_core::game::Game,
+        is_replaying: bool,
+        make_end_png: impl FnOnce() -> Option<Vec<u8>>,
+        clear_recorder: bool,
+        reason: &str,
+    ) -> Option<PathBuf> {
+        if is_replaying {
+            if clear_recorder {
+                self.reset_rolling();
+            }
+            return None;
+        }
+        let mut bundle = if clear_recorder {
+            game.finish_recording()
+        } else {
+            let prev = game.take_archived_replay();
+            if game.recorder.is_active()
+                && game.recorder.total_events >= pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE
+            {
+                Some(game.export_replay_bundle())
+            } else {
+                prev
+            }
+        }?;
+        if bundle.end_screenshot_png.is_none() {
+            bundle.end_screenshot_png = make_end_png();
+        }
+        let sid = bundle.last_scene_id();
+        let path = self.finalize_bundle(&bundle, sid)?;
+        eprintln!("[repal] Auto-archived session replay on {reason}: {}", path.display());
+        Some(path)
+    }
+}
+
 fn format_srt_timestamp(tick: u64) -> String {
     let total_ms = tick.saturating_mul(20); // 50 Hz -> 20 ms per tick
     let ms = total_ms % 1000;
@@ -938,5 +1117,72 @@ mod tests {
         assert_eq!((a.0, a.1), (b.0, b.1), "new and legacy names must share the same sort key");
         let old = auto_replay_sort_key(Path::new("auto_1700000000_sc5.repal"));
         assert!(old.0 < a.0, "legacy seconds-based names sort before newer ms-based ones");
+    }
+
+    #[test]
+    fn auto_replay_archiver_writes_once_and_skips_short_sessions() {
+        let dir = std::env::temp_dir().join(format!("repal_archiver_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let make_game = |n_events: usize| {
+            let mut g = pal_core::game::Game::new(pal_core::game::data::GameData::default());
+            g.recorder.enabled = true;
+            g.recorder.reset_with_anchor(
+                0,
+                1,
+                "sc1".into(),
+                ReplayAnchor::NewGame { seed: 42 },
+            );
+            for i in 0..n_events {
+                g.recorder.push(i as u64, ReplayEvent::Interact);
+            }
+            g
+        };
+
+        let mut archiver = AutoReplayArchiver::new(dir.clone());
+
+        // Short session (< MIN_EVENTS_FOR_ARCHIVE) must not write any file.
+        let mut short = make_game(pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE - 1);
+        assert!(archiver
+            .finalize_active(&mut short, false, || None, true, "return_to_title")
+            .is_none());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+
+        // Full session finalized with clear_recorder=true writes exactly once; calling again is a no-op.
+        let mut full = make_game(pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE + 5);
+        let p1 = archiver
+            .finalize_active(&mut full, false, || None, true, "return_to_title")
+            .expect("should write replay");
+        assert!(p1.is_file());
+        assert!(!full.recorder.is_active(), "segments should be cleared after finalize");
+        assert!(archiver
+            .finalize_active(&mut full, false, || None, false, "exit")
+            .is_none());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Subsequent reset_with_anchor creates a fresh segment; flush_archived writes it cleanly.
+        full.recorder.reset_with_anchor(
+            100,
+            2,
+            "sc2".into(),
+            ReplayAnchor::NewGame { seed: 99 },
+        );
+        for i in 0..pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE {
+            full.recorder.push(100 + i as u64, ReplayEvent::DialogueDone);
+        }
+        full.recorder.reset_with_anchor(
+            200,
+            3,
+            "sc3".into(),
+            ReplayAnchor::NewGame { seed: 100 },
+        );
+        let p2 = archiver
+            .flush_archived(&mut full, || None)
+            .expect("flush_archived should persist finished_archive");
+        assert!(p2.is_file());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
