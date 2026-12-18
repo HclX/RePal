@@ -8,10 +8,8 @@ use crate::os_bridge::{
 use crate::replay_ui::{encode_fb_png, CoreReplayPlayer, ReplayHudHit};
 use crate::saves::UserConfig;
 use crate::DesktopApp;
-use pal_runtime::repal_archive::{
-    allocate_repal_path, read_repal_file, rotate_auto_replays, write_repal_archive,
-    write_repal_to_dir,
-};
+use pal_runtime::profile::{load_or_create_lan_token_at, rotate_lan_token_at, versioned_replays_dir};
+use pal_runtime::repal_archive::{read_repal_file, write_repal_archive, write_repal_to_dir};
 use pal_ui::UiView;
 use std::collections::VecDeque;
 use std::fs;
@@ -37,11 +35,17 @@ impl DesktopApp {
     }
 
     pub(crate) fn load_or_create_lan_token(&self) -> String {
-        load_or_create_lan_token_at(&self.cfg.user_dir.join("agent_lan_token.txt"))
+        load_or_create_lan_token_at(
+            &self.cfg.user_dir.join("agent_lan_token.txt"),
+            pal_headless::text_mode::transport::generate_session_token,
+        )
     }
 
     pub(crate) fn rotate_lan_token(&self) -> String {
-        rotate_lan_token_at(&self.cfg.user_dir.join("agent_lan_token.txt"))
+        rotate_lan_token_at(
+            &self.cfg.user_dir.join("agent_lan_token.txt"),
+            pal_headless::text_mode::transport::generate_session_token,
+        )
     }
 
     pub(crate) fn save_screenshot(&mut self) -> Option<PathBuf> {
@@ -270,139 +274,68 @@ impl DesktopApp {
             .unwrap_or(false)
     }
 
-    fn finalize_auto_replay(&mut self, bundle: &pal_core::game::replay_rec::ReplayBundle, sid: u16) -> Option<PathBuf> {
-        let dir = self.replays_dir();
-        let path = if let Some(live_path) = self.live_replay_path.take() {
-            // Wait briefly if a background checkpoint write to the same file is finishing.
-            let wait_start = Instant::now();
-            while self.live_replay_in_flight.load(std::sync::atomic::Ordering::Acquire)
-                && wait_start.elapsed() < Duration::from_secs(2)
-            {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let _ = fs::create_dir_all(&dir);
-            if write_repal_archive(&live_path, bundle).is_ok() {
-                rotate_auto_replays(&dir);
-                Some(live_path)
-            } else {
-                write_repal_to_dir(&dir, bundle, "auto", sid, true)
-            }
-        } else {
-            write_repal_to_dir(&dir, bundle, "auto", sid, true)
-        };
-        self.live_replay_flushed_events = 0;
-        self.live_replay_flushed_segments = 0;
-        self.live_replay_last_flush = Instant::now();
-        path
+    fn finalize_auto_replay(
+        &mut self,
+        bundle: &pal_core::game::replay_rec::ReplayBundle,
+        sid: u16,
+    ) -> Option<PathBuf> {
+        self.replay_archiver.finalize_bundle(bundle, sid)
     }
 
     pub(crate) fn flush_archived_replays(&mut self) {
         // Runs on every `about_to_wait` (dozens of times a second): only PNG-encode the end
         // screenshot when a replay was actually archived. Encoding the 1280x800 HD framebuffer
         // unconditionally here cost ~half a CPU core while idle (HD only; retro is 320x200).
-        let archived = self.rt.as_mut().and_then(|rt| {
-            let mut bundle = rt.game.as_mut()?.take_archived_replay()?;
-            if bundle.end_screenshot_png.is_none() {
-                bundle.end_screenshot_png = encode_fb_png(&rt.compositor.fb);
-            }
-            let sid = bundle.last_scene_id();
-            Some((bundle, sid))
-        });
-        if let Some((bundle, sid)) = archived {
-            if let Some(p) = self.finalize_auto_replay(&bundle, sid) {
-                eprintln!("[repal] Auto-archived replay: {}", p.display());
-            }
-        }
+        let Some(rt) = self.rt.as_mut() else {
+            return;
+        };
+        let Some(g) = rt.game.as_mut() else {
+            return;
+        };
+        let fb = &rt.compositor.fb;
+        self.replay_archiver.flush_archived(g, || encode_fb_png(fb));
     }
 
     /// Periodically checkpoint the active recording to disk on a background thread (#37) so
     /// external `SIGTERM`/`SIGKILL` or crashes never lose a long gameplay session.
-    /// Reuses one rolling path per session (`auto_<YYYY-MM-DD_HH-MM-SS>_<seq>_sc<S>.repal.gz`)
-    /// via atomic `.tmp` -> `rename`.
     pub(crate) fn maybe_checkpoint_active_replay(&mut self) {
-        const SEGMENT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(60);
-        const PERIODIC_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(180);
-
-        if self.core_replay.is_some()
-            || self
-                .live_replay_in_flight
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return;
-        }
-        let snapshot = self.rt.as_ref().and_then(|rt| {
-            let g = rt.game.as_ref()?;
-            if !g.recorder.is_active()
-                || g.recorder.total_events < pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE
-            {
-                return None;
-            }
-            let events = g.recorder.total_events;
-            let segs = g.recorder.segments.len();
-            if events <= self.live_replay_flushed_events {
-                return None;
-            }
-            let elapsed = self.live_replay_last_flush.elapsed();
-            let first_flush = self.live_replay_path.is_none() && elapsed >= SEGMENT_CHECKPOINT_INTERVAL;
-            let seg_due = segs > self.live_replay_flushed_segments && elapsed >= SEGMENT_CHECKPOINT_INTERVAL;
-            let time_due = elapsed >= PERIODIC_CHECKPOINT_INTERVAL;
-            if !(first_flush || seg_due || time_due) {
-                return None;
-            }
-            Some((g.export_replay_bundle(), g.world.scene_id, events, segs))
-        });
-        let Some((bundle, sid, events, segs)) = snapshot else {
+        let is_replaying = self.core_replay.is_some();
+        let Some(g) = self.rt.as_ref().and_then(|rt| rt.game.as_ref()) else {
             return;
         };
-        let dir = self.replays_dir();
-        let is_new = self.live_replay_path.is_none();
-        let path = self
-            .live_replay_path
-            .get_or_insert_with(|| allocate_repal_path(&dir, "auto", sid))
-            .clone();
-        self.live_replay_last_flush = Instant::now();
-        self.live_replay_flushed_events = events;
-        self.live_replay_flushed_segments = segs;
-        self.live_replay_in_flight
-            .store(true, std::sync::atomic::Ordering::Release);
-        let in_flight = self.live_replay_in_flight.clone();
-        let _ = std::thread::Builder::new()
-            .name("repal-replay-ckpt".into())
-            .spawn(move || {
-                let _ = fs::create_dir_all(&dir);
-                if write_repal_archive(&path, &bundle).is_ok() {
-                    if is_new {
-                        rotate_auto_replays(&dir);
-                        eprintln!("[repal] Live replay checkpoint: {}", path.display());
-                    }
-                }
-                in_flight.store(false, std::sync::atomic::Ordering::Release);
-            });
+        self.replay_archiver.maybe_checkpoint(g, is_replaying);
+    }
+
+    pub(crate) fn archive_active_replay_on_return_to_title(&mut self) {
+        let is_replaying = self.core_replay.is_some();
+        let Some(rt) = self.rt.as_mut() else {
+            return;
+        };
+        let Some(g) = rt.game.as_mut() else {
+            return;
+        };
+        let fb = &rt.compositor.fb;
+        self.replay_archiver.finalize_active(
+            g,
+            is_replaying,
+            || encode_fb_png(fb),
+            true,
+            "return_to_title",
+        );
     }
 
     pub(crate) fn archive_active_replay_on_exit(&mut self) {
         self.flush_archived_replays();
-        if self.core_replay.is_some() {
+        let is_replaying = self.core_replay.is_some();
+        let Some(rt) = self.rt.as_mut() else {
             return;
-        }
-        let active = self.rt.as_ref().and_then(|rt| {
-            let g = rt.game.as_ref()?;
-            if g.recorder.is_active()
-                && g.recorder.total_events >= pal_core::game::replay_rec::MIN_EVENTS_FOR_ARCHIVE
-            {
-                let mut bundle = g.export_replay_bundle();
-                bundle.end_screenshot_png = encode_fb_png(&rt.compositor.fb);
-                let sid = g.world.scene_id;
-                Some((bundle, sid))
-            } else {
-                None
-            }
-        });
-        if let Some((bundle, sid)) = active {
-            if let Some(p) = self.finalize_auto_replay(&bundle, sid) {
-                eprintln!("[repal] Auto-archived session replay on exit: {}", p.display());
-            }
-        }
+        };
+        let Some(g) = rt.game.as_mut() else {
+            return;
+        };
+        let fb = &rt.compositor.fb;
+        self.replay_archiver
+            .finalize_active(g, is_replaying, || encode_fb_png(fb), false, "exit");
     }
 
     pub(crate) fn restart_recording(&mut self) {
@@ -419,9 +352,7 @@ impl DesktopApp {
         if let Some((bundle, sid)) = prev {
             let _ = self.finalize_auto_replay(&bundle, sid);
         } else {
-            self.live_replay_path = None;
-            self.live_replay_flushed_events = 0;
-            self.live_replay_flushed_segments = 0;
+            self.replay_archiver.reset_rolling();
         }
         if let Some(rt) = self.rt.as_mut() {
             let msg = match rt.ui.lang {
@@ -817,18 +748,6 @@ pub(crate) fn format_bug_report_state_snapshot(state_json: &serde_json::Value) -
     )
 }
 
-/// Bucket desktop user replays under `<user_dir>/replays/v<version>` so recordings
-/// from different engine versions stay cleanly separated.
-pub(crate) fn versioned_replays_dir(user_dir: &Path, version: &str) -> PathBuf {
-    let trimmed = version.trim().trim_start_matches('v');
-    let folder = if trimmed.is_empty() {
-        "v0.0.0".to_string()
-    } else {
-        format!("v{trimmed}")
-    };
-    user_dir.join("replays").join(folder)
-}
-
 /// Strictly parse and allowlist gameplay-only commands from dropped/picked `.cmd` replay files
 /// so untrusted `.cmd` files cannot write arbitrary paths, spawn `gh`, force-open arbitrary views,
 /// or invoke debug cheats (#198, #231).
@@ -919,53 +838,6 @@ pub(crate) fn is_ui_action_allowed_in_untrusted_replay(action: &pal_ui::UiAction
 
 pub(crate) fn is_ui_action_blocked_in_untrusted_replay(action: &pal_ui::UiAction) -> bool {
     !is_ui_action_allowed_in_untrusted_replay(action)
-}
-
-fn is_valid_lan_token(s: &str) -> bool {
-    s.len() >= 16
-        && s.len() <= 128
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-pub(crate) fn write_lan_token_file(path: &Path, tok: &str) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-        {
-            let _ = f.write_all(tok.as_bytes());
-            let _ = f.write_all(b"\n");
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-            return;
-        }
-    }
-    let _ = fs::write(path, format!("{tok}\n"));
-}
-
-pub(crate) fn load_or_create_lan_token_at(path: &Path) -> String {
-    if let Ok(raw) = fs::read_to_string(path) {
-        let trimmed = raw.trim();
-        if is_valid_lan_token(trimmed) {
-            return trimmed.to_string();
-        }
-    }
-    rotate_lan_token_at(path)
-}
-
-pub(crate) fn rotate_lan_token_at(path: &Path) -> String {
-    let tok = pal_headless::text_mode::transport::generate_session_token();
-    write_lan_token_file(path, &tok);
-    tok
 }
 
 /// Cross-platform system clipboard writer: native `arboard` on Linux (X11/Wayland), then
@@ -1115,10 +987,16 @@ quit
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("agent_lan_token.txt");
 
-        let t1 = load_or_create_lan_token_at(&path);
+        let t1 = load_or_create_lan_token_at(
+            &path,
+            pal_headless::text_mode::transport::generate_session_token,
+        );
         assert_eq!(t1.len(), 32);
         // Second load must reuse the exact same persisted token.
-        let t2 = load_or_create_lan_token_at(&path);
+        let t2 = load_or_create_lan_token_at(
+            &path,
+            pal_headless::text_mode::transport::generate_session_token,
+        );
         assert_eq!(t1, t2);
 
         #[cfg(unix)]
@@ -1129,10 +1007,19 @@ quit
         }
 
         // Explicit rotate produces a fresh token and persists it.
-        let t3 = rotate_lan_token_at(&path);
+        let t3 = rotate_lan_token_at(
+            &path,
+            pal_headless::text_mode::transport::generate_session_token,
+        );
         assert_eq!(t3.len(), 32);
         assert_ne!(t3, t1);
-        assert_eq!(load_or_create_lan_token_at(&path), t3);
+        assert_eq!(
+            load_or_create_lan_token_at(
+                &path,
+                pal_headless::text_mode::transport::generate_session_token,
+            ),
+            t3
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -201,6 +201,19 @@ pub struct TextModeConfig {
     pub loose_overlay: Option<PathBuf>,
     /// Optional OS user profile directory for reading `<user_dir>/pack.key`.
     pub user_dir: Option<PathBuf>,
+    /// Optional profile save-slot directory (`<user_dir>/saves` or `--saves`).
+    /// Falls back to `out_dir` when `None` (keeps isolated unit tests self-contained).
+    pub saves_dir: Option<PathBuf>,
+    /// Optional persistent user config path (`<user_dir>/config.json` or `--config`).
+    pub config_path: Option<PathBuf>,
+    /// Optional versioned auto-replay directory (`<user_dir>/replays/v<version>`).
+    /// When `None`, auto-replay archiving is disabled (default for unit tests).
+    pub replays_dir: Option<PathBuf>,
+    /// Optional bug-report output directory (`<user_dir>/bug_reports`).
+    /// Falls back to `<out_dir>/bug_reports` (or `.tmp/bug_reports` when `out_dir == "."`).
+    pub bug_reports_dir: Option<PathBuf>,
+    /// Optional persisted LAN auth token path (`<user_dir>/agent_lan_token.txt`) for non-loopback `--listen`.
+    pub lan_token_path: Option<PathBuf>,
     pub json_mode: bool,
     pub hd_mode: bool,
     pub lang: Language,
@@ -229,6 +242,11 @@ impl Default for TextModeConfig {
             packs_dir: None,
             loose_overlay: None,
             user_dir: None,
+            saves_dir: None,
+            config_path: None,
+            replays_dir: None,
+            bug_reports_dir: None,
+            lan_token_path: None,
             json_mode: false,
             hd_mode: true,
             lang: Language::ZhHans,
@@ -254,10 +272,58 @@ impl Default for TextModeConfig {
 pub struct HeadlessTextHost {
     pub app: HeadlessApp,
     pub out_dir: PathBuf,
+    pub saves_dir: Option<PathBuf>,
+    pub config_path: Option<PathBuf>,
+    pub bug_reports_dir: Option<PathBuf>,
+    pub archiver: Option<pal_runtime::repal_archive::AutoReplayArchiver>,
     bug_counter: usize,
 }
 
     impl HeadlessTextHost {
+        fn saves_root(&self) -> PathBuf {
+            self.saves_dir
+                .clone()
+                .unwrap_or_else(|| self.out_dir.clone())
+        }
+
+        pub fn flush_archived_replays(&mut self) {
+            let Some(archiver) = self.archiver.as_mut() else {
+                return;
+            };
+            if let Some(g) = self.app.rt.game.as_mut() {
+                archiver.flush_archived(g, || None);
+            }
+        }
+
+        pub fn maybe_checkpoint_replay(&mut self) {
+            let Some(archiver) = self.archiver.as_mut() else {
+                return;
+            };
+            if let Some(g) = self.app.rt.game.as_ref() {
+                archiver.maybe_checkpoint(g, self.app.rt.ui.replay_mode);
+            }
+        }
+
+        pub fn finalize_recording_with_reason(&mut self, reason: &str, clear_recorder: bool) {
+            let Some(archiver) = self.archiver.as_mut() else {
+                return;
+            };
+            if let Some(g) = self.app.rt.game.as_mut() {
+                archiver.finalize_active(
+                    g,
+                    self.app.rt.ui.replay_mode,
+                    || None,
+                    clear_recorder,
+                    reason,
+                );
+            }
+        }
+
+        pub fn archive_active_replay_on_exit(&mut self) {
+            self.flush_archived_replays();
+            self.finalize_recording_with_reason("exit", false);
+        }
+
         pub fn from_config(cfg: &TextModeConfig) -> Result<Self, String> {
             let mut app = if let Some(packs_dir) = &cfg.packs_dir {
                 let key = pal_runtime::pack_vfs::load_pack_key_for_packs(
@@ -311,11 +377,19 @@ pub struct HeadlessTextHost {
             app.rt.project();
         }
 
-        pal_runtime::disk::refresh_save_slots_from_vfs(&cfg.out_dir, &mut app.vfs, &mut app.rt);
+        let saves_root = cfg.saves_dir.as_deref().unwrap_or(&cfg.out_dir);
+        pal_runtime::disk::refresh_save_slots_from_vfs(saves_root, &mut app.vfs, &mut app.rt);
 
         Ok(Self {
             app,
             out_dir: cfg.out_dir.clone(),
+            saves_dir: cfg.saves_dir.clone(),
+            config_path: cfg.config_path.clone(),
+            bug_reports_dir: cfg.bug_reports_dir.clone(),
+            archiver: cfg
+                .replays_dir
+                .clone()
+                .map(pal_runtime::repal_archive::AutoReplayArchiver::new),
             bug_counter: 0,
         })
     }
@@ -347,34 +421,55 @@ impl TextHost for HeadlessTextHost {
     }
 
     fn service_host_cmds(&mut self) {
+        let was_in_title = self.app.rt.game.as_ref().is_some_and(|g| g.in_title);
         self.app.pump_host_cmds();
+        let now_in_title = self.app.rt.game.as_ref().is_some_and(|g| g.in_title);
+        if !was_in_title && now_in_title {
+            self.finalize_recording_with_reason("return_to_title", true);
+        } else {
+            self.flush_archived_replays();
+        }
     }
 
     fn handle_ui_action(&mut self, action: UiAction) {
         match action {
             UiAction::NewGame => {
                 let _ = self.app.new_game(0x5041_4C31);
+                self.flush_archived_replays();
             }
             UiAction::ReturnToTitle => {
+                self.finalize_recording_with_reason("return_to_title", true);
                 self.app.rt.set_in_title(true);
             }
             UiAction::ToggleHdMode => {
                 let hd = self.app.rt.ui.hd_mode;
                 self.app.rt.set_hd_mode(hd);
+                if let Some(cp) = self.config_path.as_deref() {
+                    let mut ucfg = pal_runtime::profile::UserConfig::load(cp);
+                    ucfg.hd_mode = hd;
+                    ucfg.save(cp);
+                }
             }
             UiAction::ToggleLanguage => {
                 let lang = self.app.rt.ui.lang;
                 self.app.rt.set_lang(lang);
+                if let Some(cp) = self.config_path.as_deref() {
+                    let mut ucfg = pal_runtime::profile::UserConfig::load(cp);
+                    ucfg.lang = lang;
+                    ucfg.save(cp);
+                }
+                let saves_root = self.saves_root();
                 pal_runtime::disk::refresh_save_slots_from_vfs(
-                    &self.out_dir,
+                    &saves_root,
                     &mut self.app.vfs,
                     &mut self.app.rt,
                 );
             }
             UiAction::SaveSlot(slot) => {
                 if let Some(json) = self.app.rt.save_json_str("text_mode", "headless") {
+                    let saves_root = self.saves_root();
                     // Match `pal-desktop` SaveStore naming (`slot_{slot}.json`, 0-based, #204).
-                    let path = self.out_dir.join(format!("slot_{slot}.json"));
+                    let path = saves_root.join(format!("slot_{slot}.json"));
                     if let Some(parent) = path.parent() {
                         if !parent.as_os_str().is_empty() {
                             let _ = fs::create_dir_all(parent);
@@ -382,22 +477,25 @@ impl TextHost for HeadlessTextHost {
                     }
                     let _ = fs::write(&path, json);
                     pal_runtime::disk::refresh_save_slots_from_vfs(
-                        &self.out_dir,
+                        &saves_root,
                         &mut self.app.vfs,
                         &mut self.app.rt,
                     );
                 }
             }
             UiAction::LoadSlot(slot) => {
-                let json_path = self.out_dir.join(format!("slot_{slot}.json"));
+                let saves_root = self.saves_root();
+                let json_path = saves_root.join(format!("slot_{slot}.json"));
                 if json_path.is_file() {
                     if load_save_into_rt(&mut self.app.rt, &json_path).is_ok() {
                         self.app.pump_host_cmds();
+                        self.flush_archived_replays();
                     }
                 } else if slot == 0 {
                     if let Ok(bytes) = self.app.vfs.read_bytes("orig_saves/10.rpg") {
                         if self.app.rt.load_dos_rpg(&bytes) {
                             self.app.pump_host_cmds();
+                            self.flush_archived_replays();
                         }
                     }
                 }
@@ -406,6 +504,7 @@ impl TextHost for HeadlessTextHost {
                 if let Some(path) = pal_runtime::disk::find_preset_save_file(idx, None) {
                     if load_save_into_rt(&mut self.app.rt, &path).is_ok() {
                         self.app.pump_host_cmds();
+                        self.flush_archived_replays();
                     }
                 }
             }
@@ -415,6 +514,7 @@ impl TextHost for HeadlessTextHost {
                     if let Ok(bytes) = self.app.vfs.read_bytes(&key) {
                         if self.app.rt.load_dos_rpg(&bytes) {
                             self.app.pump_host_cmds();
+                            self.flush_archived_replays();
                         }
                     }
                 }
@@ -433,16 +533,19 @@ impl TextHost for HeadlessTextHost {
     }
 
     fn on_lang_changed(&mut self, _lang: Language) {
+        let saves_root = self.saves_root();
         pal_runtime::disk::refresh_save_slots_from_vfs(
-            &self.out_dir,
+            &saves_root,
             &mut self.app.vfs,
             &mut self.app.rt,
         );
     }
 
     fn export_bugreport(&mut self, desc: &str) -> Result<serde_json::Value, String> {
-        // Respect `--out-dir` when specified instead of hardcoding `.tmp/bug_reports` (#206).
-        let out_dir = if self.out_dir == Path::new(".") {
+        let out_dir = if let Some(dir) = &self.bug_reports_dir {
+            dir.clone()
+        } else if self.out_dir == Path::new(".") {
+            // Respect `--out-dir` when specified instead of hardcoding `.tmp/bug_reports` (#206).
             PathBuf::from(".tmp/bug_reports")
         } else {
             self.out_dir.join("bug_reports")
@@ -533,6 +636,7 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
                 }
             }
             let reply = engine.execute_sync(&mut host, &cmd, false);
+            host.flush_archived_replays();
             let _ = write_reply(&mut stdout, cfg.json_mode, &reply, false);
             if reply.bye {
                 break;
@@ -540,11 +644,13 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
             if !reply.response["ok"].as_bool().unwrap_or(true) && !reply.golden_failed {
                 had_err = true;
                 if !cfg.keep_going {
+                    host.archive_active_replay_on_exit();
                     // Prioritize golden diff exit code (2) consistently with GUI batch mode (#227).
                     return if engine.golden_failed_any { 2 } else { 1 };
                 }
             }
         }
+        host.archive_active_replay_on_exit();
         if engine.golden_failed_any {
             return 2;
         }
@@ -553,13 +659,38 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
 
     // 2. Socket mode (`--listen <IP:PORT>`)
     if let Some(addr) = &cfg.listen_addr {
-        let server = match ChannelServer::start_tcp(addr, cfg.json_mode, cfg.record_file.clone()) {
+        let is_non_loopback = addr
+            .parse::<std::net::SocketAddr>()
+            .map(|a| !a.ip().is_loopback())
+            .unwrap_or_else(|_| !addr.starts_with("localhost:") && !addr.starts_with("127."));
+        let preset_token = if is_non_loopback {
+            cfg.lan_token_path.as_deref().map(|p| {
+                pal_runtime::profile::load_or_create_lan_token_at(
+                    p,
+                    transport::generate_session_token,
+                )
+            })
+        } else {
+            None
+        };
+        let server = match ChannelServer::start_tcp_with_token(
+            addr,
+            cfg.json_mode,
+            cfg.record_file.clone(),
+            preset_token,
+        ) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("[repal] failed to start socket server: {e}");
                 return 1;
             }
         };
+        if let Some(archiver) = host.archiver.as_ref() {
+            eprintln!(
+                "[repal] Replay auto-archive dir: {}",
+                archiver.replays_dir().display()
+            );
+        }
         if !cfg.json_mode {
             if let Some(tok) = server.auth_token() {
                 println!("[repal] Listening on {addr} | LAN auth token: {tok} (send 'auth {tok}' as first line)");
@@ -575,12 +706,17 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
             match server.rx.recv_timeout(std::time::Duration::from_millis(50)) {
                 Ok(req) => {
                     let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
+                    host.flush_archived_replays();
+                    host.maybe_checkpoint_replay();
                     let _ = req.reply_tx.send(reply);
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    host.maybe_checkpoint_replay();
+                }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        host.archive_active_replay_on_exit();
         drop(server);
         return 0;
     }
@@ -595,16 +731,21 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
         match server.rx.recv_timeout(std::time::Duration::from_millis(50)) {
             Ok(req) => {
                 let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
+                host.flush_archived_replays();
+                host.maybe_checkpoint_replay();
                 let is_bye = reply.bye;
                 let _ = req.reply_tx.send(reply);
                 if is_bye {
                     break;
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                host.maybe_checkpoint_replay();
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    host.archive_active_replay_on_exit();
     drop(server);
     if engine.golden_failed_any { 2 } else { 0 }
 }

@@ -13,6 +13,8 @@ pub mod disk;
 #[cfg(feature = "disk")]
 pub mod pack_vfs;
 #[cfg(feature = "disk")]
+pub mod profile;
+#[cfg(feature = "disk")]
 pub mod repal_archive;
 pub mod replay_player;
 pub mod rpk;

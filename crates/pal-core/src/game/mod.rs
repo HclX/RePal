@@ -710,6 +710,20 @@ impl Game {
         self.recorder.finished_archive.take()
     }
 
+    /// Finalize and clear the active recording on session end (Return to Title / Game Over) so
+    /// leaving gameplay archives immediately without double-writing on the next New Game / Load.
+    pub fn finish_recording(&mut self) -> Option<replay_rec::ReplayBundle> {
+        let mut out = self.recorder.finished_archive.take();
+        if self.recorder.is_active()
+            && !self.recorder.segments.is_empty()
+            && self.recorder.total_events >= replay_rec::MIN_EVENTS_FOR_ARCHIVE
+        {
+            out = Some(self.recorder.export_bundle(self.tick_count));
+        }
+        self.recorder.clear_active_segments();
+        out
+    }
+
     /// Hint to the recorder that a scene transition or battle occurred.
     pub(crate) fn record_auto_checkpoint(&mut self, _reason: &str, _force: bool) {
         if self.recorder.is_active() && !self.in_title {

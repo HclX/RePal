@@ -18,14 +18,15 @@ This document covers the `.repal.gz` archive format, crash-safe live auto-archiv
 Previously, `finished_archive` was only populated on session boundaries (New Game / Load Save / Return to Title) and `archive_active_replay_on_exit()` only ran on `WindowEvent::CloseRequested`. A long `--listen` GUI+Text session terminated by external `SIGTERM` (or `Ctrl+C` / crash) lost the entire in-memory recording.
 
 ### Implemented Safeguards
-1. **Background Rolling Checkpoints** (`crates/pal-desktop/src/session_io.rs`):
-   - `DesktopApp::maybe_checkpoint_active_replay()` runs from `about_to_wait` and spawns a background gzip writer thread (at most 1 in-flight at a time, skipping PNG encoding so main-thread overhead is <1 ms) whenever:
+1. **Shared `AutoReplayArchiver` & `ProfilePaths`** (`crates/pal-runtime/src/repal_archive.rs`, `profile.rs`, `#37`, `#78`):
+   - Reused identically by **GUI**, **GUI+Text (`--gui --text` / `--gui --listen`)**, and **headless `--text` (`--listen`, stdio, and batch)** — no mode-specific drift.
+   - `maybe_checkpoint()` spawns a background gzip writer thread (at most 1 in-flight at a time; skips PNG encoding on background ticks so main-thread overhead is <1 ms) whenever:
      - A new replay segment is split (scene change / battle end / save) and ≥ 60 s elapsed since the last flush, **or**
      - ≥ 180 s (3 minutes) elapsed with new recorded events.
    - Each session allocates **one** rolling file in `<user_dir>/replays/v<version>/` and atomically updates it via `.tmp` → `fs::rename`.
-   - On clean session end / exit / "New Recording", `finalize_auto_replay()` atomically overwrites that same path with the final `end_screenshot.png`, leaving zero duplicate files.
-2. **Graceful `SIGTERM` / `SIGINT` Flush** (`crates/pal-desktop/src/main.rs`, `app_events.rs`):
-   - Unix installs a lightweight signal handler setting a global `AtomicBool` (`SIGNAL_EXIT`), polled every 20 ms in `about_to_wait`. Receiving `SIGTERM` or `SIGINT` synchronously flushes the active replay up to the last tick and exits cleanly.
+   - On `NewGame` / `LoadSave`, `ReturnToTitle` / `GameOver` (including declining defeat retry), or clean exit (`quit`, EOF, `SIGTERM`/`SIGINT`), the archiver finalizes that same path synchronously (clearing segments on `ReturnToTitle`/`GameOver` so subsequent starts never double-write).
+2. **Graceful `SIGTERM` / `SIGINT` Flush** (`crates/pal-desktop/src/main.rs`, `app_events.rs`, `pal-headless/src/text_mode/mod.rs`):
+   - Unix installs a lightweight signal handler setting a global `AtomicBool` (`SIGNAL_EXIT`), polled by both `DesktopApp::about_to_wait` and `run_text_mode`'s `--listen`/stdio loops. Receiving `SIGTERM` or `SIGINT` synchronously flushes the active replay up to the last tick and exits cleanly.
 3. **Human-Readable Timestamps & Mixed-Format Rotation** (`crates/pal-runtime/src/repal_archive.rs`):
    - Filenames use `<prefix>_<YYYY-MM-DD_HH-MM-SS>_<seq:04>_sc<S>.repal.gz` (local wall-clock time on Unix, UTC fallback elsewhere).
    - `auto_replay_sort_key()` parses human-readable timestamps as well as legacy `unix_ms` and `unix_secs` filenames so `rotate_auto_replays()` sorts all generations chronologically.
