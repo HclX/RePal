@@ -1360,6 +1360,68 @@ class TestQCGatesAndRepair(unittest.TestCase):
             self.assertTrue(occ[152:167, 160:176].all())
             self.assertFalse(occ[152:167, 144:160].any())
 
+    def test_trace_reachable_scripts_filters_foreign_event_bindings(self) -> None:
+        """Cross-scene `event_set_trigger_script` must not leak foreign scripts when `allowed_event_ids` is set."""
+        scripts = {
+            "s_root": [
+                {"op": "event_set_trigger_script", "event_id": 10, "target": "s_local"},
+                {"op": "event_set_trigger_script", "event_id": 999, "target": "s_foreign"},
+                {"op": "call", "target": "s_shared"},
+            ],
+            "s_local": [{"op": "end"}],
+            "s_foreign": [{"op": "party_set_pos", "x": 2, "y": 2}],
+            "s_shared": [{"op": "end"}],
+        }
+        unscoped = track_b_pipeline.trace_reachable_scripts(["s_root"], scripts, max_hops=3)
+        self.assertIn("s_foreign", unscoped)
+
+        scoped = track_b_pipeline.trace_reachable_scripts(
+            ["s_root"], scripts, max_hops=3, allowed_event_ids={10, 11}
+        )
+        self.assertIn("s_local", scoped)
+        self.assertIn("s_shared", scoped)
+        self.assertNotIn("s_foreign", scoped)
+
+    def test_camera_visible_mask_prunes_open_water_margin_keeps_fence_and_cutscenes(self) -> None:
+        """Open-water/field maps whose BFS leaks to the border must fall back to fence + scripts + events envelope."""
+        with tempfile.TemporaryDirectory() as td:
+            maps_dir = Path(td)
+            # Build a 64x128x2 map where outer water/grass is completely unblocked (`blk == False`),
+            # and a maze obstacle fence (`0x2000`) sits only in `y = [20..70]` (pixel y = 320..1128).
+            arr = np.zeros((128, 64, 2, 4), dtype=np.uint8)
+            arr[20, 20:44, 0, 1] = 0x20
+            arr[70, 20:44, 0, 1] = 0x20
+            arr[20:71, 20, 0, 1] = 0x20
+            arr[20:71, 44, 0, 1] = 0x20
+            # Leave a dock gap on the south fence so BFS escapes into the open ocean/grass margin
+            arr[70, 32, 0, 1] = 0x00
+            (maps_dir / "map_099.bin").write_bytes(arr.tobytes())
+
+            scenes = [{"id": 99, "map_id": 99, "event_start": 100, "event_end": 101, "script_enter": "s_enter", "script_teleport": ""}]
+            events = [
+                {"id": 100, "x": 1024, "y": 800, "state": 1, "vanish_time": 0, "sprite_id": 0, "trigger_mode": 0, "script_trigger": "s_ride", "script_auto": ""},
+                {"id": 101, "x": 1152, "y": 900, "state": 1, "vanish_time": 0, "sprite_id": 0, "trigger_mode": 0, "script_trigger": "", "script_auto": ""},
+            ]
+            scripts = {
+                "s_enter": [{"op": "party_set_pos", "x": 32, "y": 50}, {"op": "scene_change", "scene_id": 99}],
+                "s_ride": [{"op": "ride_npc_to_normal", "args": [36, 75, 0]}],
+            }
+            tile_occ = np.ones((2048, 2048), dtype=bool)
+            with mock.patch.object(track_b_pipeline, "MAPS_BIN", maps_dir):
+                vis, _, all_pts = track_b_pipeline.compute_reachable_walkable_and_events(99, scenes, events, scripts)
+                vis_mask = track_b_pipeline.compute_camera_visible_mask_1x(99, tile_occ, scenes, events, scripts)
+
+            # Raw BFS did escape past the dock gap to the border
+            self.assertGreater(len(vis), 8000)
+            # Pruned mask keeps 100% of obstacle fence, event points, and scripted ride_npc_to target viewport
+            self.assertTrue(vis_mask[320, 640])      # NW fence corner
+            self.assertTrue(vis_mask[800, 1024])     # ev#100
+            self.assertTrue(vis_mask[1200, 1152])    # ride_npc_to_normal (36, 75) -> (1152, 1200)
+            # Far southern unblocked margin (`y >= 1600`) and far northern margin (`y < 100`) are pruned!
+            self.assertFalse(vis_mask[1900, 1024])
+            self.assertFalse(vis_mask[40, 1024])
+            self.assertLess(float(vis_mask.mean()), 0.70)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -263,7 +263,13 @@ def is_map_done(map_id: int) -> bool:
     return (GFX / "maps_hd" / f"map_{map_id:03d}" / "meta.json").exists()
 
 
-def trace_reachable_scripts(seed_labels: list[str], all_scripts: dict[str, list[dict]], max_hops: int = 4) -> set[str]:
+def trace_reachable_scripts(
+    seed_labels: list[str],
+    all_scripts: dict[str, list[dict]],
+    max_hops: int = 4,
+    *,
+    allowed_event_ids: set[int] | None = None,
+) -> set[str]:
     visited: set[str] = set()
     q = deque((lbl, 0) for lbl in seed_labels if lbl and lbl in all_scripts)
     while q:
@@ -278,6 +284,12 @@ def trace_reachable_scripts(seed_labels: list[str], all_scripts: dict[str, list[
             # Do NOT follow across `scene_change` to unrelated scenes
             if op == "scene_change":
                 break
+            # When scoped to a scene's event IDs, do NOT follow dynamically armed scripts
+            # targeting events belonging to a different scene (e.g. `s_119e` armed across scenes).
+            if allowed_event_ids is not None and op in ("event_set_trigger_script", "event_set_auto_script"):
+                eid_raw = st.get("event_id")
+                if eid_raw is not None and int(eid_raw) not in allowed_event_ids:
+                    continue
             for key in ("target", "on_no", "else_jump", "jump_if_less", "on_defeat", "on_flee"):
                 v = st.get(key)
                 if isinstance(v, str) and v in all_scripts and v not in visited:
@@ -494,8 +506,13 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
                 armed_roots.append(armed_lbl)
                 if ep:
                     root_origin[armed_lbl] = ep
-        base_reachable = set(trace_reachable_scripts(scene_script_roots, all_scripts, max_hops=3))
-        all_reachable = trace_reachable_scripts(scene_script_roots + armed_roots, all_scripts, max_hops=3)
+        scene_ev_ids = set(range(s["event_start"], s["event_end"] + 1))
+        base_reachable = set(
+            trace_reachable_scripts(scene_script_roots, all_scripts, max_hops=3, allowed_event_ids=scene_ev_ids)
+        )
+        all_reachable = trace_reachable_scripts(
+            scene_script_roots + armed_roots, all_scripts, max_hops=3, allowed_event_ids=scene_ev_ids
+        )
         for lbl in all_reachable:
             is_armed_only = lbl not in base_reachable
             steps = all_scripts.get(lbl, [])
@@ -585,12 +602,17 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
                 return True
         return False
 
+    # Enforce SDLPAL's `fCheckRange` (`5 <= tx < 58 && 7 <= ty < 128`) during walkable BFS,
+    # matching `pal-core::isometric::MapGrid::is_party_blocked`.
+    def _in_party_range(tx: int, ty: int) -> bool:
+        return 5 <= tx < 58 and 7 <= ty < 128
+
     vis: set[tuple[int, int, int]] = set()
     q = deque()
     for sx, sy in seeds:
         h = 1 if (sx % 32) != 0 else 0
         tx, ty = sx // 32, sy // 16
-        if 0 <= tx < 64 and 0 <= ty < 128 and not blk[ty, tx, h] and (ty, tx, h) not in vis:
+        if _in_party_range(tx, ty) and not blk[ty, tx, h] and (ty, tx, h) not in vis:
             vis.add((ty, tx, h))
             if not in_door(sx, sy):
                 q.append((ty, tx, h))
@@ -602,13 +624,25 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
             nx, ny = px + dx, py + dy
             nh = 1 if (nx % 32) != 0 else 0
             ntx, nty = nx // 32, ny // 16
-            if 0 <= ntx < 64 and 0 <= nty < 128 and not blk[nty, ntx, nh] and (nty, ntx, nh) not in vis:
+            if _in_party_range(ntx, nty) and not blk[nty, ntx, nh] and (nty, ntx, nh) not in vis:
                 vis.add((nty, ntx, nh))
                 if not in_door(nx, ny):
                     q.append((nty, ntx, nh))
 
+    # Open-water / open-field leak guard:
+    # On full-bleed maps where exterior water/grass/fog lacks `0x2000` obstacle bits (e.g. map_006
+    # lotus-pad maze, map_016 foggy forest, map_017 bamboo grove), walkable BFS leaks out through
+    # dock/edge gaps and floods the entire map margin. Fall back to the obstacle-fence + scripts +
+    # events envelope so `compute_camera_visible_mask_1x` prunes empty outer margins safely.
+    hits_border = any(tx in (5, 57) or ty in (7, 127) for (ty, tx, _) in vis)
+    if len(vis) > 8000 and hits_border and blk.any():
+        bys, bxs, bhs = np.where(blk)
+        anchor_pts = [(int(bx) * 32 + int(bh) * 16, int(by) * 16 + int(bh) * 8) for by, bx, bh in zip(bys, bxs, bhs)]
+    else:
+        anchor_pts = [(tx * 32 + h * 16, ty * 16 + h * 8) for (ty, tx, h) in vis]
+
     all_pts = (
-        [(tx * 32 + h * 16, ty * 16 + h * 8) for (ty, tx, h) in vis]
+        anchor_pts
         + seeds
         + ev_pts
         + cam_pans
@@ -617,7 +651,15 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
     return vis, active_evs, all_pts
 
 
-def compute_camera_visible_mask_1x(map_id: int, tile_occ: np.ndarray, scenes, events, all_scripts) -> np.ndarray:
+def compute_camera_visible_mask_1x(
+    map_id: int,
+    tile_occ: np.ndarray,
+    scenes,
+    events,
+    all_scripts,
+    *,
+    pad: int = 48,
+) -> np.ndarray:
     """Compute zero-hole 2048x2048 1x mask of occupied map pixels visible from reachable camera positions."""
     if not tile_occ.any():
         return tile_occ
@@ -632,10 +674,10 @@ def compute_camera_visible_mask_1x(map_id: int, tile_occ: np.ndarray, scenes, ev
         # Clamp camera just like `pal-render`: `camX = clamp(0, 1728, px - 160)`, `camY = clamp(0, 1848, py - 112)`
         cx = max(0, min(2048 - 320, px - 160))
         cy = max(0, min(2048 - 200, py - 112))
-        x0 = max(0, cx - 24)
-        x1 = min(2048, cx + 320 + 24)
-        y0 = max(0, cy - 24)
-        y1 = min(2048, cy + 200 + 24)
+        x0 = max(0, cx - pad)
+        x1 = min(2048, cx + 320 + pad)
+        y0 = max(0, cy - pad)
+        y1 = min(2048, cy + 200 + pad)
         cam_mask[y0:y1, x0:x1] = True
 
     # Fill enclosed interior camera/forest cavities (e.g. dense tree rings) intersected with `tile_occ`
@@ -1695,9 +1737,13 @@ def prepare_map_patches(
     native_4x: bool = False,
     style: str = "gongbi",
     prompt_hint: str = "",
+    full_canvas: bool = False,
 ) -> list[dict]:
     full_1x, sort_y_1x, tile_occ_1x = render_map_1x_and_sort_y(map_id)
-    vis_1x = compute_camera_visible_mask_1x(map_id, tile_occ_1x, scenes, events, all_scripts)
+    if full_canvas:
+        vis_1x = binary_fill_holes(tile_occ_1x) & tile_occ_1x
+    else:
+        vis_1x = compute_camera_visible_mask_1x(map_id, tile_occ_1x, scenes, events, all_scripts)
 
     np.save(work_dir / f"map_{map_id:03d}_sort_y_1x.npy", sort_y_1x)
     np.save(work_dir / f"map_{map_id:03d}_vis_1x.npy", vis_1x)
@@ -4418,6 +4464,7 @@ def cmd_prepare(
     prompt_hint: str = "",
     from_recipe: bool = False,
     recipe_path: Path | None = None,
+    full_canvas: bool = False,
 ):
     work_dir.mkdir(parents=True, exist_ok=True)
     for stale in ("sprite_sheets_list.json", "portrait_sheets_list.json"):
@@ -4462,6 +4509,7 @@ def cmd_prepare(
                 native_4x=native_4x,
                 style=style,
                 prompt_hint=prompt_hint,
+                full_canvas=full_canvas,
             )
         )
     if todo_mgos:
@@ -5261,6 +5309,11 @@ def main():
         help="Prepare map patches even if maps_hd/map_<id>/ already exists",
     )
     p_prep.add_argument(
+        "--full-canvas",
+        action="store_true",
+        help="Disable camera-envelope pruning and bake all occupied 1x map pixels",
+    )
+    p_prep.add_argument(
         "--prompt-hint",
         type=str,
         default="",
@@ -5339,6 +5392,7 @@ def main():
             prompt_hint=args.prompt_hint,
             from_recipe=args.from_recipe,
             recipe_path=args.recipe,
+            full_canvas=args.full_canvas,
         )
     elif args.cmd == "prepare-chained-patch":
         cmd_prepare_chained_patch(
