@@ -715,11 +715,9 @@ mod tests {
             bug_report_rx: None,
             update_rx: None,
             pending_update: None,
-            live_replay_path: None,
-            live_replay_last_flush: Instant::now(),
-            live_replay_flushed_events: 0,
-            live_replay_flushed_segments: 0,
-            live_replay_in_flight: Arc::new(AtomicBool::new(false)),
+            replay_archiver: pal_runtime::repal_archive::AutoReplayArchiver::new(
+                std::env::temp_dir().join("repal_test_replays"),
+            ),
             should_exit: false,
             exit_code: 0,
         }
