@@ -637,6 +637,36 @@ pub extern "C" fn wasm_ui_set_save_slot(slot: u32, exists: u32, detail_len: usiz
     });
 }
 
+/// Set a user save slot using the shared Rust scene-name resolver (localized `data.scenes` /
+/// `i18n_en.scenes` -> optional JSON `sceneName` in `key_scratch` -> `"Scene #<id>"`).
+#[no_mangle]
+pub extern "C" fn wasm_ui_set_save_slot_scene(
+    slot: u32,
+    exists: u32,
+    scene_id: u32,
+    level: u32,
+    json_name_len: usize,
+) {
+    STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let json_name = if json_name_len > 0 {
+            std::str::from_utf8(&st.key_scratch[..json_name_len.min(st.key_scratch.len())])
+                .ok()
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
+        let detail = st
+            .rt
+            .resolve_save_slot_detail(scene_id as u16, level as u64, json_name.as_deref());
+        if let Some(s) = st.rt.ui.save_slots.get_mut(slot as usize) {
+            s.exists = exists != 0;
+            s.detail = detail;
+            st.rt.compositor.mark_ui_dirty();
+        }
+    });
+}
+
 #[no_mangle]
 pub extern "C" fn wasm_ui_set_demo_save(idx: u32, count: u32, detail_len: usize) {
     STATE.with(|cell| {
@@ -665,6 +695,54 @@ pub extern "C" fn wasm_ui_set_orig_save(idx: u32, count: u32, orig_slot: u32, de
         let detail = std::str::from_utf8(&st.key_scratch[..detail_len.min(st.key_scratch.len())])
             .unwrap_or("")
             .to_string();
+        let i = idx as usize;
+        if i == 0 || st.rt.ui.orig_saves.len() != count as usize {
+            st.rt.ui.orig_saves.resize_with(count as usize, Default::default);
+        }
+        if let Some(s) = st.rt.ui.orig_saves.get_mut(i) {
+            s.slot = orig_slot as usize;
+            s.label = format!("原版 {:02}", orig_slot);
+            s.exists = true;
+            s.detail = detail;
+            st.rt.compositor.mark_ui_dirty();
+        }
+    });
+}
+
+/// Set an original DOS save slot using the shared Rust scene-name resolver so English mode
+/// and generic manifest placeholders resolve against `data.scenes` / `i18n_en.scenes`.
+#[no_mangle]
+pub extern "C" fn wasm_ui_set_orig_save_scene(
+    idx: u32,
+    count: u32,
+    orig_slot: u32,
+    scene_id: u32,
+    level: u32,
+    fallback_zh_len: usize,
+) {
+    STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        let fallback_zh = std::str::from_utf8(
+            &st.key_scratch[..fallback_zh_len.min(st.key_scratch.len())],
+        )
+        .unwrap_or("")
+        .to_string();
+        let lv_part = if level > 0 {
+            format!("Lv.{level}")
+        } else {
+            String::new()
+        };
+        let fallback_en = if lv_part.is_empty() {
+            format!("Scene #{scene_id}")
+        } else {
+            format!("Scene #{scene_id} {lv_part}")
+        };
+        let detail = st.rt.resolve_orig_save_detail(
+            scene_id as u16,
+            &lv_part,
+            &fallback_zh,
+            &fallback_en,
+        );
         let i = idx as usize;
         if i == 0 || st.rt.ui.orig_saves.len() != count as usize {
             st.rt.ui.orig_saves.resize_with(count as usize, Default::default);

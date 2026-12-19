@@ -313,6 +313,14 @@ pub struct UiState {
     pub save_tab: SaveTab,
     pub demo_saves: Vec<SaveSlotSummary>,
     pub orig_saves: Vec<SaveSlotSummary>,
+    /// Tracks which `(tab, cursor)` the save-slot marquee timer belongs to.
+    pub save_marquee_key: (SaveTab, usize),
+    /// Fixed 20 ms tick counter for the currently selected overflowing save slot.
+    pub save_marquee_tick: u32,
+    /// Horizontal overflow (in 1x base px) of the selected save slot detail; `0` disables ticking.
+    pub save_marquee_overflow_px: i32,
+    /// Current horizontal ping-pong scroll offset (in 1x base px) for the selected save slot.
+    pub save_marquee_offset_px: i32,
     /// Exclusive replay mode: replaces gameplay RootMenu with ReplayMenu (Chapters/TakeOver/System/Remake).
     pub replay_mode: bool,
     pub replay_chapters: Vec<ReplayChapterSummary>,
@@ -346,6 +354,28 @@ impl Default for UiState {
 
 /// Total number of save slots (20 pages × 5 slots per page in the DOS Save/Load UI).
 pub const SAVE_SLOT_COUNT: usize = 100;
+
+/// Compute ping-pong marquee offset (in 1x base px) from a 50 Hz (20 ms) tick counter.
+/// Pause 1.0 s at start -> scroll at 25 base-px/s -> pause 1.0 s at end -> scroll back.
+pub fn compute_save_marquee_offset(tick: u32, overflow_px: i32) -> i32 {
+    if overflow_px <= 0 {
+        return 0;
+    }
+    const PAUSE_TICKS: u32 = 50; // 1.0 s at 50 Hz
+    const STEP_TICKS: u32 = 2; // 1 base-px every 40 ms (25 base-px/s)
+    let travel = (overflow_px as u32) * STEP_TICKS;
+    let cycle = PAUSE_TICKS + travel + PAUSE_TICKS + travel;
+    let pos = tick % cycle;
+    if pos < PAUSE_TICKS {
+        0
+    } else if pos < PAUSE_TICKS + travel {
+        ((pos - PAUSE_TICKS) / STEP_TICKS) as i32
+    } else if pos < PAUSE_TICKS + travel + PAUSE_TICKS {
+        overflow_px
+    } else {
+        overflow_px - ((pos - (PAUSE_TICKS + travel + PAUSE_TICKS)) / STEP_TICKS) as i32
+    }
+}
 
 impl UiState {
     pub fn new() -> Self {
@@ -404,6 +434,10 @@ impl UiState {
             save_tab: SaveTab::User,
             demo_saves: Vec::new(),
             orig_saves: Vec::new(),
+            save_marquee_key: (SaveTab::User, 0),
+            save_marquee_tick: 0,
+            save_marquee_overflow_px: 0,
+            save_marquee_offset_px: 0,
             replay_mode: false,
             replay_chapters: Vec::new(),
             replay_chapter_cursor: 0,
@@ -446,9 +480,35 @@ impl UiState {
             if n > 0 && self.save_slot_cursor >= n {
                 self.save_slot_cursor = 0;
             }
+            self.reset_save_marquee();
+        } else if matches!(self.view, UiView::SaveLoadSlots(_)) {
+            self.reset_save_marquee();
         }
         self.view = view;
         self.dirty = true;
+    }
+
+    pub fn reset_save_marquee(&mut self) {
+        self.save_marquee_tick = 0;
+        self.save_marquee_overflow_px = 0;
+        self.save_marquee_offset_px = 0;
+    }
+
+    /// Advance the selected save-slot ping-pong marquee by one 20 ms tick.
+    /// Returns `true` only when the integer scroll offset (in 1x base px) changed,
+    /// keeping `RenderKey` frame-skipping idle during pauses and non-overflowing slots.
+    pub fn step_save_marquee(&mut self) -> bool {
+        if !matches!(self.view, UiView::SaveLoadSlots(_)) || self.save_marquee_overflow_px <= 0 {
+            return false;
+        }
+        self.save_marquee_tick = self.save_marquee_tick.wrapping_add(1);
+        let next = compute_save_marquee_offset(self.save_marquee_tick, self.save_marquee_overflow_px);
+        if next != self.save_marquee_offset_px {
+            self.save_marquee_offset_px = next;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn is_modal_open(&self) -> bool {

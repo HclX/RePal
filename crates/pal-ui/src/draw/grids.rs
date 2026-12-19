@@ -382,6 +382,7 @@ pub(super) fn draw_save_load_slots(
     let bx = 136;
     let n_len = 10; // 176px wide -> fits both localized slot label + scene/level cleanly
     if slot_count == 0 {
+        ui.reset_save_marquee();
         draw_pal_single_line_box(fb, cache, bx, 7, n_len, s, hd);
         let empty_msg = tr(ui, "暫無存檔", "暂无存档", "No Saves Available");
         fonts.draw_text_outlined(
@@ -395,6 +396,13 @@ pub(super) fn draw_save_load_slots(
         );
         return;
     }
+    let marquee_key = (active_tab, ui.save_slot_cursor);
+    if ui.save_marquee_key != marquee_key {
+        ui.save_marquee_key = marquee_key;
+        ui.reset_save_marquee();
+    }
+    let mut selected_overflow_px = 0i32;
+    let font_px = (10 * s) as u16;
     for row in 0..page_size {
         let i = page_start + row;
         let Some((slot_num, slot_exists, slot_detail)) =
@@ -405,6 +413,7 @@ pub(super) fn draw_save_load_slots(
         let ry = 7 + (row as i32) * 38;
         let (bw, bh) = draw_pal_single_line_box(fb, cache, bx, ry, n_len, s, hd);
         let sel = ui.save_slot_cursor == i;
+        let color = if sel { Color::GOLD_HI } else { Color::PAPER_TEXT };
         let slot_label = match (active_tab, ui.lang) {
             (SaveTab::User, pal_core::Language::En) => format!("Slot {:02}", i + 1),
             (SaveTab::User, pal_core::Language::ZhHans) => format!("进度{:02}", i + 1),
@@ -421,16 +430,46 @@ pub(super) fn draw_save_load_slots(
         } else {
             slot_detail.as_str()
         };
-        let line = format!("{}  {}", slot_label, detail);
-        fonts.draw_text_outlined(
-            fb,
-            (bx + 12) * s,
-            (ry + 11) * s,
-            &line,
-            (10 * s) as u16,
-            if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
-            Color::BLACK,
-        );
+        let text_x_px = (bx + 12) * s;
+        let text_y_px = (ry + 11) * s;
+        let prefix = format!("{slot_label}  ");
+        fonts.draw_text_outlined(fb, text_x_px, text_y_px, &slot_label, font_px, color, Color::BLACK);
+        let detail_x_px = text_x_px + fonts.measure_text(&prefix, font_px);
+        let detail_right_px = (bx + bw - 10) * s;
+        let avail_w_px = (detail_right_px - detail_x_px).max(0);
+        let detail_w_px = fonts.measure_text(detail, font_px);
+
+        if detail_w_px <= avail_w_px || avail_w_px <= 0 {
+            fonts.draw_text_outlined(fb, detail_x_px, text_y_px, detail, font_px, color, Color::BLACK);
+        } else if sel {
+            let overflow_base_px = (detail_w_px - avail_w_px + s - 1) / s.max(1);
+            selected_overflow_px = overflow_base_px;
+            let offset_px = ui.save_marquee_offset_px.clamp(0, overflow_base_px) * s;
+            let clip = [detail_x_px - s, (ry + 2) * s, detail_right_px, (ry + bh - 2) * s];
+            fonts.draw_text_outlined_clipped(
+                fb,
+                detail_x_px - offset_px,
+                text_y_px,
+                detail,
+                font_px,
+                color,
+                Color::BLACK,
+                clip,
+            );
+        } else {
+            let clipped = truncate_detail_preserve_level(fonts, detail, font_px, avail_w_px);
+            let clip = [detail_x_px - s, (ry + 2) * s, detail_right_px, (ry + bh - 2) * s];
+            fonts.draw_text_outlined_clipped(
+                fb,
+                detail_x_px,
+                text_y_px,
+                &clipped,
+                font_px,
+                color,
+                Color::BLACK,
+                clip,
+            );
+        }
         ui.hit_rects.push(HitRect {
             x: bx,
             y: ry,
@@ -439,6 +478,51 @@ pub(super) fn draw_save_load_slots(
             tag: HitTag::SaveSlot(i),
         });
     }
+    ui.save_marquee_overflow_px = selected_overflow_px;
+    if selected_overflow_px == 0 {
+        ui.save_marquee_tick = 0;
+        ui.save_marquee_offset_px = 0;
+    } else if ui.save_marquee_offset_px > selected_overflow_px {
+        ui.save_marquee_offset_px = selected_overflow_px;
+    }
+}
+
+/// Ellipsize an overflowing save-slot detail while keeping a trailing `" Lv.<n>"` visible when possible.
+fn truncate_detail_preserve_level(
+    fonts: &mut FontEngine,
+    detail: &str,
+    font_px: u16,
+    max_w_px: i32,
+) -> String {
+    if fonts.measure_text(detail, font_px) <= max_w_px {
+        return detail.to_string();
+    }
+    let (prefix, suffix) = match detail.rfind(" Lv.") {
+        Some(pos) if detail[pos + 4..].chars().all(|c| c.is_ascii_digit()) && pos + 4 < detail.len() => {
+            (&detail[..pos], &detail[pos..])
+        }
+        _ => (detail, ""),
+    };
+    if !suffix.is_empty() && fonts.measure_text(&format!("…{suffix}"), font_px) <= max_w_px {
+        let mut head: Vec<char> = prefix.trim_end().chars().collect();
+        while !head.is_empty() {
+            let cand: String = head.iter().collect::<String>() + "…" + suffix;
+            if fonts.measure_text(&cand, font_px) <= max_w_px {
+                return cand;
+            }
+            head.pop();
+        }
+        return format!("…{suffix}");
+    }
+    let mut head: Vec<char> = detail.chars().collect();
+    while !head.is_empty() {
+        let cand: String = head.iter().collect::<String>() + "…";
+        if fonts.measure_text(&cand, font_px) <= max_w_px {
+            return cand;
+        }
+        head.pop();
+    }
+    "…".to_string()
 }
 
 /// Blit an RGBA8 thumbnail scaled via nearest-neighbor into `fb` at `(dx, dy, dw, dh)`.
