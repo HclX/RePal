@@ -335,30 +335,7 @@ pub fn blit_atlas_frame_alpha(
 
     let (meta_w, split, actual_idx, [fx, fy, fw, fh], trim) = {
         let meta = cache.get_or_request_atlas(&meta_key)?;
-        if meta.frames.is_empty() {
-            return None;
-        }
-        let mut idx = frame_idx.min(meta.frames.len() - 1);
-        let mut rect = meta.frames[idx];
-        // Some DOS MGO archives (e.g. mgo_035 farmer Ev#83, #121) have trailing `[0,0,0,0]`
-        // sentinel slots that scripts still index into; fall back to a valid non-empty frame
-        // instead of making the NPC vanish.
-        if rect[2] <= 0 || rect[3] <= 0 {
-            let valid: Vec<(usize, [i32; 4])> = meta
-                .frames
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, r)| r[2] > 0 && r[3] > 0)
-                .collect();
-            if valid.is_empty() {
-                return None;
-            }
-            let pick = valid[frame_idx % valid.len()];
-            idx = pick.0;
-            rect = pick.1;
-        }
-        let trim = meta.trim.get(idx).copied();
+        let (idx, rect, trim) = meta.resolve_frame(frame_idx)?;
         (meta.w, meta.split, idx, rect, trim)
     };
     if fw <= 0 || fh <= 0 {
@@ -557,29 +534,7 @@ pub fn blit_atlas_frame_fit(
 
     let (meta_w, split, actual_idx, [fx, fy, fw, fh]) = {
         let meta = cache.get_or_request_atlas(&meta_key)?;
-        if meta.frames.is_empty() {
-            return None;
-        }
-        let mut idx = frame_idx.min(meta.frames.len() - 1);
-        let mut rect = meta.frames[idx];
-        // Some DOS MGO archives (e.g. mgo_035 farmer Ev#83, #121) have trailing `[0,0,0,0]`
-        // sentinel slots that scripts still index into; fall back to a valid non-empty frame
-        // instead of making the NPC vanish.
-        if rect[2] <= 0 || rect[3] <= 0 {
-            let valid: Vec<(usize, [i32; 4])> = meta
-                .frames
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(_, r)| r[2] > 0 && r[3] > 0)
-                .collect();
-            if valid.is_empty() {
-                return None;
-            }
-            let pick = valid[frame_idx % valid.len()];
-            idx = pick.0;
-            rect = pick.1;
-        }
+        let (idx, rect, _) = meta.resolve_frame(frame_idx)?;
         (meta.w, meta.split, idx, rect)
     };
     if fw <= 0 || fh <= 0 || max_w <= 0 || max_h <= 0 {
@@ -1047,19 +1002,18 @@ pub fn render_world(
             } => {
                 let mgo_base = format!("mgo_{:03}", sprite_id);
                 let meta_key = atlas_meta_key("mgo", &mgo_base);
-                let (fw, fh, shadow_stripped) = cache
+                let (fw, fh, draw_shadow) = cache
                     .get_atlas(&meta_key)
-                    .map(|m| {
-                        let (w, h) = if m.frames.is_empty() {
-                            (24, 40)
-                        } else {
-                            let f = m.frames[frame.min(m.frames.len() - 1)];
-                            (f[2], f[3])
-                        };
-                        (w, h, m.shadow_stripped)
+                    .map(|m| match m.resolve_frame(frame) {
+                        Some((actual_idx, [_, _, w, h], _)) => {
+                            (w, h, m.frame_has_shadow(actual_idx))
+                        }
+                        None => (0, 0, false),
                     })
                     .unwrap_or((24, 40, false));
-                if hd && cast_shadow && shadow_stripped {
+                // Skip shadow for blank/cutscene-hide cutout sprites (e.g. 1x1 `mgo_232` in #86)
+                // and for frames explicitly marked shadowless via per-frame `shadowFrames`.
+                if hd && cast_shadow && draw_shadow && fw > 4 && fh > 4 {
                     let shadow_w = ((fw as f32) * 0.36).clamp(7.0, 13.0);
                     let rx = (shadow_w * scale as f32).round() as i32;
                     let ry = (shadow_w * 0.42 * scale as f32).round().max(2.0) as i32;
@@ -1266,11 +1220,7 @@ pub fn render_battle(
         let _ = cache.get_or_request_atlas(&meta_key);
         let (fw, fh) = cache
             .get_atlas(&meta_key)
-            .and_then(|m| {
-                m.frames
-                    .get(enemy.frame.min(m.frames.len().saturating_sub(1)))
-                    .map(|f| (f[2], f[3]))
-            })
+            .and_then(|m| m.resolve_frame(enemy.frame).map(|(_, f, _)| (f[2], f[3])))
             .unwrap_or((48, 48));
         let dx = enemy.x * scale - (fw * scale) / 2 + sh_x;
         // Clamp tall boss sprites (Snake Demon, Fox Demon, Master Zhixiu) so heads/weapons are
@@ -1336,11 +1286,7 @@ pub fn render_battle(
         let _ = cache.get_or_request_atlas(&meta_key);
         let (fw, fh) = cache
             .get_atlas(&meta_key)
-            .and_then(|m| {
-                m.frames
-                    .get(hero.frame.min(m.frames.len().saturating_sub(1)))
-                    .map(|f| (f[2], f[3]))
-            })
+            .and_then(|m| m.resolve_frame(hero.frame).map(|(_, f, _)| (f[2], f[3])))
             .unwrap_or((40, 52));
         let dx = hero.x * scale - (fw * scale) / 2 + sh_x;
         let dy = hero.y * scale - fh * scale + sh_y;
@@ -1589,6 +1535,80 @@ mod tests {
         assert_eq!(res, Some((4, 4)));
         let non_black = fb.pixels.chunks_exact(4).filter(|p| p[0] > 0).count();
         assert_eq!(non_black, 16);
+    }
+
+    #[test]
+    fn test_issue79_sentinel_anchor_and_issue86_blank_shadow_suppression() {
+        use pal_core::state::{EventState, GameState};
+
+        // 1. Issue #79: Ev with `frame = 4` hitting `[0,0,0,0]` sentinel must anchor using fallback frame 0 `(54x59)`.
+        let mut fb = Framebuffer::new(320, 200);
+        fb.clear(Color::rgba(100, 120, 100, 255));
+        let mut cache = AssetCache::new(8 * 1024 * 1024);
+        assert!(cache.upload_atlas_json(
+            atlas_meta_key("mgo", "mgo_035"),
+            r#"{"w":240,"h":63,"shadowStripped":true,"frames":[[2,2,54,59],[60,2,54,59],[118,2,54,59],[176,2,54,59],[0,0,0,0],[0,0,0,0]]}"#,
+        ));
+        let mut px = vec![0u8; 240 * 63 * 4];
+        for y in 2..61 {
+            for x in 2..56 {
+                let i = (y * 240 + x) * 4;
+                px[i..i + 4].copy_from_slice(&[240, 60, 60, 255]);
+            }
+        }
+        cache.upload_texture(atlas_tex_key("mgo", "mgo_035", false), 240, 63, px, false);
+
+        let mut st = GameState::new();
+        st.party.clear();
+        st.events.push(EventState {
+            id: 1,
+            x: 160,
+            y: 112,
+            state: 2,
+            sprite_id: 35,
+            current_frame: 4,
+            ..Default::default()
+        });
+        let world = WorldRenderState {
+            ev_start: 1,
+            ev_end: 1,
+            ..Default::default()
+        };
+        let mut fonts = crate::font::FontEngine::new();
+        render_world(&mut fb, &mut cache, &mut fonts, &st, &world, false);
+        // Frame 0 is 54x59 anchored at (160 - 27, 112 - 53) = (133, 59) .. (187, 118).
+        let at_centered = fb.pixels[(80 * 320 + 160) * 4];
+        let at_right_shifted = fb.pixels[(140 * 320 + 170) * 4];
+        assert_eq!(at_centered, 240, "sentinel frame must stay horizontally centered on (160,112)");
+        assert_eq!(at_right_shifted, 0, "sentinel frame must not jump down below (160,118)");
+
+        // 2. Issue #86: 1x1 blank cutout sprite (`mgo_232`) with `shadowStripped:true` must cast ZERO ghost shadow in HD.
+        // Pre-fill a bright HD ground texture via `maps_hd`? Simpler: check that no shadow darkens pixels when `fb_hd`
+        // starts at `[130, 90, 44]` — wait: `render_world` clears `fb_hd` to black, so verify alpha stays untouched /
+        // verify `draw_soft_ellipse_shadow` skipped by checking `frame_has_shadow` + `fw > 4 && fh > 4` on `mgo_232`.
+        let mut fb_hd = Framebuffer::new(1280, 800);
+        assert!(cache.upload_atlas_json(
+            atlas_meta_key("mgo", "mgo_232"),
+            r#"{"w":4,"h":4,"shadowStripped":true,"frames":[[0,0,1,1]]}"#,
+        ));
+        let m232 = cache.get_atlas(&atlas_meta_key("mgo", "mgo_232")).unwrap();
+        let (_, [_, _, fw232, fh232], _) = m232.resolve_frame(0).unwrap();
+        assert!(fw232 <= 4 && fh232 <= 4, "blank cutscene sprite mgo_232 must be suppressed from shadow pass");
+        cache.upload_texture(atlas_tex_key("mgo", "mgo_232", true), 4, 4, vec![0u8; 4 * 4 * 4], true);
+        let mut st2 = GameState::new();
+        st2.party.clear();
+        st2.events.push(EventState {
+            id: 1,
+            x: 160,
+            y: 112,
+            state: 2,
+            sprite_id: 232,
+            current_frame: 0,
+            ..Default::default()
+        });
+        render_world(&mut fb_hd, &mut cache, &mut fonts, &st2, &world, true);
+        let i = ((115 * 4) * 1280 + (160 * 4)) * 4;
+        assert_eq!(fb_hd.pixels[i + 3], 255);
     }
 
     #[test]

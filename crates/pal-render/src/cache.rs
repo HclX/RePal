@@ -53,6 +53,10 @@ pub struct AtlasMeta {
     pub split: bool,
     /// True when baked ground shadows were stripped from HD character frames (renderer draws soft ellipse shadow).
     pub shadow_stripped: bool,
+    /// Optional per-frame shadow flags (`"shadowFrames":[0,1,0,...]` or `[false,true,...]`) for
+    /// mixed-pose MGO archives (e.g. `mgo_056` Drunk Taoist sitting vs. standing). Empty falls back
+    /// to `shadow_stripped`.
+    pub shadow_frames: Vec<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,12 +137,27 @@ fn parse_json_rect_array(text: &str, key: &str) -> Option<Vec<[i32; 4]>> {
     Some(out)
 }
 
+fn parse_json_shadow_frames(text: &str, key: &str) -> Vec<bool> {
+    let Some(slice) = extract_json_array_slice(text, key) else {
+        return Vec::new();
+    };
+    slice
+        .split(',')
+        .filter_map(|tok| match tok.trim() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        })
+        .collect()
+}
+
 impl AtlasMeta {
     /// Zero-dependency parser for PalRemake atlas JSON (`{"w":..,"h":..,"frames":[[x,y,w,h],...]}`).
     pub fn parse_json(text: &str) -> Option<Self> {
         let w = extract_json_u32(text, "\"w\"")?;
         let h = extract_json_u32(text, "\"h\"")?;
         let shadow_stripped = extract_json_bool(text, "\"shadowStripped\"").unwrap_or(false);
+        let shadow_frames = parse_json_shadow_frames(text, "\"shadowFrames\"");
         let split = extract_json_bool(text, "\"split\"").unwrap_or(false);
         let frames = parse_json_rect_array(text, "\"frames\"")?;
         let trim = parse_json_rect_array(text, "\"trim\"").unwrap_or_default();
@@ -149,7 +168,46 @@ impl AtlasMeta {
             trim,
             split,
             shadow_stripped,
+            shadow_frames,
         })
+    }
+
+    /// Resolve `frame_idx` to a non-empty atlas frame rect `(actual_idx, rect, trim)`.
+    /// Some DOS MGO archives (e.g. `mgo_035` farmer Ev#83, #121 and 8 sibling archives) contain
+    /// trailing `[0,0,0,0]` sentinel slots that scripts still index into; falling back here keeps
+    /// anchor/shadow calculation and blitting in lockstep (#79).
+    pub fn resolve_frame(&self, frame_idx: usize) -> Option<(usize, [i32; 4], Option<[i32; 4]>)> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let mut idx = frame_idx.min(self.frames.len() - 1);
+        let mut rect = self.frames[idx];
+        if rect[2] <= 0 || rect[3] <= 0 {
+            let valid: Vec<(usize, [i32; 4])> = self
+                .frames
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, r)| r[2] > 0 && r[3] > 0)
+                .collect();
+            if valid.is_empty() {
+                return None;
+            }
+            let pick = valid[frame_idx % valid.len()];
+            idx = pick.0;
+            rect = pick.1;
+        }
+        let trim = self.trim.get(idx).copied();
+        Some((idx, rect, trim))
+    }
+
+    /// Return whether `actual_idx` should draw a synthetic soft ground ellipse shadow.
+    pub fn frame_has_shadow(&self, actual_idx: usize) -> bool {
+        if !self.shadow_frames.is_empty() {
+            self.shadow_frames.get(actual_idx).copied().unwrap_or(false)
+        } else {
+            self.shadow_stripped
+        }
     }
 }
 
@@ -794,6 +852,26 @@ mod tests {
         assert_eq!(meta.w, 832);
         assert_eq!(meta.h, 765);
         assert!(meta.shadow_stripped);
+        assert!(meta.frame_has_shadow(0));
+        assert!(meta.frame_has_shadow(1));
+
+        let mixed = AtlasMeta::parse_json(
+            r#"{"w":165,"h":56,"shadowStripped":true,"shadowFrames":[0,0,1],"frames":[[2,2,51,47],[57,2,51,47],[112,2,39,52]]}"#,
+        )
+        .unwrap();
+        assert!(!mixed.frame_has_shadow(0));
+        assert!(!mixed.frame_has_shadow(1));
+        assert!(mixed.frame_has_shadow(2));
+        assert!(!mixed.frame_has_shadow(99));
+
+        // Sentinel `[0,0,0,0]` frames must resolve to the same non-empty frame rect used by blitting (#79).
+        let sentinel = AtlasMeta::parse_json(
+            r#"{"w":10,"h":10,"frames":[[0,0,4,5],[4,0,4,5],[0,0,0,0],[0,0,0,0]]}"#,
+        )
+        .unwrap();
+        let (idx, rect, _) = sentinel.resolve_frame(2).unwrap();
+        assert_eq!(idx, 0);
+        assert_eq!(rect, [0, 0, 4, 5]);
         assert_eq!(meta.frames.len(), 2);
         assert_eq!(meta.frames[1], [54, 2, 48, 47]);
     }

@@ -2,9 +2,50 @@
 
 use super::*;
 
+/// Authentic SDLPAL dialogue capacity (`text.c:1645`: `if (nCurrentDialogLine > 3)` -> 4 lines/page).
+const MAX_LINES_PER_PAGE: usize = 4;
+
+/// Detect aligned multi-line Chinese verse/poems in 1995 DOS PAL1 `M.MSG` (e.g. #86, #87):
+/// at least 2 non-empty lines contain a full-width ideographic space `\u{3000}` and all such
+/// lines share the same column width before the first `\u{3000}`.
+fn is_aligned_verse_block(raw: &str) -> bool {
+    let mut non_empty = 0usize;
+    let mut col_w: Option<usize> = None;
+    let mut verse_lines = 0usize;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        non_empty += 1;
+        let Some((lhs, _)) = t.split_once('\u{3000}') else {
+            return false;
+        };
+        let w = lhs.chars().count();
+        if w == 0 {
+            return false;
+        }
+        match col_w {
+            None => col_w = Some(w),
+            Some(prev) if prev == w => {}
+            Some(_) => return false,
+        }
+        verse_lines += 1;
+    }
+    non_empty >= 2 && verse_lines >= 2
+}
+
 /// Reflow legacy 1995 DOS PAL hard-wrapped dialogue lines (single `\n` every ~13 CJK chars)
-/// so text fills the full dialogue width cleanly, while preserving explicit `\n\n` paragraphs.
+/// so text fills the full dialogue width cleanly, while preserving explicit `\n\n` paragraphs
+/// and structured multi-line poems/verses (#86, #87).
 pub(super) fn reflow_dialog_text(raw: &str) -> String {
+    if is_aligned_verse_block(raw) {
+        return raw
+            .lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let mut out = String::with_capacity(raw.len());
     let mut prev_newline = false;
     for ch in raw.chars() {
@@ -53,7 +94,6 @@ pub(crate) fn is_system_notice_text(trimmed: &str, is_unnamed: bool) -> bool {
 /// Pure deterministic dialog pagination shared by both `UiState::sync_dialog_layout` (headless &
 /// runtime) and `draw_dialog` (GUI) so `total_pages` and page contents are 100% identical (#217).
 pub fn layout_dialog_pages(dialog: &crate::DialogModel, fonts: &mut FontEngine, hd: bool) -> Vec<Vec<String>> {
-    const MAX_LINES_PER_PAGE: usize = 3;
     let s = if hd { 4 } else { 1 };
     let has_speaker = !dialog.speaker.is_empty();
     let has_portrait = dialog.portrait_rgm.is_some();
@@ -249,7 +289,6 @@ fn draw_borderless_dialog_pane(
     s: i32,
     hd: bool,
 ) -> (i32, i32) {
-    const MAX_LINES_PER_PAGE: usize = 3;
     let has_speaker = !speaker.is_empty();
     let has_portrait = portrait_rgm.is_some();
     let is_unnamed = !has_speaker && !has_portrait;
@@ -267,7 +306,7 @@ fn draw_borderless_dialog_pane(
     let min_h = if has_portrait { 60 } else { 46 };
     let bh = (10 + speaker_h + shown_lines * line_h + cursor_h)
         .max(min_h)
-        .min(82);
+        .min(92);
     let by = if at_top { 0 } else { 200 - bh };
 
     if let Some(rgm_id) = portrait_rgm {
@@ -341,4 +380,25 @@ fn draw_borderless_dialog_pane(
     }
 
     (by, bh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_aligned_poems_and_reflows_prose() {
+        let poem_86 = "既不回头　何必不忘\n既然无缘　何须誓言\n今日种种　似水无痕\n明夕何夕　君已陌路．．．";
+        assert_eq!(reflow_dialog_text(poem_86).lines().count(), 4);
+
+        let poem_87 = "『御剑乘风来　除魔天地间』\n『有酒乐逍遥　无酒我亦癫』\n『一饮尽江河　再饮吞日月』\n『千杯醉不倒　唯我酒剑仙』";
+        assert_eq!(reflow_dialog_text(poem_87).lines().count(), 4);
+
+        let couplet = "仙灵仙岛藏仙踪　翩翩少年把仙求\n仙宫仙女不相识　错把牛郎当情郎";
+        assert_eq!(reflow_dialog_text(couplet).lines().count(), 2);
+
+        // Non-aligned prose containing full-width spaces must still reflow.
+        let prose = "嗯？　阿青怎么还没把这\n东西烧掉呢！　真是的．．";
+        assert!(!reflow_dialog_text(prose).contains('\n'));
+    }
 }

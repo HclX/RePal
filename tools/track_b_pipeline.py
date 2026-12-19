@@ -3409,10 +3409,18 @@ def bake_sprites_hd(work_dir: Path, ai_map: dict[str, Path]):
             if fi in fdict:
                 atlas_4x[sy * 4:(sy + sh) * 4, sx * 4:(sx + sw) * 4] = fdict[fi]
         Image.fromarray(atlas_4x).save(p4, "WEBP", lossless=True, method=4)
+        shadow_frames = [
+            1 if (sw > 0 and sh > 0 and fi in extracted[mid] and extracted[mid][fi][1]) else 0
+            for fi, (_, _, sw, sh) in enumerate(meta["frames"])
+        ]
         meta["shadowStripped"] = bool(any_stripped)
+        if any_stripped and not all(shadow_frames):
+            meta["shadowFrames"] = shadow_frames
+        else:
+            meta.pop("shadowFrames", None)
         meta["hdTrackB"] = True
         jp.write_text(json.dumps(meta))
-        print(f"  [MGO] Updated mgo_{mid:03d}_4x.webp ({w4}x{h4}, shadowStripped={any_stripped})")
+        print(f"  [MGO] Updated mgo_{mid:03d}_4x.webp ({w4}x{h4}, shadowStripped={any_stripped}, shadowFrames={shadow_frames if 'shadowFrames' in meta else 'all/none'})")
 
 
 def prepare_portrait_sheets(scene_id: int, todo_rgms: list[int], work_dir: Path) -> list[dict]:
