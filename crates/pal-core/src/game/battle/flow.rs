@@ -257,6 +257,10 @@ impl Game {
         sdlpal_sort_action_queue(&mut queue);
 
         let b = self.battle.as_mut().unwrap();
+        b.round_enemy_gen = [0; 5];
+        for (i, e) in b.enemies.iter().enumerate().take(5) {
+            b.round_enemy_gen[i] = e.spawn_gen;
+        }
         b.action_queue = queue;
         b.this_turn_coop = false;
     }
@@ -795,7 +799,12 @@ impl Game {
     pub(super) fn step_enemy_action(&mut self, qi: usize, i: usize, is_second: bool, stage: u8) {
         self.battle.as_mut().unwrap().is_enemy_turn = true;
         let b = self.battle.as_ref().unwrap();
-        if i >= b.enemies.len() || b.enemies[i].hp <= 0 {
+        if i >= b.enemies.len()
+            || b.enemies[i].hp <= 0
+            || (i < 5
+                && b.round_enemy_gen[i] != 0
+                && b.enemies[i].spawn_gen != b.round_enemy_gen[i])
+        {
             self.set_phase(Phase::ActQueue(qi + 1, 0));
             return;
         }

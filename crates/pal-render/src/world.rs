@@ -1209,11 +1209,38 @@ pub fn render_battle(
         );
     }
 
-    // Draw enemies (top-left diagonal formation, 1995 DOS PAL style)
-    for (idx, enemy) in battle.enemies.iter().enumerate() {
-        if !enemy.alive && enemy.fade_out == 0 {
-            continue;
+    // Draw enemies Y-sorted by foot depth (`enemy.y` ascending, tie-broken by `-enemy.x` per
+    // SDLPAL `battle.c:444-470`, then slot index) so back-row summons never draw on top of
+    // front-row bosses or allies.
+    // Pre-pass soft ground ellipse shadows underneath all enemy sprites so back-row shadows never
+    // darken front-row bodies.
+    let mut enemy_order: Vec<usize> = (0..battle.enemies.len())
+        .filter(|&idx| {
+            let e = &battle.enemies[idx];
+            e.alive || e.fade_out > 0
+        })
+        .collect();
+    enemy_order.sort_by_key(|&idx| (battle.enemies[idx].y, -battle.enemies[idx].x, idx));
+
+    if hd {
+        for &idx in &enemy_order {
+            let enemy = &battle.enemies[idx];
+            if !enemy.alive {
+                continue;
+            }
+            let foot_y = enemy.y * scale + sh_y;
+            fb.draw_soft_ellipse_shadow(
+                enemy.x * scale + sh_x,
+                foot_y - 4 * scale,
+                16 * scale,
+                6 * scale,
+                88,
+            );
         }
+    }
+
+    for idx in enemy_order {
+        let enemy = &battle.enemies[idx];
         let alpha = if enemy.alive { 255 } else { enemy.fade_out };
         let base = format!("abc_{:03}", enemy.sprite_id);
         let meta_key = atlas_meta_key("abc", &base);
@@ -1223,19 +1250,10 @@ pub fn render_battle(
             .and_then(|m| m.resolve_frame(enemy.frame).map(|(_, f, _)| (f[2], f[3])))
             .unwrap_or((48, 48));
         let dx = enemy.x * scale - (fw * scale) / 2 + sh_x;
-        // Clamp tall boss sprites (Snake Demon, Fox Demon, Master Zhixiu) so heads/weapons are
-        // never clipped off above the top viewport edge (#180).
-        let dy = (enemy.y * scale - fh * scale + sh_y).max(2 * scale);
-        let foot_y = dy + fh * scale;
-        if hd && enemy.alive {
-            fb.draw_soft_ellipse_shadow(
-                enemy.x * scale + sh_x,
-                foot_y - 4 * scale,
-                16 * scale,
-                6 * scale,
-                88,
-            );
-        }
+        // Match SDLPAL `PAL_BattleDrawEnemySprites` (`battle.c:127-128`): bottom-center anchor on
+        // the full sprite canvas without clamping `dy` (clamping pushed enemies with transparent
+        // top attack-frame padding down by up to 35 px below their true foot depth).
+        let dy = enemy.y * scale - fh * scale + sh_y;
         let target_flash =
             enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
         blit_atlas_frame_alpha(

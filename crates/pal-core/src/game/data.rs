@@ -178,6 +178,7 @@ pub struct EnemyDef {
     pub magic_frames: i32,
     pub attack_frames: i32,
     pub idle_anim_speed: i32,
+    pub y_offset: i32,
     pub sfx_attack: i32,
     pub sfx_magic: i32,
     pub sfx_death: i32,
@@ -285,6 +286,8 @@ pub struct GameData {
     pub magics: BTreeMap<u16, MagicDef>,
     pub poisons: BTreeMap<u16, PoisonDef>,
     pub enemies: BTreeMap<u16, EnemyDef>,
+    /// Authentic `SSS.MKF` object-ID (`398..=551`) -> `enemy_id` lookup derived from `teams[].members[]`.
+    pub enemy_obj_to_id: BTreeMap<u16, u16>,
     pub teams: BTreeMap<u16, Value>,
     pub battlefields: BTreeMap<u16, Value>,
     pub shops: BTreeMap<u16, ShopDef>,
@@ -392,6 +395,16 @@ impl GameData {
                 }
                 for v in list("teams") {
                     if let Some(id) = v.get("team_id").and_then(Value::as_u64) {
+                        if let Some(members) = v.get("members").and_then(Value::as_array) {
+                            for m in members {
+                                if let (Some(oid), Some(eid)) = (
+                                    m.get("obj_id").and_then(Value::as_u64),
+                                    m.get("enemy_id").and_then(Value::as_u64),
+                                ) {
+                                    self.enemy_obj_to_id.entry(oid as u16).or_insert(eid as u16);
+                                }
+                            }
+                        }
                         self.teams.insert(id as u16, v.clone());
                     }
                 }
@@ -411,6 +424,21 @@ impl GameData {
                 self.load_sprite_visuals(doc, true);
             }
             _ => {}
+        }
+    }
+
+    /// Resolve an enemy operand from `0x009E`/`0x009F` (`obj_id >= 398` or raw `enemy_id`) to `enemy_id`.
+    ///
+    /// Uses `enemy_obj_to_id` (populated from `enemies.yaml::teams[].members[]`) because DOS object
+    /// indices diverge from `enemy_id` starting around `490` (e.g. `492 -> 94`, `512 -> 113`).
+    pub fn resolve_enemy_id(&self, raw: i32) -> u16 {
+        if raw >= 398 {
+            self.enemy_obj_to_id
+                .get(&(raw as u16))
+                .copied()
+                .unwrap_or((raw - 397) as u16)
+        } else {
+            raw.max(0) as u16
         }
     }
 

@@ -34,7 +34,19 @@ const STATUS_PROTECT: u16 = 6;
 const STATUS_HASTE: u16 = 7;
 const STATUS_DUAL_ATTACK: u16 = 8;
 
-const ENEMY_SLOTS: [(i32, i32); 5] = [(112, 92), (74, 116), (148, 74), (46, 94), (110, 62)];
+/// Authentic 1995 DOS PAL1 `DATA.MKF` chunk 13 (`ENEMYPOS[slot][count - 1]`).
+pub const ENEMY_POS: [[(i32, i32); 5]; 5] = [
+    [(100, 110), (70, 130), (70, 140), (70, 140), (70, 140)],
+    [(0, 0), (140, 106), (100, 110), (100, 110), (100, 110)],
+    [(0, 0), (0, 0), (160, 100), (160, 100), (160, 100)],
+    [(0, 0), (0, 0), (0, 0), (50, 100), (30, 110)],
+    [(0, 0), (0, 0), (0, 0), (0, 0), (90, 80)],
+];
+
+pub(crate) fn enemy_slot_pos(count: usize, slot: usize) -> (i32, i32) {
+    ENEMY_POS[slot.min(4)][count.clamp(1, 5) - 1]
+}
+
 const HERO_SLOTS: [(i32, i32); 3] = [(236, 146), (268, 124), (204, 168)];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,6 +116,10 @@ pub struct BattleEnemy {
     pub selected_magic: u16,
     pub x: i32,
     pub y: i32,
+    /// Authentic DOS `ENEMY.wYPosOffset` applied downward to `base_y` so tall bosses fit cleanly.
+    pub y_offset: i32,
+    /// Monotonic spawn generation so mid-round summons never inherit a dead slot's pending turn.
+    pub spawn_gen: u32,
     pub lunge: (i32, i32),
     pub flash: i32,
     pub pose: EnemyPose,
@@ -289,6 +305,12 @@ pub struct BattleCtx {
     sleep: u32,
     victory_ack: bool,
     enemy_target: usize,
+    /// True for DOS `ENEMYTEAM` slots encoded as `-1` (`0xFFFF`): unavailable to `enemy_summon` (`0x009E`).
+    pub slot_locked: [bool; 5],
+    /// Monotonic counter assigned to newly spawned/summoned enemies.
+    next_spawn_gen: u32,
+    /// Snapshot of each enemy slot's `spawn_gen` taken at `build_action_queue`.
+    round_enemy_gen: [u32; 5],
     /// Script requested by the battle flow; the foreground runner executes it as a nested frame.
     pub(crate) script_request: Option<(ScriptPos, super::vm::Caller)>,
     pub(crate) script_running: bool,
@@ -341,6 +363,9 @@ impl Default for BattleCtx {
             sleep: 0,
             victory_ack: false,
             enemy_target: 0,
+            slot_locked: [false; 5],
+            next_spawn_gen: 0,
+            round_enemy_gen: [0; 5],
             script_request: None,
             script_running: false,
         }
@@ -481,24 +506,27 @@ const CYAN: [u8; 3] = [0x8b, 0xe9, 0xfd];
 const BLUE: [u8; 3] = [0x70, 0xd6, 0xff];
 
 impl Game {
+    #[cfg(test)]
     pub(crate) fn battle_enemy_template(&mut self, enemy_id: u16, slot: usize) -> BattleEnemy {
-        self.battle_enemy_template_with_obj(enemy_id, slot, 0)
+        self.battle_enemy_template_with_obj(enemy_id, slot, 5, 0)
     }
 
     pub(crate) fn battle_enemy_template_with_obj(
         &mut self,
         enemy_id: u16,
         slot: usize,
+        team_count: usize,
         obj_id: i32,
     ) -> BattleEnemy {
-        let (x, y) = ENEMY_SLOTS[slot % ENEMY_SLOTS.len()];
+        let (x, base_y) = enemy_slot_pos(team_count, slot);
         let d = self.data.enemies.get(&enemy_id).cloned();
         let mut e = BattleEnemy {
             enemy_id,
             obj_id,
             sprite_id: enemy_id,
             x,
-            y,
+            y: base_y,
+            y_offset: 0,
             resist_elem: [5; 5],
             death_fade: 255,
             ..Default::default()
@@ -507,6 +535,8 @@ impl Game {
             Some(d) => {
                 let hp = if d.hp != 0 { d.hp } else { 50 };
                 e.sprite_id = d.abc_sprite_id;
+                e.y_offset = d.y_offset;
+                e.y = base_y + d.y_offset;
                 e.idle_frames = d.idle_frames;
                 e.magic_frames = d.magic_frames;
                 e.attack_frames = d.attack_frames;
@@ -582,10 +612,21 @@ impl Game {
             self.pre_battle_save = Some(self.save_json("pre_battle_autosave", "auto"));
         }
         self.record_auto_checkpoint("battle", false);
-        let members: Vec<(i32, u16)> = self
-            .data
-            .teams
-            .get(&(team.max(0) as u16))
+        let team_doc = self.data.teams.get(&(team.max(0) as u16)).cloned();
+        let slots_raw: Option<[i32; 5]> = team_doc
+            .as_ref()
+            .and_then(|t| t.get("slots_raw"))
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() >= 5)
+            .map(|a| {
+                let mut arr = [-1i32; 5];
+                for i in 0..5 {
+                    arr[i] = a[i].as_i64().unwrap_or(-1) as i32;
+                }
+                arr
+            });
+        let members: Vec<(i32, u16)> = team_doc
+            .as_ref()
             .and_then(|t| t.get("members"))
             .and_then(|m| m.as_array())
             .map(|a| {
@@ -611,9 +652,44 @@ impl Game {
                 *dst = v.as_i64().unwrap_or(0) as i32;
             }
         }
-        for (slot, (oid, id)) in members.into_iter().take(5).enumerate() {
-            let e = self.battle_enemy_template_with_obj(id, slot, oid);
-            ctx.enemies.push(e);
+        // Authentic 1995 DOS PAL1 `ENEMYTEAM` semantics:
+        //   slot > 0  -> active enemy object at exact slot index
+        //   slot == 0 -> empty slot reserved for mid-battle `enemy_summon` (`0x009E`)
+        //   slot < 0  -> locked/non-existent slot (`0xFFFF`); sets `wMaxEnemyIndex`
+        if let Some(raw) = slots_raw.filter(|r| r.iter().any(|&v| v > 0)) {
+            let max_idx = raw.iter().rposition(|&v| v >= 0).unwrap_or(0);
+            let team_count = max_idx + 1;
+            for i in 0..5 {
+                ctx.slot_locked[i] = raw[i] < 0;
+            }
+            for slot in 0..=max_idx {
+                let oid = raw[slot];
+                if oid > 0 {
+                    let eid = self.data.resolve_enemy_id(oid);
+                    let mut e = self.battle_enemy_template_with_obj(eid, slot, team_count, oid);
+                    ctx.next_spawn_gen += 1;
+                    e.spawn_gen = ctx.next_spawn_gen;
+                    ctx.enemies.push(e);
+                } else {
+                    let (x, y) = enemy_slot_pos(team_count, slot);
+                    ctx.enemies.push(BattleEnemy {
+                        x,
+                        y,
+                        hp: 0,
+                        death_fade: 0,
+                        reward_collected: true,
+                        ..Default::default()
+                    });
+                }
+            }
+        } else {
+            let team_count = members.len().clamp(1, 5);
+            for (slot, (oid, id)) in members.into_iter().take(5).enumerate() {
+                let mut e = self.battle_enemy_template_with_obj(id, slot, team_count, oid);
+                ctx.next_spawn_gen += 1;
+                e.spawn_gen = ctx.next_spawn_gen;
+                ctx.enemies.push(e);
+            }
         }
         for (idx, m) in self.world.party.iter().take(3).enumerate() {
             let rid = m.role_id as usize;
@@ -709,17 +785,69 @@ impl Game {
             .unwrap_or(false)
     }
 
-    /// Spawn an enemy mid-battle (`enemy_summon`). Returns the slot index.
+    /// Spawn an enemy mid-battle (`enemy_summon`, respecting DOS `-1` locked slots).
+    #[allow(dead_code)]
     pub(crate) fn battle_summon(&mut self, enemy_id: u16) -> Option<usize> {
+        self.battle_summon_inner(enemy_id, true)
+    }
+
+    /// Spawn an enemy mid-battle (`0x009E` `enemy_summon` passes `respect_locks = true`;
+    /// `0x009C` `enemy_clone` passes `respect_locks = false` so solo slimes with `-1` slots can split).
+    pub(crate) fn battle_summon_inner(&mut self, enemy_id: u16, respect_locks: bool) -> Option<usize> {
         if let Some(b) = self.battle.as_mut() {
             b.collect_dead_enemy_rewards();
         }
-        let b = self.battle.as_ref()?;
-        let slot = if b.enemies.len() < 5 { b.enemies.len() } else { b.enemies.iter().position(|e| e.hp <= 0)? };
-        let e = self.battle_enemy_template(enemy_id, slot);
+        let (slot, new_count) = {
+            let b = self.battle.as_ref()?;
+            let empty_idx = b
+                .enemies
+                .iter()
+                .enumerate()
+                .position(|(i, e)| {
+                    e.hp <= 0 && e.death_fade == 0 && (!respect_locks || !b.slot_locked[i])
+                })
+                .or_else(|| {
+                    b.enemies.iter().enumerate().position(|(i, e)| {
+                        e.hp <= 0 && (!respect_locks || !b.slot_locked[i])
+                    })
+                });
+            // Preserve authentic DOS behavior: if all unlocked existing slots are occupied,
+            // only expand into a new index when allowed (fallback teams or `enemy_clone`).
+            let slot = if let Some(s) = empty_idx {
+                s
+            } else if b.enemies.len() < 5 && (!respect_locks || !b.slot_locked[b.enemies.len()]) {
+                b.enemies.len()
+            } else {
+                return None;
+            };
+            let new_count = (slot + 1).max(b.enemies.len());
+            (slot, new_count)
+        };
+        let mut e = self.battle_enemy_template_with_obj(enemy_id, slot, new_count, 0);
         let b = self.battle.as_mut().unwrap();
-        if slot == b.enemies.len() {
+        b.next_spawn_gen += 1;
+        e.spawn_gen = b.next_spawn_gen;
+        let grew = slot >= b.enemies.len();
+        if grew {
+            while b.enemies.len() < slot {
+                let idx = b.enemies.len();
+                let (x, y) = enemy_slot_pos(new_count, idx);
+                b.enemies.push(BattleEnemy {
+                    x,
+                    y,
+                    hp: 0,
+                    death_fade: 0,
+                    reward_collected: true,
+                    ..Default::default()
+                });
+            }
             b.enemies.push(e);
+            // Re-seat existing enemies to the expanded `ENEMYPOS[slot][new_count - 1]` layout.
+            for (idx, existing) in b.enemies.iter_mut().enumerate() {
+                let (x, by) = enemy_slot_pos(new_count, idx);
+                existing.x = x;
+                existing.y = by + existing.y_offset;
+            }
         } else {
             b.enemies[slot] = e;
         }
@@ -1931,5 +2059,93 @@ mod batch_d1_parity_tests {
         assert!(g.battle.as_mut().unwrap().script_request.take().is_some());
         assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 17), None);
         assert!(g.battle.as_ref().unwrap().enemies[0].hp < hp_before);
+    }
+
+    #[test]
+    fn issue102_summon_respects_slots_raw_locks_enemypos_yoffset_and_obj_id_lookup() {
+        let mut g = make_d1_game();
+        g.data.enemies.insert(
+            76,
+            EnemyDef {
+                enemy_id: 76,
+                name: "赤鬼王".into(),
+                hp: 1000,
+                y_offset: 22,
+                ..Default::default()
+            },
+        );
+        g.data.enemies.insert(
+            22,
+            EnemyDef {
+                enemy_id: 22,
+                name: "僵尸".into(),
+                hp: 350,
+                ..Default::default()
+            },
+        );
+        g.data.enemies.insert(
+            94,
+            EnemyDef {
+                enemy_id: 94,
+                name: "五毒蜈蚣".into(),
+                hp: 600,
+                ..Default::default()
+            },
+        );
+        g.data.enemy_obj_to_id.insert(473, 76);
+        g.data.enemy_obj_to_id.insert(492, 94);
+        assert_eq!(g.data.resolve_enemy_id(492), 94);
+        assert_eq!(g.data.resolve_enemy_id(442), 45);
+
+        // DOS Team 27: slots_raw=[0, 473, 0, -1, -1] -> boss at slot 1, max 3 enemies total
+        g.data.teams.insert(
+            27,
+            json!({
+                "team_id": 27,
+                "slots_raw": [0, 473, 0, -1, -1],
+                "members": [{ "obj_id": 473, "enemy_id": 76, "name": "赤鬼王" }]
+            }),
+        );
+        g.battle_begin(27, false);
+        {
+            let b = g.battle.as_ref().unwrap();
+            assert_eq!(b.enemies.len(), 3);
+            assert_eq!(b.slot_locked, [false, false, false, true, true]);
+            assert_eq!(b.enemies[0].hp, 0);
+            assert_eq!(b.enemies[1].enemy_id, 76);
+            assert_eq!((b.enemies[1].x, b.enemies[1].y), (100, 110 + 22));
+            assert_eq!(b.enemies[2].hp, 0);
+        }
+
+        // Summoning respects `-1` locks -> only slots 0 and 2 fill, capped at 3
+        assert_eq!(g.battle_summon_inner(22, true), Some(0));
+        assert_eq!(g.battle_summon_inner(22, true), Some(2));
+        assert_eq!(g.battle_summon_inner(22, true), None);
+        {
+            let b = g.battle.as_ref().unwrap();
+            assert_eq!(b.enemies.len(), 3);
+            assert_eq!((b.enemies[0].x, b.enemies[0].y), (70, 140));
+            assert_eq!((b.enemies[2].x, b.enemies[2].y), (160, 100));
+        }
+
+        // Mid-round spawn_gen guard prevents inheriting a dead slot's pending turn
+        {
+            let b = g.battle.as_mut().unwrap();
+            b.round_enemy_gen[0] = b.enemies[0].spawn_gen;
+            b.enemies[0].hp = 0;
+            b.enemies[0].death_fade = 0;
+        }
+        assert_eq!(g.battle_summon_inner(94, true), Some(0));
+        {
+            let b = g.battle.as_ref().unwrap();
+            assert_ne!(b.enemies[0].spawn_gen, b.round_enemy_gen[0]);
+        }
+        g.set_phase(Phase::ActQueue(0, 0));
+        g.battle.as_mut().unwrap().action_queue = vec![ActionSlot {
+            actor: ActionActor::Enemy { idx: 0, is_second: false },
+            dex: 100,
+        }];
+        g.step_enemy_action(0, 0, false, 0);
+        assert_eq!(g.battle.as_ref().unwrap().phase, Phase::ActQueue(1, 0));
     }
 }
