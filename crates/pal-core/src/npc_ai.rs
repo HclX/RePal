@@ -234,6 +234,39 @@ fn follow_waypoints(
     None
 }
 
+/// Authentic SDLPAL `PAL_NPCWalkTo` (`script.c:31-98`) + `PAL_NPCWalkOneStep` (`scene.c:857-909`):
+/// - Picks the 4-way isometric direction toward `(gx, gy)` (`0=S, 1=W, 2=N, 3=E`).
+/// - Snaps directly to `(gx, gy)` when `|x_off| < speed * 2 || |y_off| < speed * 2`.
+/// - Otherwise steps `(±2 * speed, ±speed)` with NO obstacle check and NO A* detour.
+pub fn npc_walk_to_step(ev_x: i32, ev_y: i32, gx: i32, gy: i32, speed: i32) -> NpcWalkOutcome {
+    let spd = speed.max(1);
+    let x_off = gx - ev_x;
+    let y_off = gy - ev_y;
+    let dir = if y_off < 0 {
+        if x_off < 0 {
+            1
+        } else {
+            2
+        }
+    } else if x_off < 0 {
+        0
+    } else {
+        3
+    };
+    let (nx, ny) = if x_off.abs() < spd * 2 || y_off.abs() < spd * 2 {
+        (gx, gy)
+    } else {
+        let sx = if dir == 0 || dir == 1 { -2 * spd } else { 2 * spd };
+        let sy = if dir == 1 || dir == 2 { -spd } else { spd };
+        (ev_x + sx, ev_y + sy)
+    };
+    if nx == gx && ny == gy {
+        NpcWalkOutcome::Done { x: nx, y: ny }
+    } else {
+        NpcWalkOutcome::Moved { x: nx, y: ny, dir }
+    }
+}
+
 /// Advance one auto-tick of NPC movement toward `(gx, gy)` with sticky A* fallback.
 pub fn npc_advance_walk(
     grid: &CollisionGrid,
@@ -560,5 +593,57 @@ mod tests {
         assert_eq!(npc_walk_dir(&open, 320, 320, 1, true), (316, 318));
         assert_eq!(npc_walk_dir(&open, 320, 320, 2, true), (324, 318));
         assert_eq!(npc_walk_dir(&open, 320, 320, 3, true), (324, 322));
+    }
+
+    #[test]
+    fn sdlpal_npc_walk_to_step_straight_line_and_issue84() {
+        // All 4 directions at iSpeed = 2, 3, 4, 8 match SDLPAL (±2*speed, ±speed).
+        for spd in [2, 3, 4, 8] {
+            assert_eq!(
+                npc_walk_to_step(500, 500, 300, 700, spd),
+                NpcWalkOutcome::Moved { x: 500 - 2 * spd, y: 500 + spd, dir: 0 }
+            );
+            assert_eq!(
+                npc_walk_to_step(500, 500, 300, 300, spd),
+                NpcWalkOutcome::Moved { x: 500 - 2 * spd, y: 500 - spd, dir: 1 }
+            );
+            assert_eq!(
+                npc_walk_to_step(500, 500, 700, 300, spd),
+                NpcWalkOutcome::Moved { x: 500 + 2 * spd, y: 500 - spd, dir: 2 }
+            );
+            assert_eq!(
+                npc_walk_to_step(500, 500, 700, 700, spd),
+                NpcWalkOutcome::Moved { x: 500 + 2 * spd, y: 500 + spd, dir: 3 }
+            );
+        }
+
+        // Snap directly to goal when |x_off| < speed * 2 || |y_off| < speed * 2 (script.c:81).
+        assert_eq!(
+            npc_walk_to_step(500, 500, 505, 700, 3),
+            NpcWalkOutcome::Done { x: 505, y: 700 }
+        );
+        assert_eq!(
+            npc_walk_to_step(500, 500, 700, 502, 3),
+            NpcWalkOutcome::Done { x: 700, y: 502 }
+        );
+        assert_eq!(
+            npc_walk_to_step(500, 500, 500, 500, 3),
+            NpcWalkOutcome::Done { x: 500, y: 500 }
+        );
+
+        // Regression (#84): Scene #19 ev#271 s_2223 walks straight NE (864,800) -> (948,758)
+        // in 14 ticks toward (37*32, 7*16) = (1184, 112) instead of detouring SW across the bridge.
+        let (mut x, mut y) = (864, 800);
+        for _ in 0..14 {
+            match npc_walk_to_step(x, y, 1184, 112, 3) {
+                NpcWalkOutcome::Moved { x: nx, y: ny, dir } => {
+                    assert_eq!(dir, 2, "ev#271 must face North-East toward Shuiyue Palace");
+                    x = nx;
+                    y = ny;
+                }
+                other => panic!("expected Moved during first 14 ticks, got {other:?}"),
+            }
+        }
+        assert_eq!((x, y), (948, 758));
     }
 }

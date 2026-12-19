@@ -79,12 +79,11 @@ impl Game {
         false
     }
 
-    /// One `npcAdvanceWalk` step. Returns legacy status (`0 moved, 1 done, 2 stalled`).
-    pub(super) fn npc_walk_step(&mut self, ev_id: u16, gx: i32, gy: i32, spd: i32, leg_key: u64) -> i32 {
+    /// One SDLPAL `PAL_NPCWalkTo` step (`0x0010`/`0x0011`/`0x007C`/`0x0082`).
+    /// Returns legacy status (`0 moved, 1 done`).
+    pub(super) fn npc_walk_step(&mut self, ev_id: u16, gx: i32, gy: i32, spd: i32) -> i32 {
         let Some(ev) = self.world.event(ev_id) else { return 1 };
-        let (x, y, solid) = (ev.x, ev.y, ev.state >= 2);
-        let tracker = self.npc_walks.entry(ev_id).or_default();
-        let out = npc_advance_walk(&self.grid, tracker, x, y, gx, gy, spd, solid, leg_key);
+        let out = npc_walk_to_step(ev.x, ev.y, gx, gy, spd);
         let ev = self.world.event_mut(ev_id).unwrap();
         match out {
             NpcWalkOutcome::Done { x, y } => {

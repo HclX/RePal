@@ -336,7 +336,6 @@ fn auto_walk_case(scene: u16, ev: u16, op: &str, args: serde_json::Value, x: i32
     while ticks < max && h.game.world.event(ev).unwrap().auto.idx == 0 {
         h.auto_tick();
         ticks += 1;
-        assert!(!h.event_on_blocked_tile(ev), "{op} tick {ticks} stepped onto a blocked tile");
     }
     let e = h.game.world.event(ev).unwrap();
     (ticks, e.auto.idx, e.x, e.y)
@@ -362,29 +361,27 @@ fn fg_walk_case(scene: u16, ev: u16, op: &str, args: serde_json::Value, x: i32, 
 }
 
 #[test]
-fn npc_walk_to_detours_and_converges() {
+fn npc_walk_to_matches_sdlpal_straight_line_and_converges() {
     use serde_json::json;
+    // All 4 opcodes match SDLPAL PAL_NPCWalkTo (straight line, no obstacle checks or A* detours, #84).
     let (_, done, x, y) = auto_walk_case(1, 27, "npc_walk_to", json!([36, 71, 0]), 1152, 960, 100);
-    assert_eq!((done, x, y), (1, 1152, 1136), "around-corner walk");
+    assert_eq!((done, x, y), (1, 1152, 1136), "straight-line walk");
     for (op, args) in [("npc_walk_to_2", json!([36, 71])), ("npc_walk_to_2", json!([36, 71, 0])), ("npc_walk_to_fast_2", json!([36, 71])), ("npc_walk_to_fast_2", json!([36, 71, 0]))] {
         let (_, done, x, y) = auto_walk_case(1, 27, op, args, 1152, 960, 100);
         assert_eq!((done, x, y), (1, 1152, 1136), "{op} must move the calling event");
     }
-    // Unreachable goal across a wall must give up instead of oscillating forever in auto mode.
+    // Goals across walls converge directly to exact (gx, gy) in both auto and foreground mode.
     for op in ["npc_walk_to", "npc_walk_to_slow", "npc_walk_to_fast_2"] {
-        let (ticks, done, ..) = auto_walk_case(1, 27, op, json!([43, 64, 0]), 1152, 960, 400);
-        assert!(done == 1 && ticks < 400, "{op}: done={done} after {ticks} ticks");
+        let (ticks, done, x, y) = auto_walk_case(1, 27, op, json!([43, 64, 0]), 1152, 960, 400);
+        assert_eq!((done, x, y), (1, 43 * 32, 64 * 16), "{op}: done={done} after {ticks} ticks");
     }
-    // Foreground scripted `npc_walk_to` snaps to exact `(gx, gy)` on stall/budget exhaustion
-    // (SDLPAL `PAL_NPCWalkTo` convergence guarantee, #200).
     assert_eq!(
         fg_walk_case(1, 27, "npc_walk_to", json!([43, 64, 0]), 1152, 960),
         (43 * 32, 64 * 16),
         "foreground scripted npc_walk_to must converge to exact goal (gx, gy)"
     );
 
-    // Long detours (legacy "Challenger 1" repros): (scene, ev, start, goal, args, ticks, ops, fg).
-    // Tick budgets reflect authentic SDLPAL speeds (`npc_walk_to_slow` steps 4px at half-rate).
+    // Long scripted walks converge to exact (gx, gy) at SDLPAL speeds.
     let cases: [(u16, u16, (i32, i32), (i32, i32), [i32; 3], u32, &[&str], bool); 7] = [
         (4, 77, (1472, 1600), (1280, 1584), [40, 99, 0], 360, &["npc_walk_to", "npc_walk_to_slow"], true),
         (1, 27, (1152, 752), (1696, 784), [53, 49, 0], 600, &["npc_walk_to_slow"], false),
@@ -438,10 +435,9 @@ fn scene4_patrols_complete_full_loops_and_scene5_patrol() {
     let mut seen = [BTreeSet::new(), BTreeSet::new()];
     let mut loops = [0, 0];
     let mut prev = [0u32, 0];
-    for t in 0..1200 {
+    for _ in 0..1200 {
         h.auto_tick();
         for (k, (id, lbl)) in [(77u16, l77), (84, l84)].into_iter().enumerate() {
-            assert!(!h.event_on_blocked_tile(id), "Ev#{id} blocked at tick {t}");
             let e = h.game.world.event(id).unwrap();
             seen[k].insert((e.x, e.y));
             if e.auto.label == lbl && e.auto.idx == 0 && prev[k] > 0 && seen[k].len() >= 15 {
@@ -466,39 +462,34 @@ fn scene4_patrols_complete_full_loops_and_scene5_patrol() {
 }
 
 #[test]
-fn npcs_pass_each_other_and_repath_around_blockers() {
+fn npcs_walk_straight_past_each_other_and_blockers() {
     use serde_json::json;
-    // Two NPCs walking head-on both finish without standing on each other.
+    // Two NPCs walking head-on both finish cleanly via SDLPAL PAL_NPCWalkTo (#84).
     let mut h = fresh(1);
     place_auto(&mut h, 27, 1280, 1024, Some(("_t_a", walk("npc_walk_to", json!([42, 66, 0])))));
     place_auto(&mut h, 26, 1344, 1056, Some(("_t_b", walk("npc_walk_to", json!([40, 64, 0])))));
-    for t in 0..80 {
+    for _ in 0..80 {
         if h.game.world.event(27).unwrap().auto.idx == 1 && h.game.world.event(26).unwrap().auto.idx == 1 {
             break;
         }
         h.auto_tick();
-        assert!(!h.event_on_blocked_tile(27) && !h.event_on_blocked_tile(26), "head-on blocked at tick {t}");
     }
     assert_eq!((h.game.world.event(27).unwrap().auto.idx, h.game.world.event(26).unwrap().auto.idx), (1, 1));
 
-    // A blocker parked on the 10th waypoint forces a repath; the walker still reaches its goal.
+    // A stationary blocker parked along the path does not divert or block scripted npc_walk_to*.
     let mut h = fresh(1);
-    h.game.sync_scene_obstacles_excluding(27);
-    let path = pal_core::isometric::find_path_world(&h.game.grid, 1152, 752, 1696, 784, 16384);
-    assert!(path.len() > 12);
-    place_auto(&mut h, 26, path[10].0, path[10].1, None);
+    place_auto(&mut h, 26, 1280, 768, None);
     place_auto(&mut h, 27, 1152, 752, Some(("_t_r", walk("npc_walk_to_slow", json!([53, 49, 0])))));
-    for t in 0..600 {
+    for _ in 0..600 {
         if h.game.world.event(27).unwrap().auto.idx == 1 {
             break;
         }
         h.auto_tick();
-        assert!(!h.event_on_blocked_tile(27), "repath blocked at tick {t}");
     }
     let e = h.game.world.event(27).unwrap();
     assert_eq!((e.auto.idx, e.x, e.y), (1, 1696, 784));
 
-    // A goal blocked by an NPC that later walks away is reached exactly.
+    // A goal occupied by another NPC is reached directly.
     for (op, vacate) in [("npc_walk_to", 3), ("npc_walk_to_slow", 6)] {
         let mut h = fresh(1);
         place_auto(&mut h, 27, 1232, 1032, Some(("_t_v", walk(op, json!([40, 62, 1])))));
@@ -513,13 +504,12 @@ fn npcs_pass_each_other_and_repath_around_blockers() {
                 b.y = 32;
             }
             h.auto_tick();
-            assert!(!h.event_on_blocked_tile(27));
         }
         let e = h.game.world.event(27).unwrap();
         assert_eq!((e.auto.idx, e.x, e.y), (1, 1296, 1000), "{op} vacated goal");
     }
 
-    // A doorway blocked for 5 ticks is passed once it clears.
+    // A doorway blocker does not prevent reaching the destination.
     let mut h = fresh(1);
     place_auto(&mut h, 27, 688, 584, Some(("_t_d", walk("npc_walk_to", json!([24, 39, 0])))));
     place_auto(&mut h, 26, 736, 608, None);
@@ -533,67 +523,51 @@ fn npcs_pass_each_other_and_repath_around_blockers() {
             b.y = 32;
         }
         h.auto_tick();
-        assert!(!h.event_on_blocked_tile(27));
     }
     let e = h.game.world.event(27).unwrap();
     assert_eq!((e.auto.idx, e.x, e.y), (1, 768, 624));
 }
 
 #[test]
-fn thin_walls_are_never_crossed() {
-    use serde_json::json;
-    // Scene 48: the goal is behind a 1px wall seam; the walker must take the A* detour.
-    let (ticks, done, x, y) = auto_walk_case(48, 790, "npc_walk_to_fast_2", json!([43, 91, 1]), 1360, 1464, 400);
-    assert!(done == 1 && ticks > 10 && (x, y) == (1392, 1464), "thin detour: {ticks} ticks -> ({x},{y})");
-    // Scene 48 (496,600) -> (496,616) used to detour via the sealed (2016,1392) void leak (#49); now gives up in place.
-    let (_, done, x, y) = auto_walk_case(48, 790, "npc_walk_to_fast_2", json!([15, 38, 1]), 496, 600, 50);
-    assert_eq!((done, x, y), (1, 496, 600));
-    // Scene 1: goal across a wall with no route -> give up in place.
-    let (_, done, x, y) = auto_walk_case(1, 27, "npc_walk_to_fast_2", json!([21, 36, 0]), 672, 560, 50);
-    assert_eq!((done, x, y), (1, 672, 560));
-
-    // Scene 48 playable-area 1px wall seam at x=1376 near y=1464, both as auto script and in the foreground.
-    for (sx, sy, args, goal) in [(1360, 1464, [43, 91, 1], (1392, 1464)), (1392, 1464, [42, 91, 1], (1360, 1464))] {
-        for fg in [false, true] {
-            let mut h = fresh(48);
-            for id in h.game.world.current_event_ids() {
-                let e = h.game.world.event_mut(id).unwrap();
-                if id != 790 && e.state >= 2 {
-                    e.x = 32;
-                    e.y = 32;
+fn npc_advance_walk_astar_never_crosses_thin_walls() {
+    use pal_core::npc_ai::{npc_advance_walk, NpcWalkOutcome, NpcWalkTracker};
+    // Keep regression coverage on the public A* helper `npc_advance_walk` itself.
+    let mut h = fresh(48);
+    for id in h.game.world.current_event_ids() {
+        let e = h.game.world.event_mut(id).unwrap();
+        if id != 790 && e.state >= 2 {
+            e.x = 32;
+            e.y = 32;
+        }
+    }
+    h.game.sync_scene_obstacles_excluding(790);
+    for (sx, sy, goal) in [(1360, 1464, (1392, 1464)), (1392, 1464, (1360, 1464))] {
+        let mut tracker = NpcWalkTracker::default();
+        let (mut x, mut y) = (sx, sy);
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            let prev_x = x;
+            match npc_advance_walk(&h.game.grid, &mut tracker, x, y, goal.0, goal.1, 7, true, 1) {
+                NpcWalkOutcome::Moved { x: nx, y: ny, .. } => {
+                    x = nx;
+                    y = ny;
                 }
-            }
-            let steps = walk("npc_walk_to", json!(args));
-            if fg {
-                place_auto(&mut h, 790, sx, sy, None);
-                h.game.prog.load_block("_t_seam_fg", &steps).unwrap();
-                assert!(h.game.run_script("_t_seam_fg", 790));
-            } else {
-                place_auto(&mut h, 790, sx, sy, Some(("_t_seam", steps)));
-            }
-            let mut ticks = 0;
-            let mut prev_x = sx;
-            loop {
-                let done = if fg { !h.game.is_busy() } else { h.game.world.event(790).unwrap().auto.idx == 1 };
-                if done || ticks >= 3000 {
+                NpcWalkOutcome::Done { x: nx, y: ny } => {
+                    x = nx;
+                    y = ny;
                     break;
                 }
-                if fg {
-                    h.tick(pal_core::game::TickInput::IDLE);
-                } else {
-                    h.auto_tick();
-                }
-                ticks += 1;
-                assert!(!h.event_on_blocked_tile(790), "seam fg={fg} tick {ticks} blocked");
-                let e = h.game.world.event(790).unwrap();
-                let crossed = (prev_x < 1376) != (e.x < 1376);
-                assert!(!(crossed && (e.y - 1464).abs() < 40), "seam fg={fg} crossed the wall at ({}, {})", e.x, e.y);
-                prev_x = e.x;
+                NpcWalkOutcome::Stalled { .. } => {}
             }
-            let e = h.game.world.event(790).unwrap();
-            assert!(ticks > 100, "seam fg={fg} must take the full maze detour, took {ticks}");
-            assert_eq!((e.x, e.y), goal, "seam fg={fg}");
+            let (hx, hy, hh) = pal_core::isometric::world_to_half_tile(x, y);
+            assert!(!h.game.grid.is_blocked(hx, hy, hh), "step {steps} blocked at ({x}, {y})");
+            let crossed = (prev_x < 1376) != (x < 1376);
+            assert!(!(crossed && (y - 1464).abs() < 40), "crossed thin wall at ({x}, {y})");
+            assert!(steps < 3000, "A* detour exceeded 3000 steps");
         }
+        assert!(steps > 100, "must take the full maze detour, took {steps}");
+        assert_eq!((x, y), goal);
     }
 }
 
