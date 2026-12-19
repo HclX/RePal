@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 #[allow(dead_code)]
 struct SfxVoice {
@@ -143,6 +143,40 @@ impl AudioMixer {
     }
 }
 
+struct BgmDecodeReq {
+    track_id: i32,
+    gen: u64,
+    candidates: Vec<(&'static str, Vec<u8>)>,
+    from_vfs: bool,
+}
+
+struct LatestBgmSlot {
+    latest: Option<BgmDecodeReq>,
+    req_gen: u64,
+    shutdown: bool,
+}
+
+enum DecodeOutcome {
+    Decoded {
+        track_id: i32,
+        gen: u64,
+        sr: u32,
+        left: Pcm16,
+        right: Pcm16,
+    },
+    Failed {
+        track_id: i32,
+        gen: u64,
+        from_vfs: bool,
+    },
+}
+
+enum HdBgmLookup {
+    Hit((u32, Pcm16, Pcm16)),
+    Pending,
+    Missing,
+}
+
 pub struct NativeAudio {
     assets_root: PathBuf,
     mixer: Arc<Mutex<AudioMixer>>,
@@ -150,6 +184,10 @@ pub struct NativeAudio {
     hd_bgm_cache: HashMap<i32, (u32, Pcm16, Pcm16)>,
     hd_bgm_order: Vec<i32>,
     hd_bgm_missing: HashSet<i32>,
+    bgm_slot: Arc<(Mutex<LatestBgmSlot>, Condvar)>,
+    bgm_res_rx: mpsc::Receiver<DecodeOutcome>,
+    active_bgm_gen: u64,
+    pending_bgm_decode: Option<(i32, u64)>,
     sfx_cache: HashMap<i32, (u32, Arc<Vec<f32>>)>,
     current_track: i32,
     current_loop: bool,
@@ -157,8 +195,32 @@ pub struct NativeAudio {
     _stream: Option<cpal::Stream>,
 }
 
+impl Drop for NativeAudio {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.bgm_slot;
+        if let Ok(mut slot) = lock.lock() {
+            slot.latest = None;
+            slot.shutdown = true;
+            cvar.notify_all();
+        }
+    }
+}
+
 impl NativeAudio {
     pub fn new(assets_root: PathBuf, hd_mode: bool) -> Self {
+        Self::new_inner(
+            assets_root,
+            hd_mode,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn new_inner(
+        assets_root: PathBuf,
+        hd_mode: bool,
+        #[cfg(test)] on_decode_ready: Option<Arc<dyn Fn(i32) + Send + Sync>>,
+    ) -> Self {
         #[cfg(any(feature = "audio", target_os = "macos", target_os = "windows"))]
         let (sample_rate, mixer, stream) = start_cpal_stream(hd_mode);
         #[cfg(not(any(feature = "audio", target_os = "macos", target_os = "windows")))]
@@ -167,6 +229,81 @@ impl NativeAudio {
             Arc::new(Mutex::new(AudioMixer::new(44100, hd_mode))),
         );
         let _ = sample_rate;
+        let bgm_slot = Arc::new((
+            Mutex::new(LatestBgmSlot {
+                latest: None,
+                req_gen: 0,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_slot = bgm_slot.clone();
+        let (bgm_res_tx, bgm_res_rx) = mpsc::channel::<DecodeOutcome>();
+        let _ = std::thread::Builder::new()
+            .name("repal-bgm-decode".to_string())
+            .spawn(move || {
+                let (lock, cvar) = &*worker_slot;
+                loop {
+                    let req = {
+                        let Ok(mut slot) = lock.lock() else {
+                            break;
+                        };
+                        while slot.latest.is_none() && !slot.shutdown {
+                            slot = match cvar.wait(slot) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if slot.shutdown {
+                            break;
+                        }
+                        slot.latest.take()
+                    };
+                    let Some(req) = req else {
+                        continue;
+                    };
+                    let mut decoded = None;
+                    for (ext, bytes) in &req.candidates {
+                        if let Ok(slot) = lock.lock() {
+                            if slot.shutdown || slot.req_gen != req.gen {
+                                break;
+                            }
+                        }
+                        if let Some((sr, l, r)) = decode_compressed_stereo(bytes, ext) {
+                            decoded = Some((sr, Arc::new(to_pcm16(&l)), Arc::new(to_pcm16(&r))));
+                            break;
+                        }
+                    }
+                    #[cfg(test)]
+                    if let Some(hook) = &on_decode_ready {
+                        hook(req.track_id);
+                    }
+                    let superseded = lock
+                        .lock()
+                        .map(|slot| slot.shutdown || slot.req_gen != req.gen)
+                        .unwrap_or(true);
+                    if superseded && decoded.is_none() {
+                        continue;
+                    }
+                    let outcome = match decoded {
+                        Some((sr, left, right)) => DecodeOutcome::Decoded {
+                            track_id: req.track_id,
+                            gen: req.gen,
+                            sr,
+                            left,
+                            right,
+                        },
+                        None => DecodeOutcome::Failed {
+                            track_id: req.track_id,
+                            gen: req.gen,
+                            from_vfs: req.from_vfs,
+                        },
+                    };
+                    if bgm_res_tx.send(outcome).is_err() {
+                        break;
+                    }
+                }
+            });
         Self {
             assets_root,
             mixer,
@@ -174,6 +311,10 @@ impl NativeAudio {
             hd_bgm_cache: HashMap::new(),
             hd_bgm_order: Vec::new(),
             hd_bgm_missing: HashSet::new(),
+            bgm_slot,
+            bgm_res_rx,
+            active_bgm_gen: 0,
+            pending_bgm_decode: None,
             sfx_cache: HashMap::new(),
             current_track: 0,
             current_loop: true,
@@ -182,7 +323,45 @@ impl NativeAudio {
         }
     }
 
+    fn cancel_pending_bgm(&mut self) {
+        let (lock, _cvar) = &*self.bgm_slot;
+        if let Ok(mut slot) = lock.lock() {
+            slot.req_gen = slot.req_gen.wrapping_add(1).max(1);
+            slot.latest = None;
+            self.active_bgm_gen = slot.req_gen;
+        } else {
+            self.active_bgm_gen = self.active_bgm_gen.wrapping_add(1).max(1);
+        }
+        self.pending_bgm_decode = None;
+    }
+
+    fn dispatch_bgm_decode(
+        &mut self,
+        track_id: i32,
+        candidates: Vec<(&'static str, Vec<u8>)>,
+        from_vfs: bool,
+    ) {
+        let (lock, cvar) = &*self.bgm_slot;
+        let gen = if let Ok(mut slot) = lock.lock() {
+            slot.req_gen = slot.req_gen.wrapping_add(1).max(1);
+            let gen = slot.req_gen;
+            slot.latest = Some(BgmDecodeReq {
+                track_id,
+                gen,
+                candidates,
+                from_vfs,
+            });
+            cvar.notify_one();
+            gen
+        } else {
+            self.active_bgm_gen.wrapping_add(1).max(1)
+        };
+        self.active_bgm_gen = gen;
+        self.pending_bgm_decode = Some((track_id, gen));
+    }
+
     pub fn set_hd_mode(&mut self, hd: bool) {
+        self.poll_async_bgm();
         if let Ok(mut m) = self.mixer.lock() {
             m.synth.hd_mode = hd;
             if !hd {
@@ -202,6 +381,10 @@ impl NativeAudio {
                         step,
                         looped: self.current_loop,
                     });
+                    m.synth.stop();
+                } else if self.pending_bgm_decode == Some((self.current_track, self.active_bgm_gen))
+                {
+                    m.hd_bgm = None;
                     m.synth.stop();
                 }
             }
@@ -235,19 +418,119 @@ impl NativeAudio {
         self.play_music_vfs(track_id, looped, None);
     }
 
-    fn load_hd_bgm(
+    fn touch_hd_bgm_order(&mut self, track_id: i32) {
+        if let Some(pos) = self.hd_bgm_order.iter().position(|&id| id == track_id) {
+            self.hd_bgm_order.remove(pos);
+        }
+        self.hd_bgm_order.push(track_id);
+    }
+
+    fn insert_hd_bgm_cache(&mut self, track_id: i32, sr: u32, left: Pcm16, right: Pcm16) {
+        if self.hd_bgm_cache.contains_key(&track_id) {
+            self.touch_hd_bgm_order(track_id);
+            self.hd_bgm_cache.insert(track_id, (sr, left, right));
+            return;
+        }
+        while self.hd_bgm_cache.len() >= HD_BGM_CACHE_TRACKS {
+            let Some(old_id) = self.hd_bgm_order.first().copied() else {
+                self.hd_bgm_cache.clear();
+                break;
+            };
+            self.hd_bgm_order.remove(0);
+            if old_id == self.current_track && !self.hd_bgm_order.is_empty() {
+                self.hd_bgm_order.push(old_id);
+                let victim = self.hd_bgm_order.remove(0);
+                self.hd_bgm_cache.remove(&victim);
+            } else {
+                self.hd_bgm_cache.remove(&old_id);
+            }
+        }
+        self.hd_bgm_order.push(track_id);
+        self.hd_bgm_cache.insert(track_id, (sr, left, right));
+    }
+
+    /// Drain completed background HD BGM decodes into `hd_bgm_cache`, activating playback only
+    /// when the completed request matches `active_bgm_gen` and `current_track`. If all compressed
+    /// candidates fail to decode for the active track, fall back to cached OPL2 MIDI.
+    pub fn poll_async_bgm(&mut self) {
+        while let Ok(outcome) = self.bgm_res_rx.try_recv() {
+            match outcome {
+                DecodeOutcome::Decoded {
+                    track_id,
+                    gen,
+                    sr,
+                    left,
+                    right,
+                } => {
+                    if self.pending_bgm_decode == Some((track_id, gen)) {
+                        self.pending_bgm_decode = None;
+                    }
+                    self.insert_hd_bgm_cache(track_id, sr, left.clone(), right.clone());
+                    if gen == self.active_bgm_gen && track_id == self.current_track {
+                        if let Ok(mut m) = self.mixer.lock() {
+                            if m.synth.hd_mode {
+                                let step = (sr as f64 / m.sample_rate.max(1) as f64).max(0.05);
+                                m.hd_bgm = Some(HdBgmStream {
+                                    left,
+                                    right,
+                                    pos: 0.0,
+                                    step,
+                                    looped: self.current_loop,
+                                });
+                                m.synth.stop();
+                            }
+                        }
+                    }
+                }
+                DecodeOutcome::Failed {
+                    track_id,
+                    gen,
+                    from_vfs,
+                } => {
+                    if self.pending_bgm_decode == Some((track_id, gen)) {
+                        self.pending_bgm_decode = None;
+                    }
+                    if !from_vfs {
+                        self.hd_bgm_missing.insert(track_id);
+                    }
+                    if gen == self.active_bgm_gen && track_id == self.current_track {
+                        if let Some(bytes) = self.midi_cache.get(&track_id) {
+                            if let Ok(mut m) = self.mixer.lock() {
+                                if m.synth.hd_mode && m.hd_bgm.is_none() {
+                                    let _ = m.synth.load_midi(bytes, self.current_loop);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Return cached HD BGM immediately on hit; on miss, collect all available `.mp3`/`.ogg`
+    /// candidates and dispatch decoding to the latest-only worker slot so the UI never freezes.
+    fn lookup_or_queue_hd_bgm(
         &mut self,
         track_id: i32,
         vfs: Option<&mut pal_runtime::pack_vfs::OverlayVfs>,
-    ) -> Option<(u32, Pcm16, Pcm16)> {
-        if self.hd_bgm_missing.contains(&track_id) {
-            return None;
+    ) -> HdBgmLookup {
+        if let Some(entry) = self.hd_bgm_cache.get(&track_id).cloned() {
+            self.touch_hd_bgm_order(track_id);
+            self.cancel_pending_bgm();
+            return HdBgmLookup::Hit(entry);
         }
-        if let Some(entry) = self.hd_bgm_cache.get(&track_id) {
-            return Some(entry.clone());
+        if self.active_bgm_gen != 0
+            && self.pending_bgm_decode == Some((track_id, self.active_bgm_gen))
+        {
+            return HdBgmLookup::Pending;
+        }
+        if self.hd_bgm_missing.contains(&track_id) {
+            self.cancel_pending_bgm();
+            return HdBgmLookup::Missing;
         }
         let mut vfs_opt = vfs;
         let has_vfs = vfs_opt.is_some();
+        let mut candidates = Vec::new();
         for ext in ["mp3", "ogg"] {
             let key = format!("audio/bgm_hd/mus_{:03}.{ext}", track_id);
             let raw = if let Some(v) = vfs_opt.as_deref_mut() {
@@ -255,31 +538,21 @@ impl NativeAudio {
             } else {
                 fs::read(self.assets_root.join(&key)).ok()
             };
-            let Some(bytes) = raw else { continue };
-            if let Some((sr, l, r)) = decode_compressed_stereo(&bytes, ext) {
-                let al = Arc::new(to_pcm16(&l));
-                let ar = Arc::new(to_pcm16(&r));
-                drop((l, r));
-                while self.hd_bgm_cache.len() >= HD_BGM_CACHE_TRACKS {
-                    let Some(old_id) = self.hd_bgm_order.first().copied() else {
-                        self.hd_bgm_cache.clear();
-                        break;
-                    };
-                    self.hd_bgm_order.remove(0);
-                    self.hd_bgm_cache.remove(&old_id);
-                }
-                self.hd_bgm_order.push(track_id);
-                self.hd_bgm_cache
-                    .insert(track_id, (sr, al.clone(), ar.clone()));
-                return Some((sr, al, ar));
+            if let Some(bytes) = raw {
+                candidates.push((ext, bytes));
             }
         }
+        if !candidates.is_empty() {
+            self.dispatch_bgm_decode(track_id, candidates, has_vfs);
+            return HdBgmLookup::Pending;
+        }
+        self.cancel_pending_bgm();
         // Only permanently mark missing for loose-file mode; in VFS pack mode a chapter pack
         // containing this track may be mounted moments later by `ensure_scene_packs`.
         if !has_vfs {
             self.hd_bgm_missing.insert(track_id);
         }
-        None
+        HdBgmLookup::Missing
     }
 
     pub fn play_music_vfs(
@@ -288,6 +561,7 @@ impl NativeAudio {
         looped: bool,
         mut vfs: Option<&mut pal_runtime::pack_vfs::OverlayVfs>,
     ) {
+        self.poll_async_bgm();
         if track_id <= 0 {
             self.stop_music();
             return;
@@ -301,7 +575,8 @@ impl NativeAudio {
             .map(|m| m.synth.hd_mode)
             .unwrap_or(true);
 
-        // Pre-cache MIDI bytes so instant [F2] HD <-> 1995 OPL2 toggling always works.
+        // Pre-cache MIDI bytes so instant [F2] HD <-> 1995 OPL2 toggling always works,
+        // and so MIDI is ready immediately if no HD track exists or all HD candidates fail.
         let midi_bytes = if let Some(b) = self.midi_cache.get(&track_id) {
             Some(b.clone())
         } else {
@@ -320,38 +595,57 @@ impl NativeAudio {
         };
 
         // Hybrid HD BGM (#3): prefer pre-rendered `audio/bgm_hd/mus_XXX.{mp3,ogg}` when in HD mode.
-        let hd_entry = if hd_mode {
-            self.load_hd_bgm(track_id, vfs)
+        // On cache miss, stop the old BGM cleanly and decode on the background worker without
+        // starting an audible OPL2 MIDI burst before HD PCM takes over.
+        let hd_lookup = if hd_mode {
+            self.lookup_or_queue_hd_bgm(track_id, vfs)
         } else {
-            None
+            self.cancel_pending_bgm();
+            HdBgmLookup::Missing
         };
 
         if let Ok(mut m) = self.mixer.lock() {
-            if let Some((sr, left, right)) = hd_entry {
-                let step = (sr as f64 / m.sample_rate.max(1) as f64).max(0.05);
-                m.hd_bgm = Some(HdBgmStream {
-                    left,
-                    right,
-                    pos: 0.0,
-                    step,
-                    looped,
-                });
-                m.synth.stop();
-                self.current_track = track_id;
-                self.current_loop = looped;
-                return;
-            }
-            m.hd_bgm = None;
-            if let Some(bytes) = midi_bytes {
-                if m.synth.load_midi(&bytes, looped) {
+            match hd_lookup {
+                HdBgmLookup::Hit((sr, left, right)) => {
+                    let step = (sr as f64 / m.sample_rate.max(1) as f64).max(0.05);
+                    m.hd_bgm = Some(HdBgmStream {
+                        left,
+                        right,
+                        pos: 0.0,
+                        step,
+                        looped,
+                    });
+                    m.synth.stop();
                     self.current_track = track_id;
                     self.current_loop = looped;
+                }
+                HdBgmLookup::Pending => {
+                    m.hd_bgm = None;
+                    m.synth.stop();
+                    self.current_track = track_id;
+                    self.current_loop = looped;
+                }
+                HdBgmLookup::Missing => {
+                    m.hd_bgm = None;
+                    if let Some(bytes) = midi_bytes {
+                        if m.synth.load_midi(&bytes, looped) {
+                            self.current_track = track_id;
+                            self.current_loop = looped;
+                        } else {
+                            m.synth.stop();
+                            self.current_track = 0;
+                        }
+                    } else {
+                        m.synth.stop();
+                        self.current_track = 0;
+                    }
                 }
             }
         }
     }
 
     pub fn stop_music(&mut self) {
+        self.cancel_pending_bgm();
         self.current_track = 0;
         if let Ok(mut m) = self.mixer.lock() {
             m.hd_bgm = None;
@@ -790,5 +1084,283 @@ mod tests {
         assert!(left.len() > 44100 * 10, "title track must be >10s, got {} samples", left.len());
         let peak = left.iter().chain(right.iter()).fold(0.0f32, |m, &x| m.max(x.abs()));
         assert!(peak > 0.05 && peak <= 1.05, "unexpected peak amplitude: {peak}");
+    }
+
+    /// Build a minimal valid silent MPEG-1 Layer III (44.1 kHz, 128 kbps, stereo) MP3 byte stream.
+    fn synthetic_silent_mp3(frames: usize) -> Vec<u8> {
+        const FRAME_LEN: usize = 417; // floor(144 * 128_000 / 44_100)
+        let mut out = Vec::with_capacity(frames * FRAME_LEN);
+        for _ in 0..frames {
+            out.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+            out.resize(out.len() + FRAME_LEN - 4, 0u8);
+        }
+        out
+    }
+
+    /// Minimal valid 1-track SMF with a single audible C4 note on channel 0.
+    fn synthetic_test_midi() -> Vec<u8> {
+        let mut midi = Vec::new();
+        midi.extend_from_slice(b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x00\x60");
+        let track: &[u8] = &[
+            0x00, 0x90, 60, 100, // tick 0: NoteOn ch0 C4 vel 100
+            0x60, 0x80, 60, 0,   // tick 96: NoteOff
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        midi.extend_from_slice(b"MTrk");
+        midi.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        midi.extend_from_slice(track);
+        midi
+    }
+
+    fn mixer_peak(audio: &NativeAudio) -> f32 {
+        let mut out = vec![0.0f32; 2048];
+        audio.mixer.lock().unwrap().render_interleaved_stereo(&mut out);
+        out.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn async_hd_bgm_decode_is_non_blocking_and_populates_cache() {
+        let root = std::env::temp_dir().join(format!("repal_async_bgm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bgm_dir = root.join("audio/bgm_hd");
+        fs::create_dir_all(&bgm_dir).unwrap();
+
+        let mp3 = synthetic_silent_mp3(4);
+        assert!(
+            decode_compressed_stereo(&mp3, "mp3").is_some(),
+            "synthetic MP3 test fixture must decode"
+        );
+        fs::write(bgm_dir.join("mus_001.mp3"), &mp3).unwrap();
+        fs::write(bgm_dir.join("mus_002.mp3"), &mp3).unwrap();
+        fs::write(bgm_dir.join("mus_003.mp3"), &mp3).unwrap();
+
+        let mut audio = NativeAudio::new(root.clone(), true);
+        audio.play_music_vfs(1, true, None);
+        // Must return immediately without synchronously populating hd_bgm_cache.
+        assert_eq!(audio.pending_bgm_decode, Some((1, audio.active_bgm_gen)));
+        assert!(!audio.hd_bgm_cache.contains_key(&1));
+        assert_eq!(audio.current_track, 1);
+
+        // Wait for background worker to finish and poll into cache + active mixer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !audio.hd_bgm_cache.contains_key(&1) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for async HD BGM decode"
+            );
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(audio.pending_bgm_decode, None);
+        assert!(audio.mixer.lock().unwrap().hd_bgm.is_some());
+
+        // Decode two more tracks and verify HD_BGM_CACHE_TRACKS eviction cap is honored.
+        for id in [2, 3] {
+            audio.play_music_vfs(id, true, None);
+            let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !audio.hd_bgm_cache.contains_key(&id) {
+                assert!(std::time::Instant::now() < dl);
+                audio.poll_async_bgm();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(audio.hd_bgm_cache.len() <= HD_BGM_CACHE_TRACKS);
+        assert!(audio.hd_bgm_cache.contains_key(&3));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_hd_decode_does_not_burst_midi_and_keeps_midi_cached_for_retro_toggle() {
+        let root = std::env::temp_dir().join(format!("repal_no_midi_burst_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bgm_dir = root.join("audio/bgm_hd");
+        let midi_dir = root.join("audio/midi");
+        fs::create_dir_all(&bgm_dir).unwrap();
+        fs::create_dir_all(&midi_dir).unwrap();
+
+        fs::write(bgm_dir.join("mus_001.mp3"), synthetic_silent_mp3(4)).unwrap();
+        fs::write(midi_dir.join("mus_001.mid"), synthetic_test_midi()).unwrap();
+
+        // Gate the background worker so we inspect the mixer while decode is genuinely in flight.
+        let (started_tx, started_rx) = mpsc::channel::<i32>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let hook = Arc::new(move |tid: i32| {
+            let _ = started_tx.send(tid);
+            let _ = release_rx.lock().unwrap().recv();
+        });
+
+        let mut audio = NativeAudio::new_inner(root.clone(), true, Some(hook));
+        audio.play_music_vfs(1, true, None);
+        assert_eq!(
+            started_rx.recv_timeout(std::time::Duration::from_secs(2)),
+            Ok(1)
+        );
+
+        // While HD decode is pending: MIDI is cached for [F2] toggle, but mixer stays silent
+        // (no audible MIDI burst before HD PCM starts).
+        assert!(audio.midi_cache.contains_key(&1));
+        assert!(audio.mixer.lock().unwrap().hd_bgm.is_none());
+        assert_eq!(
+            mixer_peak(&audio),
+            0.0,
+            "mixer must remain silent while HD BGM decodes instead of bursting MIDI"
+        );
+
+        // Instant [F2] switch to Retro mode while HD is still decoding plays cached OPL2 MIDI.
+        audio.set_hd_mode(false);
+        assert!(
+            mixer_peak(&audio) > 0.01,
+            "retro [F2] toggle must immediately play cached OPL2 MIDI"
+        );
+        // Switching back to HD while decode is still pending silences MIDI again.
+        audio.set_hd_mode(true);
+        assert_eq!(mixer_peak(&audio), 0.0);
+
+        // Release worker and confirm HD PCM activates cleanly.
+        let _ = release_tx.send(());
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while audio.mixer.lock().unwrap().hd_bgm.is_none() {
+            assert!(std::time::Instant::now() < dl);
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_mp3_falls_back_to_ogg_and_all_corrupt_falls_back_to_midi() {
+        let root = std::env::temp_dir().join(format!("repal_ogg_fallback_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bgm_dir = root.join("audio/bgm_hd");
+        let midi_dir = root.join("audio/midi");
+        fs::create_dir_all(&bgm_dir).unwrap();
+        fs::create_dir_all(&midi_dir).unwrap();
+
+        // Track 1: corrupt .mp3 + valid .ogg fallback -> must decode HD from .ogg candidate.
+        fs::write(bgm_dir.join("mus_001.mp3"), b"CORRUPT_MP3_BYTES_NOT_MPEG").unwrap();
+        fs::write(bgm_dir.join("mus_001.ogg"), synthetic_silent_mp3(4)).unwrap();
+        fs::write(midi_dir.join("mus_001.mid"), synthetic_test_midi()).unwrap();
+
+        // Track 2: BOTH .mp3 and .ogg are corrupt -> must fall back to OPL2 MIDI after worker fails.
+        fs::write(bgm_dir.join("mus_002.mp3"), b"CORRUPT_MP3").unwrap();
+        fs::write(bgm_dir.join("mus_002.ogg"), b"CORRUPT_OGG").unwrap();
+        fs::write(midi_dir.join("mus_002.mid"), synthetic_test_midi()).unwrap();
+
+        let mut audio = NativeAudio::new(root.clone(), true);
+        audio.play_music_vfs(1, true, None);
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while audio.pending_bgm_decode.is_some() {
+            assert!(std::time::Instant::now() < dl);
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            audio.hd_bgm_cache.contains_key(&1),
+            "corrupt .mp3 must fall back to .ogg candidate"
+        );
+        assert!(audio.mixer.lock().unwrap().hd_bgm.is_some());
+
+        // Track 2: all compressed candidates fail -> worker reports Failed -> falls back to MIDI!
+        audio.play_music_vfs(2, true, None);
+        let dl2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while audio.pending_bgm_decode.is_some() {
+            assert!(std::time::Instant::now() < dl2);
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!audio.hd_bgm_cache.contains_key(&2));
+        assert!(audio.hd_bgm_missing.contains(&2));
+        assert!(audio.mixer.lock().unwrap().hd_bgm.is_none());
+        assert!(
+            mixer_peak(&audio) > 0.01,
+            "when all HD candidates fail to decode, active track must fall back to OPL2 MIDI"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rapid_track_switches_supersede_pending_slot_and_ignore_stale_completions() {
+        let root = std::env::temp_dir().join(format!("repal_supersede_bgm_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bgm_dir = root.join("audio/bgm_hd");
+        fs::create_dir_all(&bgm_dir).unwrap();
+
+        // Give each track a distinct frame count so we can verify which track's PCM is playing.
+        fs::write(bgm_dir.join("mus_001.mp3"), synthetic_silent_mp3(2)).unwrap();
+        fs::write(bgm_dir.join("mus_002.mp3"), synthetic_silent_mp3(3)).unwrap();
+        fs::write(bgm_dir.join("mus_003.mp3"), synthetic_silent_mp3(4)).unwrap();
+        fs::write(bgm_dir.join("mus_004.mp3"), synthetic_silent_mp3(6)).unwrap();
+
+        let decoded_order = Arc::new(Mutex::new(Vec::<i32>::new()));
+        let decoded_order_cb = decoded_order.clone();
+        let (started_tx, started_rx) = mpsc::channel::<i32>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let hook = Arc::new(move |tid: i32| {
+            decoded_order_cb.lock().unwrap().push(tid);
+            let _ = started_tx.send(tid);
+            let _ = release_rx.lock().unwrap().recv();
+        });
+
+        let mut audio = NativeAudio::new_inner(root.clone(), true, Some(hook));
+
+        // Start track 1 and wait until the worker has popped it and is blocked mid-decode.
+        audio.play_music_vfs(1, true, None);
+        assert_eq!(
+            started_rx.recv_timeout(std::time::Duration::from_secs(2)),
+            Ok(1)
+        );
+
+        // Rapidly scrub through 2 -> 3 -> 4 while track 1 is still decoding.
+        audio.play_music_vfs(2, true, None);
+        audio.play_music_vfs(3, true, None);
+        audio.play_music_vfs(4, true, None);
+        assert_eq!(audio.current_track, 4);
+
+        // Release track 1; worker finishes track 1 and picks up track 4 (skipping 2 and 3!).
+        let _ = release_tx.send(());
+        assert_eq!(
+            started_rx.recv_timeout(std::time::Duration::from_secs(2)),
+            Ok(4)
+        );
+
+        // Wait until stale track 1's completion is drained; it must NOT activate playback
+        // because its generation (`gen=1`) != `active_bgm_gen` (`gen=4`), though it may cache.
+        let stale_dl = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !audio.hd_bgm_cache.contains_key(&1) {
+            assert!(std::time::Instant::now() < stale_dl);
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            audio.mixer.lock().unwrap().hd_bgm.is_none(),
+            "stale track 1 completion must not start playback when track 4 is active"
+        );
+
+        // Release track 4 and verify it becomes the active HD BGM.
+        let _ = release_tx.send(());
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while audio.mixer.lock().unwrap().hd_bgm.is_none() {
+            assert!(std::time::Instant::now() < dl);
+            audio.poll_async_bgm();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        // Tracks 2 and 3 were overwritten in the latest-only slot and never decoded!
+        assert_eq!(*decoded_order.lock().unwrap(), vec![1, 4]);
+        let expected_len = decode_compressed_stereo(&synthetic_silent_mp3(6), "mp3")
+            .unwrap()
+            .1
+            .len();
+        assert_eq!(
+            audio.mixer.lock().unwrap().hd_bgm.as_ref().unwrap().left.len(),
+            expected_len
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

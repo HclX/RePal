@@ -127,6 +127,7 @@ impl Game {
             Caller::SceneEnter(sid) => {
                 if let Some(s) = self.world.scenes.get_mut(&sid) {
                     s.enter = pos;
+                    self.world.mark_scenes_dirty();
                 }
             }
             Caller::EnemyPreTurn(idx) => {

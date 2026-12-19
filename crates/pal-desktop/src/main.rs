@@ -17,6 +17,7 @@ mod linux_integration;
 mod os_bridge;
 mod pack_download;
 mod pack_fetcher;
+mod present;
 mod replay_ui;
 mod saves;
 mod session_io;
@@ -39,16 +40,14 @@ use pal_runtime::pack_vfs::{load_pack_key_for_packs, OverlayVfs};
 use pal_runtime::PalRuntime;
 use pal_ui::{PointerEvent, PointerKind, UiAction, UiKey, UiView};
 use replay_ui::{
-    encode_fb_thumb_png, hit_test_replay_bar, render_replay_bar, render_transition_banner,
-    CoreReplayPlayer, ReplayHudHit,
+    encode_fb_thumb_png, hit_test_replay_bar, render_transition_banner, CoreReplayPlayer,
+    ReplayHudHit,
 };
 use saves::{SaveStore, UserConfig};
-use softbuffer::{Context, Surface};
-use splash::{render_splash, SplashState};
+use splash::SplashState;
 use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::fs;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -140,6 +139,19 @@ impl PerfStats {
     }
 }
 
+/// Snapshot of presented replay bar state so paused replays can skip redundant frames while
+/// still redrawing immediately on pause/speed/seek/menu transitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReplayBarKey {
+    pub(crate) paused: bool,
+    pub(crate) finished: bool,
+    pub(crate) speed: u32,
+    pub(crate) seg_idx: usize,
+    pub(crate) abs_tick: u64,
+    pub(crate) controls_visible: bool,
+    pub(crate) menu_open: bool,
+}
+
 pub(crate) struct DesktopApp {
     pub(crate) cfg: CliConfig,
     pub(crate) vfs: OverlayVfs,
@@ -155,10 +167,8 @@ pub(crate) struct DesktopApp {
     bootstrap_rx: Option<Receiver<BootstrapMsg>>,
     splash: SplashState,
     window: Option<Arc<Window>>,
-    surface: Option<Surface<Arc<Window>, Arc<Window>>>,
-    surface_size: (u32, u32),
-    sx_lut: Vec<usize>,
-    sx_lut_key: (usize, usize),
+    presenter: Option<present::DesktopPresenter>,
+    force_present: bool,
     next_frame_at: Instant,
     keys_down: HashSet<KeyCode>,
     /// SDLPAL `dwKeyOrder` press-sequence per diagonal direction (0=SW, 1=NW, 2=NE, 3=SE) so
@@ -203,6 +213,8 @@ pub(crate) struct DesktopApp {
     present_fb: pal_render::framebuffer::Framebuffer,
     last_thought_gen: u64,
     last_thought_at: Option<Instant>,
+    last_thought_dimmed: bool,
+    last_replay_bar_key: Option<ReplayBarKey>,
     pub(crate) file_picker_rx: Option<Receiver<Option<PathBuf>>>,
     pub(crate) bug_report_rx: Option<Receiver<Result<String, os_bridge::GhIssueError>>>,
     update_rx: Option<Receiver<updater::UpdateMsg>>,
@@ -292,10 +304,8 @@ impl DesktopApp {
             bootstrap_rx,
             splash: SplashState::default(),
             window: None,
-            surface: None,
-            surface_size: (0, 0),
-            sx_lut: Vec::new(),
-            sx_lut_key: (0, 0),
+            presenter: None,
+            force_present: true,
             next_frame_at: Instant::now(),
             keys_down: HashSet::new(),
             dir_key_order: [0; 4],
@@ -329,6 +339,8 @@ impl DesktopApp {
             present_fb: pal_render::framebuffer::Framebuffer::new(1, 1),
             last_thought_gen: 0,
             last_thought_at: None,
+            last_thought_dimmed: false,
+            last_replay_bar_key: None,
             file_picker_rx: None,
             bug_report_rx: None,
             update_rx: Some(updater::spawn_update_check(true, pal_core::Language::default())),
@@ -379,14 +391,23 @@ impl DesktopApp {
             && self.cfg.batch_cmds.is_none()
             && self.cfg.script_file.is_none();
 
+        let verified_files = pack_fetcher::locally_verified_pack_files(packs_dir);
+        if self.perf.is_some() {
+            eprintln!(
+                "[perf] packs verify_sha256=true stamped_verified_files={}",
+                verified_files.len()
+            );
+        }
+
         let mut retry_hint: Option<String> = None;
         match load_pack_key_for_packs(Some(&self.cfg.user_dir), packs_dir) {
             Ok(key) => {
-                match OverlayVfs::from_packs_dir(
+                match OverlayVfs::from_packs_dir_with_verified_stamps(
                     packs_dir.to_path_buf(),
                     key,
                     loose_overlay.clone(),
                     true,
+                    verified_files.clone(),
                 ) {
                     Ok(v) => return Ok(v),
                     Err(e) if !interactive || !Self::is_pack_key_error(&e) => {
@@ -445,11 +466,12 @@ impl DesktopApp {
                     continue;
                 }
             };
-            match OverlayVfs::from_packs_dir(
+            match OverlayVfs::from_packs_dir_with_verified_stamps(
                 packs_dir.to_path_buf(),
                 Some(parsed_key),
                 loose_overlay.clone(),
                 true,
+                verified_files.clone(),
             ) {
                 Ok(vfs) => {
                     // Always persist the resolved 64-hex master key (never the passphrase itself).

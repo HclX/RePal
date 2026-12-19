@@ -4,7 +4,7 @@
 //! - **Auto-hiding**: compact playback buttons (`|<`, `||/>`, `>|`, `1X`, `CHAPTERS`, `TAKE OVER`, `EXIT`)
 //!   appear above the progress bar on mouse movement / hotkey / pause and fade out after 3s idle.
 
-use crate::splash::{draw_rect_outline, draw_text_at, fill_rect, fill_rect_alpha};
+use crate::splash::{draw_text_at, fill_rect, fill_rect_alpha};
 use image::ImageEncoder;
 use pal_core::game::replay_rec::{
     is_replay_engine_compatible, ReplayAnchor, ReplayBundle, ReplayEvent,
@@ -394,116 +394,304 @@ fn layout_bottom_buttons(width: usize) -> [(ReplayHudHit, usize, usize, &'static
     ]
 }
 
-fn draw_play_icon(buf: &mut [u32], width: usize, height: usize, cx: usize, cy: usize, color: u32) {
-    // Crisp 10x12 right-pointing triangle centered at (cx, cy)
-    for dy in -5i32..=5 {
-        let len = (6 - dy.abs()).max(1) as usize * 2;
-        let x0 = cx.saturating_sub(4);
-        let y = (cy as i32 + dy) as usize;
-        fill_rect(buf, width, height, x0, y, len.min(10), 1, color);
-    }
+/// Pixel rectangle of a replay-bar GPU overlay strip in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayOverlayRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
 }
 
-fn draw_pause_icon(buf: &mut [u32], width: usize, height: usize, cx: usize, cy: usize, color: u32) {
-    let top = cy.saturating_sub(5);
-    fill_rect(buf, width, height, cx.saturating_sub(5), top, 3, 11, color);
-    fill_rect(buf, width, height, cx + 2, top, 3, 11, color);
+/// Minimal strip rectangles needed to render the replay overlay on top of the game framebuffer
+/// without CPU-scaling or uploading a full-window buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayOverlayLayout {
+    pub bottom: Option<ReplayOverlayRect>,
+    pub top_warning: Option<ReplayOverlayRect>,
 }
 
-fn draw_prev_icon(buf: &mut [u32], width: usize, height: usize, cx: usize, cy: usize, color: u32) {
-    // Vertical bar on left + left-pointing triangle
-    fill_rect(buf, width, height, cx.saturating_sub(6), cy.saturating_sub(5), 2, 11, color);
-    for dy in -4i32..=4 {
-        let len = (5 - dy.abs()).max(1) as usize;
-        let x0 = cx + 4 - len;
-        let y = (cy as i32 + dy) as usize;
-        fill_rect(buf, width, height, x0, y, len, 1, color);
-    }
+fn format_legacy_replay_warning(engine_version: &str) -> String {
+    let rec = engine_version.trim().trim_start_matches(['v', 'V']);
+    let rec_disp = if rec.is_empty() { "?" } else { rec };
+    format!(
+        "LEGACY REPLAY V{} (< V{}) - MAY DESYNC",
+        rec_disp.to_ascii_uppercase(),
+        MIN_COMPAT_REPLAY_VERSION
+    )
 }
 
-fn draw_next_icon(buf: &mut [u32], width: usize, height: usize, cx: usize, cy: usize, color: u32) {
-    // Right-pointing triangle + vertical bar on right
-    for dy in -4i32..=4 {
-        let len = (5 - dy.abs()).max(1) as usize;
-        let x0 = cx.saturating_sub(5);
-        let y = (cy as i32 + dy) as usize;
-        fill_rect(buf, width, height, x0, y, len, 1, color);
-    }
-    fill_rect(buf, width, height, cx + 4, cy.saturating_sub(5), 2, 11, color);
-}
-
-fn draw_replay_icon(buf: &mut [u32], width: usize, height: usize, cx: usize, cy: usize, color: u32) {
-    // Clean square-ring restart arrow
-    let l = cx.saturating_sub(5);
-    let t = cy.saturating_sub(5);
-    fill_rect(buf, width, height, l, t, 10, 2, color);
-    fill_rect(buf, width, height, l, t + 9, 10, 2, color);
-    fill_rect(buf, width, height, l, t, 2, 11, color);
-    fill_rect(buf, width, height, l + 8, t + 5, 2, 6, color);
-    fill_rect(buf, width, height, l + 7, t.saturating_sub(1), 3, 4, color);
-}
-
-/// Hit-test the bottom razor-thin progress bar (always active) and auto-hiding control buttons.
-pub fn hit_test_replay_bar(
-    px: f64,
-    py: f64,
+/// Compute the minimal window-coordinate strip rectangles touched by [`render_replay_bar`].
+pub fn replay_bar_overlay_layout(
     width: usize,
     height: usize,
-    controls_shown: bool,
-) -> Option<ReplayHudHit> {
-    if width < 200 || height < 60 || px < 0.0 || py < 0.0 {
-        return None;
-    }
-    let x = px as usize;
-    let y = py as usize;
-    // Razor-thin progress bar zone at bottom (give 10px generous click target)
-    if y >= height.saturating_sub(10) && y < height {
-        let ratio = ((x as f64 / width.max(1) as f64).clamp(0.0, 1.0) * 1000.0).round() as u16;
-        return Some(ReplayHudHit::SeekRatio(ratio));
-    }
-    if !controls_shown {
-        return None;
-    }
-    let bar_top = height.saturating_sub(THIN_BAR_HEIGHT + CONTROLS_BAR_HEIGHT);
-    let bar_bot = height.saturating_sub(THIN_BAR_HEIGHT);
-    if y >= bar_top + 6 && y <= bar_bot.saturating_sub(4) {
-        for (hit, bx, bw, _) in layout_bottom_buttons(width) {
-            if x >= bx && x <= bx + bw {
-                return Some(hit);
-            }
-        }
-    }
-    None
-}
-
-/// Render the bottom cinema-style replay overlay:
-/// - Always draws the razor-thin (`5px`) translucent progress bar along the bottom edge.
-/// - Shows a clean top-center compatibility warning pill when the replay is older than `MIN_COMPAT_REPLAY_VERSION`.
-/// - Only draws the spacious 3-zone playback controls when `player.controls_visible()` is true.
-pub fn render_replay_bar(buf: &mut [u32], width: usize, height: usize, player: &CoreReplayPlayer) {
+    player: &CoreReplayPlayer,
+) -> ReplayOverlayLayout {
     if width < 200 || height < 60 {
-        return;
+        return ReplayOverlayLayout {
+            bottom: None,
+            top_warning: None,
+        };
     }
-
-    // 0. Compatibility warning pill at top-center for legacy replays (< MIN_COMPAT_REPLAY_VERSION)
-    if player.version_mismatch {
-        let rec = player.bundle.engine_version.trim().trim_start_matches(['v', 'V']);
-        let rec_disp = if rec.is_empty() { "?" } else { rec };
-        let warn = format!(
-            "LEGACY REPLAY V{} (< V{}) - MAY DESYNC",
-            rec_disp.to_ascii_uppercase(),
-            MIN_COMPAT_REPLAY_VERSION
-        );
+    let bottom_h = if player.controls_visible() {
+        THIN_BAR_HEIGHT + CONTROLS_BAR_HEIGHT
+    } else {
+        THIN_BAR_HEIGHT
+    };
+    let bottom = Some(ReplayOverlayRect {
+        x: 0,
+        y: height.saturating_sub(bottom_h),
+        w: width,
+        h: bottom_h,
+    });
+    let top_warning = if player.version_mismatch {
+        let warn = format_legacy_replay_warning(&player.bundle.engine_version);
         let text_w = warn.len() * 12;
         let pill_w = (text_w + 24).min(width.saturating_sub(24));
         let pill_h = 26usize;
         let pill_x = (width.saturating_sub(pill_w)) / 2;
         let pill_y = 12usize;
-        fill_rect_alpha(buf, width, height, pill_x, pill_y, pill_w, pill_h, 0x002B1A08, 210);
-        draw_rect_outline(buf, width, height, pill_x, pill_y, pill_w, pill_h, 1, 0x00F0A848);
-        draw_text_at(buf, width, height, &warn, pill_x + 12, pill_y + 7, 2, 0x00FFD27D);
+        (pill_w > 0).then_some(ReplayOverlayRect {
+            x: pill_x,
+            y: pill_y,
+            w: pill_w,
+            h: pill_h,
+        })
+    } else {
+        None
+    };
+    ReplayOverlayLayout {
+        bottom,
+        top_warning,
+    }
+}
+
+trait OverlayCanvas {
+    fn fill_rect(&mut self, x: usize, y: usize, rw: usize, rh: usize, color: u32);
+    fn fill_rect_alpha(&mut self, x: usize, y: usize, rw: usize, rh: usize, color: u32, alpha: u32);
+    fn draw_text_at(&mut self, text: &str, x: usize, y: usize, scale: usize, color: u32);
+
+    fn draw_rect_outline(&mut self, x: usize, y: usize, rw: usize, rh: usize, t: usize, color: u32) {
+        if rw == 0 || rh == 0 || t == 0 {
+            return;
+        }
+        self.fill_rect(x, y, rw, t, color);
+        self.fill_rect(x, y + rh.saturating_sub(t), rw, t, color);
+        self.fill_rect(x, y, t, rh, color);
+        self.fill_rect(x + rw.saturating_sub(t), y, t, rh, color);
+    }
+}
+
+struct SoftbufferCanvas<'a> {
+    buf: &'a mut [u32],
+    width: usize,
+    height: usize,
+}
+
+impl OverlayCanvas for SoftbufferCanvas<'_> {
+    fn fill_rect(&mut self, x: usize, y: usize, rw: usize, rh: usize, color: u32) {
+        if x >= self.width || y >= self.height || rw == 0 || rh == 0 {
+            return;
+        }
+        fill_rect(self.buf, self.width, self.height, x, y, rw, rh, color);
     }
 
+    fn fill_rect_alpha(&mut self, x: usize, y: usize, rw: usize, rh: usize, color: u32, alpha: u32) {
+        if x >= self.width || y >= self.height || rw == 0 || rh == 0 || alpha == 0 {
+            return;
+        }
+        fill_rect_alpha(
+            self.buf,
+            self.width,
+            self.height,
+            x,
+            y,
+            rw,
+            rh,
+            color,
+            alpha.min(255),
+        );
+    }
+
+    fn draw_text_at(&mut self, text: &str, x: usize, y: usize, scale: usize, color: u32) {
+        if x >= self.width || y >= self.height || scale == 0 {
+            return;
+        }
+        let max_chars = (self.width - x) / (6 * scale);
+        if max_chars == 0 {
+            return;
+        }
+        let end_byte = text
+            .char_indices()
+            .nth(max_chars)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        draw_text_at(
+            self.buf,
+            self.width,
+            self.height,
+            &text[..end_byte],
+            x,
+            y,
+            scale,
+            color,
+        );
+    }
+}
+
+/// Straight-alpha `0xAARRGGBB` canvas used to render tiny GPU overlay strips with real alpha.
+struct ArgbStripCanvas<'a> {
+    buf: &'a mut [u32],
+    width: usize,
+    height: usize,
+}
+
+impl OverlayCanvas for ArgbStripCanvas<'_> {
+    fn fill_rect(&mut self, x: usize, y: usize, rw: usize, rh: usize, color: u32) {
+        if x >= self.width || y >= self.height || rw == 0 || rh == 0 {
+            return;
+        }
+        fill_rect(
+            self.buf,
+            self.width,
+            self.height,
+            x,
+            y,
+            rw,
+            rh,
+            color | 0xFF00_0000,
+        );
+    }
+
+    fn fill_rect_alpha(&mut self, x: usize, y: usize, rw: usize, rh: usize, color: u32, alpha: u32) {
+        let sa = alpha.min(255);
+        if x >= self.width || y >= self.height || rw == 0 || rh == 0 || sa == 0 {
+            return;
+        }
+        let y1 = y.saturating_add(rh).min(self.height);
+        let x1 = x.saturating_add(rw).min(self.width);
+        let sr = (color >> 16) & 0xFF;
+        let sg = (color >> 8) & 0xFF;
+        let sb = color & 0xFF;
+        let solid = (sa << 24) | (sr << 16) | (sg << 8) | sb;
+        let inv = 255 - sa;
+        for py in y..y1 {
+            let row = py * self.width;
+            for px in x..x1 {
+                let dst = self.buf[row + px];
+                let da = (dst >> 24) & 0xFF;
+                if sa == 255 || da == 0 {
+                    self.buf[row + px] = solid;
+                } else {
+                    let dr = (dst >> 16) & 0xFF;
+                    let dg = (dst >> 8) & 0xFF;
+                    let db = dst & 0xFF;
+                    let da_inv = (da * inv + 127) / 255;
+                    let out_a = (sa + da_inv).min(255);
+                    let r = ((sr * sa + dr * da_inv + out_a / 2) / out_a).min(255);
+                    let g = ((sg * sa + dg * da_inv + out_a / 2) / out_a).min(255);
+                    let b = ((sb * sa + db * da_inv + out_a / 2) / out_a).min(255);
+                    self.buf[row + px] = (out_a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+    }
+
+    fn draw_text_at(&mut self, text: &str, x: usize, y: usize, scale: usize, color: u32) {
+        if x >= self.width || y >= self.height || scale == 0 {
+            return;
+        }
+        let max_chars = (self.width - x) / (6 * scale);
+        if max_chars == 0 {
+            return;
+        }
+        let end_byte = text
+            .char_indices()
+            .nth(max_chars)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        draw_text_at(
+            self.buf,
+            self.width,
+            self.height,
+            &text[..end_byte],
+            x,
+            y,
+            scale,
+            color | 0xFF00_0000,
+        );
+    }
+}
+
+fn draw_play_icon<C: OverlayCanvas>(c: &mut C, cx: usize, cy: usize, color: u32) {
+    // Crisp 10x12 right-pointing triangle centered at (cx, cy)
+    for dy in -5i32..=5 {
+        let len = (6 - dy.abs()).max(1) as usize * 2;
+        let x0 = cx.saturating_sub(4);
+        let y = (cy as i32 + dy) as usize;
+        c.fill_rect(x0, y, len.min(10), 1, color);
+    }
+}
+
+fn draw_pause_icon<C: OverlayCanvas>(c: &mut C, cx: usize, cy: usize, color: u32) {
+    let top = cy.saturating_sub(5);
+    c.fill_rect(cx.saturating_sub(5), top, 3, 11, color);
+    c.fill_rect(cx + 2, top, 3, 11, color);
+}
+
+fn draw_prev_icon<C: OverlayCanvas>(c: &mut C, cx: usize, cy: usize, color: u32) {
+    // Vertical bar on left + left-pointing triangle
+    c.fill_rect(cx.saturating_sub(6), cy.saturating_sub(5), 2, 11, color);
+    for dy in -4i32..=4 {
+        let len = (5 - dy.abs()).max(1) as usize;
+        let x0 = cx + 4 - len;
+        let y = (cy as i32 + dy) as usize;
+        c.fill_rect(x0, y, len, 1, color);
+    }
+}
+
+fn draw_next_icon<C: OverlayCanvas>(c: &mut C, cx: usize, cy: usize, color: u32) {
+    // Right-pointing triangle + vertical bar on right
+    for dy in -4i32..=4 {
+        let len = (5 - dy.abs()).max(1) as usize;
+        let x0 = cx.saturating_sub(5);
+        let y = (cy as i32 + dy) as usize;
+        c.fill_rect(x0, y, len, 1, color);
+    }
+    c.fill_rect(cx + 4, cy.saturating_sub(5), 2, 11, color);
+}
+
+fn draw_replay_icon<C: OverlayCanvas>(c: &mut C, cx: usize, cy: usize, color: u32) {
+    // Clean square-ring restart arrow
+    let l = cx.saturating_sub(5);
+    let t = cy.saturating_sub(5);
+    c.fill_rect(l, t, 10, 2, color);
+    c.fill_rect(l, t + 9, 10, 2, color);
+    c.fill_rect(l, t, 2, 11, color);
+    c.fill_rect(l + 8, t + 5, 2, 6, color);
+    c.fill_rect(l + 7, t.saturating_sub(1), 3, 4, color);
+}
+
+fn draw_top_warning_pill<C: OverlayCanvas>(
+    c: &mut C,
+    pill_x: usize,
+    pill_y: usize,
+    pill_w: usize,
+    pill_h: usize,
+    engine_version: &str,
+) {
+    let warn = format_legacy_replay_warning(engine_version);
+    c.fill_rect_alpha(pill_x, pill_y, pill_w, pill_h, 0x002B1A08, 210);
+    c.draw_rect_outline(pill_x, pill_y, pill_w, pill_h, 1, 0x00F0A848);
+    c.draw_text_at(&warn, pill_x + 12, pill_y + 7, 2, 0x00FFD27D);
+}
+
+fn draw_bottom_bar_onto<C: OverlayCanvas>(
+    c: &mut C,
+    width: usize,
+    bottom_y: usize,
+    player: &CoreReplayPlayer,
+) {
     let abs_tick = player.current_abs_tick();
     let pct = if player.bundle.total_ticks > 0 {
         ((abs_tick as f32) / (player.bundle.total_ticks as f32)).clamp(0.0, 1.0)
@@ -512,14 +700,11 @@ pub fn render_replay_bar(buf: &mut [u32], width: usize, height: usize, player: &
     };
 
     // 1. Always-visible razor-thin translucent progress bar along the very bottom edge
-    let bar_y = height - THIN_BAR_HEIGHT;
-    fill_rect_alpha(buf, width, height, 0, bar_y, width, THIN_BAR_HEIGHT, 0x00081018, 165);
+    let bar_y = bottom_y.saturating_sub(THIN_BAR_HEIGHT);
+    c.fill_rect_alpha(0, bar_y, width, THIN_BAR_HEIGHT, 0x00081018, 165);
     let fill_w = ((width as f32) * pct).round() as usize;
     if fill_w > 0 {
-        fill_rect_alpha(
-            buf,
-            width,
-            height,
+        c.fill_rect_alpha(
             0,
             bar_y + 1,
             fill_w.min(width),
@@ -534,8 +719,8 @@ pub fn render_replay_bar(buf: &mut [u32], width: usize, height: usize, player: &
         return;
     }
     let ctrl_y = bar_y.saturating_sub(CONTROLS_BAR_HEIGHT);
-    fill_rect_alpha(buf, width, height, 0, ctrl_y, width, CONTROLS_BAR_HEIGHT, 0x000A141E, 212);
-    fill_rect_alpha(buf, width, height, 0, ctrl_y, width, 1, 0x00C8A458, 160);
+    c.fill_rect_alpha(0, ctrl_y, width, CONTROLS_BAR_HEIGHT, 0x000A141E, 212);
+    c.fill_rect_alpha(0, ctrl_y, width, 1, 0x00C8A458, 160);
 
     let buttons = layout_bottom_buttons(width);
     let speed_lbl = format!("{}X", player.speed);
@@ -553,30 +738,30 @@ pub fn render_replay_bar(buf: &mut [u32], width: usize, height: usize, player: &
             ReplayHudHit::TakeOver => (0x001A3B2D, 0x0062D4A0, 0x00DCF8EA),
             _ => (0x00162636, 0x008E7A4E, 0x00EBE2CE),
         };
-        fill_rect_alpha(buf, width, height, bx, btn_y, bw, btn_h, bg, 235);
-        draw_rect_outline(buf, width, height, bx, btn_y, bw, btn_h, 1, border);
+        c.fill_rect_alpha(bx, btn_y, bw, btn_h, bg, 235);
+        c.draw_rect_outline(bx, btn_y, bw, btn_h, 1, border);
         let cx = bx + bw / 2;
         match hit {
-            ReplayHudHit::PrevSeg => draw_prev_icon(buf, width, height, cx, btn_cy, fg),
+            ReplayHudHit::PrevSeg => draw_prev_icon(c, cx, btn_cy, fg),
             ReplayHudHit::PlayPause => {
                 if player.finished {
-                    draw_replay_icon(buf, width, height, cx, btn_cy, fg);
+                    draw_replay_icon(c, cx, btn_cy, fg);
                 } else if player.paused {
-                    draw_play_icon(buf, width, height, cx, btn_cy, fg);
+                    draw_play_icon(c, cx, btn_cy, fg);
                 } else {
-                    draw_pause_icon(buf, width, height, cx, btn_cy, fg);
+                    draw_pause_icon(c, cx, btn_cy, fg);
                 }
             }
-            ReplayHudHit::NextSeg => draw_next_icon(buf, width, height, cx, btn_cy, fg),
+            ReplayHudHit::NextSeg => draw_next_icon(c, cx, btn_cy, fg),
             ReplayHudHit::Speed => {
                 let tw = speed_lbl.len() * 12;
                 let tx = bx + bw.saturating_sub(tw) / 2;
-                draw_text_at(buf, width, height, &speed_lbl, tx, btn_y + 8, 2, fg);
+                c.draw_text_at(&speed_lbl, tx, btn_y + 8, 2, fg);
             }
             _ => {
                 let tw = default_lbl.len() * 12;
                 let tx = bx + bw.saturating_sub(tw) / 2;
-                draw_text_at(buf, width, height, default_lbl, tx, btn_y + 8, 2, fg);
+                c.draw_text_at(default_lbl, tx, btn_y + 8, 2, fg);
             }
         }
     }
@@ -612,8 +797,102 @@ pub fn render_replay_bar(buf: &mut [u32], width: usize, height: usize, player: &
         } else {
             0x00D8E8F4
         };
-        draw_text_at(buf, width, height, &status, info_x, btn_y + 8, 2, color);
+        c.draw_text_at(&status, info_x, btn_y + 8, 2, color);
     }
+}
+
+/// Hit-test the bottom razor-thin progress bar (always active) and auto-hiding control buttons.
+pub fn hit_test_replay_bar(
+    px: f64,
+    py: f64,
+    width: usize,
+    height: usize,
+    controls_shown: bool,
+) -> Option<ReplayHudHit> {
+    if width < 200 || height < 60 || px < 0.0 || py < 0.0 {
+        return None;
+    }
+    let x = px as usize;
+    let y = py as usize;
+    // Razor-thin progress bar zone at bottom (give 10px generous click target)
+    if y >= height.saturating_sub(10) && y < height {
+        let ratio = ((x as f64 / width.max(1) as f64).clamp(0.0, 1.0) * 1000.0).round() as u16;
+        return Some(ReplayHudHit::SeekRatio(ratio));
+    }
+    if !controls_shown {
+        return None;
+    }
+    let bar_top = height.saturating_sub(THIN_BAR_HEIGHT + CONTROLS_BAR_HEIGHT);
+    let bar_bot = height.saturating_sub(THIN_BAR_HEIGHT);
+    if y >= bar_top + 6 && y <= bar_bot.saturating_sub(4) {
+        for (hit, bx, bw, _) in layout_bottom_buttons(width) {
+            if x >= bx && x <= bx + bw {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
+/// Render the bottom cinema-style replay overlay directly into a full-window `0x00RRGGBB` buffer
+/// (used by CPU `SoftbufferPresenter`).
+pub fn render_replay_bar(buf: &mut [u32], width: usize, height: usize, player: &CoreReplayPlayer) {
+    let layout = replay_bar_overlay_layout(width, height, player);
+    if layout.bottom.is_none() {
+        return;
+    }
+    let mut canvas = SoftbufferCanvas { buf, width, height };
+    if let Some(pill) = layout.top_warning {
+        draw_top_warning_pill(
+            &mut canvas,
+            pill.x,
+            pill.y,
+            pill.w,
+            pill.h,
+            &player.bundle.engine_version,
+        );
+    }
+    draw_bottom_bar_onto(&mut canvas, width, height, player);
+}
+
+/// Render ONLY the bottom replay-bar strip into a straight-alpha `0xAARRGGBB` buffer of size
+/// `rect.w * rect.h` for alpha-blended GPU overlay compositing.
+pub fn render_replay_bar_bottom_strip(
+    argb_buf: &mut [u32],
+    rect: ReplayOverlayRect,
+    player: &CoreReplayPlayer,
+) {
+    let len = rect.w.saturating_mul(rect.h);
+    if len == 0 || argb_buf.len() < len {
+        return;
+    }
+    argb_buf[..len].fill(0);
+    let mut canvas = ArgbStripCanvas {
+        buf: &mut argb_buf[..len],
+        width: rect.w,
+        height: rect.h,
+    };
+    draw_bottom_bar_onto(&mut canvas, rect.w, rect.h, player);
+}
+
+/// Render ONLY the optional top legacy-replay warning pill into a straight-alpha `0xAARRGGBB`
+/// buffer of size `rect.w * rect.h` for alpha-blended GPU overlay compositing.
+pub fn render_replay_bar_top_warning_strip(
+    argb_buf: &mut [u32],
+    rect: ReplayOverlayRect,
+    player: &CoreReplayPlayer,
+) {
+    let len = rect.w.saturating_mul(rect.h);
+    if len == 0 || argb_buf.len() < len {
+        return;
+    }
+    argb_buf[..len].fill(0);
+    let mut canvas = ArgbStripCanvas {
+        buf: &mut argb_buf[..len],
+        width: rect.w,
+        height: rect.h,
+    };
+    draw_top_warning_pill(&mut canvas, 0, 0, rect.w, rect.h, &player.bundle.engine_version);
 }
 
 /// Encode the full framebuffer as PNG bytes (for `end_screenshot.png`).
@@ -774,5 +1053,83 @@ mod tests {
         player.restore_annotation_at(2, 0, &mut rt);
         assert_eq!(rt.ui.ai_thought, None);
         assert_eq!(player.annotation_idx, 0);
+    }
+
+    #[test]
+    fn gpu_overlay_strips_match_softbuffer_replay_bar() {
+        let bundle = ReplayBundle {
+            engine_version: "0.3.8".into(), // legacy version to also exercise top warning pill
+            total_ticks: 200,
+            segments: vec![ReplaySegment {
+                index: 0,
+                start_tick: 0,
+                duration_ticks: 200,
+                scene_id: 1,
+                label: "Inn".into(),
+                anchor: ReplayAnchor::NewGame { seed: 1 },
+                events: vec![],
+                annotations: vec![],
+                thumb_png: None,
+            }],
+            end_screenshot_png: None,
+            state_json: None,
+            note: None,
+            tainted_by_debug: false,
+            debug_mode: false,
+        };
+        let mut player = CoreReplayPlayer::from_bundle("legacy.repal".into(), bundle).unwrap();
+        player.paused = true;
+        player.seg_tick = 100;
+
+        let (w, h) = (640usize, 400usize);
+        let bg = 0x0044_6688u32;
+        let mut sb_buf = vec![bg; w * h];
+        render_replay_bar(&mut sb_buf, w, h, &player);
+
+        // Composite GPU ARGB strips over the identical background using straight-alpha blending.
+        let mut gpu_buf = vec![bg; w * h];
+        let layout = replay_bar_overlay_layout(w, h, &player);
+        let composite_strip = |dst: &mut [u32], rect: ReplayOverlayRect, strip: &[u32]| {
+            for sy in 0..rect.h {
+                for sx in 0..rect.w {
+                    let s = strip[sy * rect.w + sx];
+                    let sa = (s >> 24) & 0xFF;
+                    if sa == 0 {
+                        continue;
+                    }
+                    let idx = (rect.y + sy) * w + (rect.x + sx);
+                    let d = dst[idx];
+                    let inv = 255 - sa;
+                    let r = (((s >> 16) & 0xFF) * sa + ((d >> 16) & 0xFF) * inv) / 255;
+                    let g = (((s >> 8) & 0xFF) * sa + ((d >> 8) & 0xFF) * inv) / 255;
+                    let b = ((s & 0xFF) * sa + (d & 0xFF) * inv) / 255;
+                    dst[idx] = (r << 16) | (g << 8) | b;
+                }
+            }
+        };
+
+        let bot = layout.bottom.unwrap();
+        let mut bot_strip = vec![0u32; bot.w * bot.h];
+        render_replay_bar_bottom_strip(&mut bot_strip, bot, &player);
+        composite_strip(&mut gpu_buf, bot, &bot_strip);
+
+        let top = layout.top_warning.unwrap();
+        let mut top_strip = vec![0u32; top.w * top.h];
+        render_replay_bar_top_warning_strip(&mut top_strip, top, &player);
+        composite_strip(&mut gpu_buf, top, &top_strip);
+
+        // Every pixel across the entire 640x400 frame must match within ±2/255 rounding tolerance.
+        let mut max_diff = 0i32;
+        for (&a, &b) in sb_buf.iter().zip(gpu_buf.iter()) {
+            for shift in [16, 8, 0] {
+                let ca = ((a >> shift) & 0xFF) as i32;
+                let cb = ((b >> shift) & 0xFF) as i32;
+                max_diff = max_diff.max((ca - cb).abs());
+            }
+        }
+        assert!(
+            max_diff <= 2,
+            "GPU strip composite diverged from softbuffer replay bar (max channel diff={max_diff})"
+        );
     }
 }

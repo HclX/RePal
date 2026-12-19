@@ -24,6 +24,7 @@ use crate::npc_ai::NpcWalkTracker;
 use crate::script::{LabelId, Program};
 use data::GameData;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU16, AtomicU64};
 use world::{DialogueStyle, World};
 
 pub use battle::{BattleCmd, BattleCtx, BattleEnemy};
@@ -146,6 +147,16 @@ pub struct ScriptCoverage {
     pub guard_trips: u64,
 }
 
+/// Interior-mutable projection cache so `Game::project_render_state(&self, &mut GameState)`
+/// can perform scene-scoped incremental updates while keeping `&self` and `Send + Sync`.
+#[derive(Default)]
+pub(crate) struct ProjCache {
+    pub(crate) last_gs_id: AtomicU64,
+    pub(crate) world_gen: AtomicU64,
+    pub(crate) scenes_gen: AtomicU64,
+    pub(crate) scene_id: AtomicU16,
+}
+
 pub struct Game {
     pub data: GameData,
     pub prog: Program,
@@ -197,6 +208,7 @@ pub struct Game {
     pub trace: VecDeque<String>,
     /// Optional VM execution coverage counter (enabled in tests only).
     pub coverage: Option<ScriptCoverage>,
+    pub(crate) proj_cache: ProjCache,
 }
 
 impl Game {
@@ -238,6 +250,7 @@ impl Game {
             god_mode: false,
             trace: VecDeque::new(),
             coverage: None,
+            proj_cache: ProjCache::default(),
         }
     }
 

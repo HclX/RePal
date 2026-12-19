@@ -3,7 +3,7 @@
 and prepare/bake single-sheet unified 4x HD remasters for MGO sprite sheets.
 
 Replaces `crates/pal-headless/examples/mgo_consistency.rs` to stay consistent
-with the rest of `tools/*.py`.
+with the rest of `tools/*.py`, backed by shared `tools/remaster_lib/`.
 
 Usage:
   python3 tools/mgo_consistency.py audit
@@ -11,91 +11,95 @@ Usage:
   python3 tools/mgo_consistency.py bake <mgo_id> <remastered_img>
   python3 tools/mgo_consistency.py preview <out_dir> <id1> [id2 ...]
 """
-from collections import deque
+from __future__ import annotations
+
 import json
-import math
-import sys
+import os
 from pathlib import Path
-from typing import List, Optional, Tuple
+import sys
+import tempfile
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image
 
-REPAL_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from remaster_lib.align import align_frames_global, lock_static_pixels
+from remaster_lib.matting import choose_chroma_bg, chroma_key_cell, voronoi_alpha_bleed
+from remaster_lib.metadata import (
+    SHADOW_COLORS,
+    SHADOW_SEEDS,
+    detect_shadow_stripped,
+    strip_dos_shadow_1x as _strip_dos_shadow_1x,
+    update_atlas_metadata,
+)
+from remaster_lib.packing import (
+    NATIVE_ASPECT,
+    choose_grid as _lib_choose_grid,
+    detect_atlas_scale,
+    extract_logical_frame,
+    find_best_grid_offset,
+    write_logical_frame_to_atlas,
+)
+from remaster_lib.qc import _lookup_mgo_sprite_frames, infer_mgo_frame_groups
+from remaster_lib.raw_store import save_raw_output
+
+REPAL_ROOT = TOOLS_DIR.parent
 MGO_DIR = REPAL_ROOT / "site" / "assets" / "graphics" / "mgo"
 TMP_DIR = REPAL_ROOT / ".tmp"
 TMP_HD = TMP_DIR / "hd_mgo"
 
-SHADOW_SEEDS = {(0, 36, 0), (0, 32, 20), (0, 28, 0)}
-SHADOW_COLORS = SHADOW_SEEDS | {
-    (48, 28, 16),
-    (28, 20, 12),
-    (48, 20, 8),
-    (52, 0, 0),
-    (36, 20, 12),
-    (20, 16, 8),
-}
 
-
-def load_mgo_meta(path: Path) -> Optional[dict]:
+def load_mgo_meta(path: Path) -> Optional[dict[str, Any]]:
     if not path.exists():
         return None
     try:
-        v = json.loads(path.read_text())
-        return {
+        v = json.loads(path.read_text(encoding="utf-8"))
+        out: dict[str, Any] = {
             "id": int(v["id"]),
             "w": int(v["w"]),
             "h": int(v["h"]),
             "hdTrackB": bool(v.get("hdTrackB", False)),
+            "shadowStripped": bool(v.get("shadowStripped", False)),
             "frames": [[int(c) for c in f[:4]] for f in v["frames"] if len(f) >= 4],
         }
+        if isinstance(v.get("trim"), list):
+            out["trim"] = [[int(c) for c in t[:4]] for t in v["trim"]]
+        return out
     except Exception:
         return None
 
 
 def frame_rgb_hist(img: Image.Image, x0: int, y0: int, w: int, h: int) -> Tuple[List[float], int]:
-    hist = [0.0] * 64
-    cnt = 0
-    iw, ih = img.size
-    px = img.load()
-    for dy in range(h):
-        y = y0 + dy
-        if y >= ih:
-            continue
-        for dx in range(w):
-            x = x0 + dx
-            if x >= iw:
-                continue
-            r, g, b, a = px[x, y]
-            if a >= 128:
-                hist[((r >> 6) << 4) | ((g >> 6) << 2) | (b >> 6)] += 1.0
-                cnt += 1
-    if cnt > 0:
-        inv = 1.0 / cnt
-        hist = [v * inv for v in hist]
+    crop = img.crop((x0, y0, min(img.width, x0 + w), min(img.height, y0 + h))).convert("RGBA")
+    arr = np.array(crop, dtype=np.uint8)
+    fg = arr[arr[:, :, 3] >= 128]
+    cnt = int(fg.shape[0])
+    if cnt == 0:
+        return [0.0] * 64, 0
+    bins = ((fg[:, 0].astype(np.int32) >> 6) << 4) | ((fg[:, 1].astype(np.int32) >> 6) << 2) | (fg[:, 2].astype(np.int32) >> 6)
+    hist = (np.bincount(bins, minlength=64).astype(np.float64) / float(cnt)).tolist()
     return hist, cnt
 
 
-def frame_mae_4x_vs_1x(img1: Image.Image, img4: Image.Image, rect: List[int]) -> float:
+def frame_mae_4x_vs_1x(img1: Image.Image, img4: Image.Image, rect: List[int], scale: int = 4) -> float:
     fx, fy, fw, fh = rect
     if fw == 0 or fh == 0:
         return 0.0
-    c1 = img1.crop((fx, fy, fx + fw, fy + fh))
-    c4 = img4.crop((fx * 4, fy * 4, (fx + fw) * 4, (fy + fh) * 4)).resize((fw, fh), Image.BOX)
-    p1 = c1.load()
-    p4 = c4.load()
-    err = 0.0
-    cnt = 0
-    for y in range(fh):
-        for x in range(fw):
-            r1, g1, b1, a1 = p1[x, y]
-            if a1 < 128:
-                continue
-            r4, g4, b4, a4 = p4[x, y]
-            if a4 >= 64:
-                err += (abs(r4 - r1) + abs(g4 - g1) + abs(b4 - b1)) / 3.0
-                cnt += 1
-    return err / cnt if cnt else 0.0
+    c1 = np.array(img1.crop((fx, fy, fx + fw, fy + fh)).convert("RGBA"), dtype=np.float32)
+    c4 = np.array(
+        img4.crop((fx * scale, fy * scale, (fx + fw) * scale, (fy + fh) * scale))
+        .convert("RGBA")
+        .resize((fw, fh), Image.Resampling.BOX),
+        dtype=np.float32,
+    )
+    m = (c1[:, :, 3] >= 128) & (c4[:, :, 3] >= 64)
+    if not m.any():
+        return 0.0
+    return float(np.abs(c4[m, :3] - c1[m, :3]).mean())
 
 
 def run_audit() -> None:
@@ -113,17 +117,18 @@ def run_audit() -> None:
             continue
         img1 = Image.open(p1).convert("RGBA")
         img4 = Image.open(p4).convert("RGBA")
-        if img4.width != img1.width * 4 or img4.height != img1.height * 4:
+        scale = detect_atlas_scale(img4, meta)
+        if img4.width != img1.width * scale or img4.height != img1.height * scale:
             continue
         scanned += 1
         n = len(meta["frames"])
         h1s, h4s, maes, cnts = [], [], [], []
         for r in meta["frames"]:
             h1, c1 = frame_rgb_hist(img1, r[0], r[1], r[2], r[3])
-            h4, _ = frame_rgb_hist(img4, r[0] * 4, r[1] * 4, r[2] * 4, r[3] * 4)
+            h4, _ = frame_rgb_hist(img4, r[0] * scale, r[1] * scale, r[2] * scale, r[3] * scale)
             h1s.append(h1)
             h4s.append(h4)
-            maes.append(frame_mae_4x_vs_1x(img1, img4, r))
+            maes.append(frame_mae_4x_vs_1x(img1, img4, r, scale=scale))
             cnts.append(c1)
 
         max_pair_drift = 0.0
@@ -186,75 +191,18 @@ def run_audit() -> None:
 
 
 def choose_grid(n: int, cell_w: int, cell_h: int) -> Tuple[int, int]:
-    best = (n, 1)
-    best_err = math.inf
-    for cols in range(1, n + 1):
-        rows = (n + cols - 1) // cols
-        ar = (cols * cell_w) / max(1, rows * cell_h)
-        err = abs(ar - 1.75)
-        if err < best_err:
-            best_err = err
-            best = (cols, rows)
-    return best
+    """Choose `(cols, rows)` enforcing `cols % 3 == 0` for 12-frame directional sprites."""
+    return _lib_choose_grid(n, cell_w, cell_h, target_aspect=NATIVE_ASPECT)
 
 
 def strip_dos_shadow_1x(crop: Image.Image) -> Tuple[Image.Image, bool]:
-    w, h = crop.size
-    if w == 0 or h == 0:
-        return crop.copy(), False
-    y0 = int(h * 0.30)
-    px = crop.load()
-    seeds = []
-    for y in range(y0, h):
-        for x in range(w):
-            r, g, b, a = px[x, y]
-            if a > 0 and (r, g, b) in SHADOW_SEEDS:
-                seeds.append((x, y))
-    if len(seeds) < 3:
-        return crop.copy(), False
-    out = crop.copy()
-    opx = out.load()
-    rm = [[False] * w for _ in range(h)]
-    stack = list(seeds)
-    for sx, sy in stack:
-        rm[sy][sx] = True
-    while stack:
-        cx, cy = stack.pop()
-        for dy in (-1, 0, 1):
-            ny = cy + dy
-            if ny < y0 or ny >= h:
-                continue
-            for dx in (-1, 0, 1):
-                nx = cx + dx
-                if 0 <= nx < w and not rm[ny][nx]:
-                    r, g, b, a = opx[nx, ny]
-                    if a > 0 and (r, g, b) in SHADOW_COLORS:
-                        rm[ny][nx] = True
-                        stack.append((nx, ny))
-    for y in range(h):
-        for x in range(w):
-            if rm[y][x]:
-                opx[x, y] = (0, 0, 0, 0)
-    return out, True
+    out, stripped = _strip_dos_shadow_1x(crop, is_prop=False)
+    return out, stripped
 
 
 def pick_chroma_bg(img1: Image.Image, frames: List[List[int]]) -> Tuple[Tuple[int, int, int, int], str]:
-    px = img1.load()
-    has_magenta = False
-    for fx, fy, fw, fh in frames:
-        for dy in range(fh):
-            for dx in range(fw):
-                r, g, b, a = px[fx + dx, fy + dy]
-                if a >= 128 and r > 160 and b > 160 and g < 110:
-                    has_magenta = True
-                    break
-            if has_magenta:
-                break
-        if has_magenta:
-            break
-    if not has_magenta:
-        return (255, 0, 255, 255), "#FF00FF"
-    return (0, 224, 80, 255), "#00E050"
+    rgb, bg_hex = choose_chroma_bg(img1, frames, category="mgo")
+    return (rgb[0], rgb[1], rgb[2], 255), bg_hex
 
 
 def run_prepare(mid: int) -> None:
@@ -263,8 +211,21 @@ def run_prepare(mid: int) -> None:
         raise SystemExit(f"Failed to load metadata for mgo_{mid:03d}")
     img1 = Image.open(MGO_DIR / f"mgo_{mid:03d}_1x.webp").convert("RGBA")
     frames = meta["frames"]
-    max_fw = max((r[2] for r in frames), default=32)
-    max_fh = max((r[3] for r in frames), default=32)
+
+    logical_crops: list[Image.Image] = []
+    any_shadow = False
+    for idx in range(len(frames)):
+        raw_crop = extract_logical_frame(img1, meta, idx, scale=1)
+        if raw_crop.width > 0 and raw_crop.height > 0:
+            clean_crop, stripped = strip_dos_shadow_1x(raw_crop)
+            if stripped:
+                any_shadow = True
+            logical_crops.append(clean_crop)
+        else:
+            logical_crops.append(raw_crop)
+
+    max_fw = max((im.width for im in logical_crops), default=32)
+    max_fh = max((im.height for im in logical_crops), default=32)
     pad = 24
     cell_w = max_fw * 4 + pad * 2
     cell_h = max_fh * 4 + pad * 2
@@ -275,34 +236,30 @@ def run_prepare(mid: int) -> None:
     bg, bg_hex = pick_chroma_bg(img1, frames)
     sheet = Image.new("RGBA", (canvas_w, canvas_h), bg)
     cells = []
-    any_shadow = False
 
     for idx, (fx, fy, fw, fh) in enumerate(frames):
+        crop = logical_crops[idx]
+        lw, lh = crop.size
         c = idx % cols
         r = idx // cols
-        ox = c * cell_w + (cell_w - fw * 4) // 2
-        oy = r * cell_h + (cell_h - fh * 4) // 2
-        if fw > 0 and fh > 0:
-            raw_crop = img1.crop((fx, fy, fx + fw, fy + fh))
-            crop, stripped = strip_dos_shadow_1x(raw_crop)
-            if stripped:
-                any_shadow = True
-            up = crop.resize((fw * 4, fh * 4), Image.NEAREST)
-            # Composite opaque pixels onto solid chroma bg
-            up_px = up.load()
-            sh_px = sheet.load()
-            for y in range(up.height):
-                for x in range(up.width):
-                    pr, pg, pb, pa = up_px[x, y]
-                    if pa >= 128:
-                        sh_px[ox + x, oy + y] = (pr, pg, pb, 255)
+        ox = c * cell_w + (cell_w - lw * 4) // 2
+        oy = r * cell_h + (cell_h - lh * 4) // 2
+        if lw > 0 and lh > 0:
+            up = crop.resize((lw * 4, lh * 4), Image.Resampling.NEAREST)
+            up_arr = np.array(up, dtype=np.uint8)
+            sub_arr = np.array(sheet.crop((ox, oy, ox + lw * 4, oy + lh * 4)), dtype=np.uint8)
+            op = up_arr[:, :, 3] >= 128
+            sub_arr[op, :3] = up_arr[op, :3]
+            sub_arr[op, 3] = 255
+            sheet.paste(Image.fromarray(sub_arr, "RGBA"), (ox, oy))
         cells.append(
             {
                 "frame": idx,
                 "ox": ox,
                 "oy": oy,
-                "w": fw * 4,
-                "h": fh * 4,
+                "w": lw * 4,
+                "h": lh * 4,
+                "logical_1x": [lw, lh],
                 "src_1x": [fx, fy, fw, fh],
             }
         )
@@ -320,7 +277,9 @@ def run_prepare(mid: int) -> None:
         "canvas_w": canvas_w,
         "canvas_h": canvas_h,
         "bg_hex": bg_hex,
+        "bg_rgb": [bg[0], bg[1], bg[2]],
         "shadow_stripped": any_shadow,
+        "has_trim": bool(meta.get("trim")),
         "cells": cells,
     }
     layout_path.write_text(json.dumps(layout, indent=2))
@@ -358,358 +317,196 @@ def _sample_global_bg(raw_ai: Image.Image) -> Tuple[int, int, int]:
     return rs[m], gs[m], bs[m]
 
 
-def run_bake(mid: int, ai_path: str) -> None:
-    meta = load_mgo_meta(MGO_DIR / f"mgo_{mid:03d}.json")
+def _atomic_save_webp_lossless(path: Path, im: Image.Image) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".webp")
+    os.close(fd)
+    try:
+        im.save(tmp_name, format="WEBP", lossless=True, exact=True, method=4)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def resolve_eff_shadow_stripped(layout_shadow_stripped: bool, sh_det: dict[str, Any]) -> bool:
+    """Resolve `shadowStripped` metadata flag honestly from 4x detection when 1x had shadows.
+
+    When 1x actually contained bottom ground-shadow pixels (`shadow_px_1x > 0`), trust
+    `sh_det["shadow_stripped"]` directly so if AI painted a shadow back we honestly
+    write `shadowStripped: false` instead of falsely setting `true` and tripping Gate 4.
+    """
+    if int(sh_det.get("shadow_px_1x", 0)) > 0:
+        return bool(sh_det["shadow_stripped"])
+    return bool(layout_shadow_stripped)
+
+
+def run_bake(mid: int, ai_path: str, archive_raw: bool = True) -> None:
+    meta_p = MGO_DIR / f"mgo_{mid:03d}.json"
+    meta = load_mgo_meta(meta_p)
     if not meta:
         raise SystemExit(f"Failed to load metadata for mgo_{mid:03d}")
-    img1 = Image.open(MGO_DIR / f"mgo_{mid:03d}_1x.webp").convert("RGBA")
-    layout = json.loads((TMP_HD / f"mgo_{mid:03d}_layout.json").read_text())
+    p1 = MGO_DIR / f"mgo_{mid:03d}_1x.webp"
+    img1 = Image.open(p1).convert("RGBA")
+    layout = json.loads((TMP_HD / f"mgo_{mid:03d}_layout.json").read_text(encoding="utf-8"))
     cols = int(layout["cols"])
     rows = int(layout["rows"])
     shadow_stripped = bool(layout.get("shadow_stripped", False))
 
     raw_ai = Image.open(ai_path).convert("RGBA")
     rw, rh = raw_ai.size
-    raw_px = raw_ai.load()
 
     bg_r, bg_g, bg_b = _sample_global_bg(raw_ai)
     is_magenta_bg = bg_r > 150 and bg_b > 150 and ((bg_r + bg_b) // 2) > bg_g + 35
     is_green_bg = bg_g > 150 and bg_g > bg_r + 45 and bg_g > bg_b + 35
     is_chroma_bg = is_magenta_bg or is_green_bg
+    bg_rgb = (bg_r, bg_g, bg_b)
 
-    out_4x = Image.new("RGBA", (meta["w"] * 4, meta["h"] * 4), (0, 0, 0, 0))
-    pending_chroma = []
+    if archive_raw:
+        save_raw_output(
+            "mgo",
+            f"mgo_{mid:03d}",
+            raw_ai,
+            input_1x_path=p1,
+            grid={"cols": cols, "rows": rows, "canvas_w": layout.get("canvas_w"), "canvas_h": layout.get("canvas_h")},
+            chroma_bg=layout.get("bg_hex") or f"#{bg_r:02X}{bg_g:02X}{bg_b:02X}",
+            model="track_b_mgo",
+        )
+
+    # Reconstruct shadow-stripped 1x logical frames (honoring `"trim"`!)
+    ref_1x_crops: list[Image.Image] = []
+    frame_indices: list[int] = []
+    cell_boxes_ai: list[tuple[int, int, int, int]] = []
+    ref_masks_ai: list[np.ndarray] = []
+
+    sx_ai = rw / float(max(1, int(layout["canvas_w"])))
+    sy_ai = rh / float(max(1, int(layout["canvas_h"])))
 
     for cell in layout["cells"]:
         frame_idx = int(cell["frame"])
-        w = int(cell["w"])
-        h = int(cell["h"])
-        fx, fy, fw, fh = [int(v) for v in cell["src_1x"]]
-        if w == 0 or h == 0 or fw == 0 or fh == 0:
+        raw_log = extract_logical_frame(img1, meta, frame_idx, scale=1)
+        crop_1x, _ = strip_dos_shadow_1x(raw_log) if shadow_stripped else (raw_log, False)
+        ref_1x_crops.append(crop_1x)
+        frame_indices.append(frame_idx)
+
+        ox_ai = int(round(int(cell["ox"]) * sx_ai))
+        oy_ai = int(round(int(cell["oy"]) * sy_ai))
+        bw_ai = max(1, int(round(int(cell["w"]) * sx_ai)))
+        bh_ai = max(1, int(round(int(cell["h"]) * sy_ai)))
+        cell_boxes_ai.append((ox_ai, oy_ai, bw_ai, bh_ai))
+        sil = np.array(crop_1x, dtype=np.uint8)[:, :, 3] >= 128 if (crop_1x.width > 0 and crop_1x.height > 0) else np.zeros((1, 1), dtype=bool)
+        ref_masks_ai.append(sil)
+
+    # Detect any global grid shift in the AI sheet before slicing
+    grid_dx, grid_dy = find_best_grid_offset(raw_ai, cell_boxes_ai, ref_masks_ai, bg_rgb=bg_rgb, max_shift=16, step=2)
+    if grid_dx != 0 or grid_dy != 0:
+        print(f"  [grid-shift] Detected global sheet offset dx={grid_dx:+d}, dy={grid_dy:+d}")
+
+    out_4x = Image.new("RGBA", (meta["w"] * 4, meta["h"] * 4), (0, 0, 0, 0))
+    keyed_cells: list[Image.Image | None] = []
+
+    for cell, crop_1x, (ox_ai, oy_ai, bw_ai, bh_ai) in zip(layout["cells"], ref_1x_crops, cell_boxes_ai):
+        frame_idx = int(cell["frame"])
+        lw, lh = crop_1x.size
+        if lw <= 0 or lh <= 0:
+            keyed_cells.append(None)
             continue
 
-        raw_crop_1x = img1.crop((fx, fy, fx + fw, fy + fh))
-        crop_1x, _ = strip_dos_shadow_1x(raw_crop_1x) if shadow_stripped else (raw_crop_1x, False)
-        mask_4x = crop_1x.resize((w, h), Image.BICUBIC)
-        m_px = mask_4x.load()
+        c_idx = frame_idx % cols
+        r_idx = frame_idx // cols
+        raw_x0 = (c_idx * rw) // cols + grid_dx
+        raw_x1 = ((c_idx + 1) * rw) // cols + grid_dx
+        raw_y0 = (r_idx * rh) // rows + grid_dy
+        raw_y1 = ((r_idx + 1) * rh) // rows + grid_dy
+        trim_x = 8 if (cols > 1 and (raw_x1 - raw_x0) > 40) else 0
+        trim_y = 8 if (rows > 1 and (raw_y1 - raw_y0) > 40) else 0
+        cell_x0 = max(0, min(rw - 1, raw_x0 + (trim_x if c_idx > 0 else (3 if cols > 1 else 0))))
+        cell_x1 = max(cell_x0 + 1, min(rw, raw_x1 - (trim_x if c_idx + 1 < cols else (3 if cols > 1 else 0))))
+        cell_y0 = max(0, min(rh - 1, raw_y0 + (trim_y if r_idx > 0 else (3 if rows > 1 else 0))))
+        cell_y1 = max(cell_y0 + 1, min(rh, raw_y1 - (trim_y if r_idx + 1 < rows else (3 if rows > 1 else 0))))
 
-        if is_chroma_bg:
-            c_idx = frame_idx % cols
-            r_idx = frame_idx // cols
-            raw_x0 = (c_idx * rw) // cols
-            raw_x1 = ((c_idx + 1) * rw) // cols
-            raw_y0 = (r_idx * rh) // rows
-            raw_y1 = ((r_idx + 1) * rh) // rows
-            trim_x = 8 if (cols > 1 and (raw_x1 - raw_x0) > 40) else 0
-            trim_y = 8 if (rows > 1 and (raw_y1 - raw_y0) > 40) else 0
-            cell_x0 = raw_x0 + (trim_x if c_idx > 0 else (3 if cols > 1 else 0))
-            cell_x1 = raw_x1 - (trim_x if c_idx + 1 < cols else (3 if cols > 1 else 0))
-            cell_y0 = raw_y0 + (trim_y if r_idx > 0 else (3 if rows > 1 else 0))
-            cell_y1 = raw_y1 - (trim_y if r_idx + 1 < rows else (3 if rows > 1 else 0))
-            cw = max(1, cell_x1 - cell_x0)
-            ch = max(1, cell_y1 - cell_y0)
-
-            # Per-cell local corner median chroma sampling
-            cr_s, cg_s, cb_s = [], [], []
-            for cx, cy in (
-                (cell_x0 + 2, cell_y0 + 2),
-                (cell_x1 - 3, cell_y0 + 2),
-                (cell_x0 + 2, cell_y1 - 3),
-                (cell_x1 - 3, cell_y1 - 3),
-            ):
-                p = raw_px[max(0, min(rw - 1, cx)), max(0, min(rh - 1, cy))]
-                is_c = (
-                    ((p[0] + p[2]) // 2) > p[1] + 35
-                    if is_magenta_bg
-                    else p[1] > max(p[0], p[2]) + 35
-                )
-                if is_c:
-                    cr_s.append(p[0])
-                    cg_s.append(p[1])
-                    cb_s.append(p[2])
-            if cr_s:
-                cr_s.sort(); cg_s.sort(); cb_s.sort()
-                m = len(cr_s) // 2
-                cbg_r, cbg_g, cbg_b = cr_s[m], cg_s[m], cb_s[m]
-            else:
-                cbg_r, cbg_g, cbg_b = bg_r, bg_g, bg_b
-
-            # Extract cell pixel grid once for speed
-            sub = raw_ai.crop((cell_x0, cell_y0, cell_x0 + cw, cell_y0 + ch))
-            spx = sub.load()
-            is_bg = [[False] * cw for _ in range(ch)]
-            bfs = deque()
-
-            def is_ext_bg(r: int, g: int, b: int) -> bool:
-                d = abs(r - cbg_r) + abs(g - cbg_g) + abs(b - cbg_b)
-                dom = ((r + b) // 2 - g) if is_magenta_bg else (g - max(r, b))
-                return (d < 150 and dom > 25) or (dom > 45 and d < 240)
-
-            for lx in range(cw):
-                for ly in (0, ch - 1):
-                    r, g, b, _ = spx[lx, ly]
-                    if not is_bg[ly][lx] and is_ext_bg(r, g, b):
-                        is_bg[ly][lx] = True
-                        bfs.append((lx, ly))
-            for ly in range(ch):
-                for lx in (0, cw - 1):
-                    r, g, b, _ = spx[lx, ly]
-                    if not is_bg[ly][lx] and is_ext_bg(r, g, b):
-                        is_bg[ly][lx] = True
-                        bfs.append((lx, ly))
-            while bfs:
-                cx, cy = bfs.popleft()
-                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-                    nx, ny = cx + dx, cy + dy
-                    if 0 <= nx < cw and 0 <= ny < ch and not is_bg[ny][nx]:
-                        r, g, b, _ = spx[nx, ny]
-                        if is_ext_bg(r, g, b):
-                            is_bg[ny][nx] = True
-                            bfs.append((nx, ny))
-
-            # Enclosed interior background gaps (between legs/arms/staff)
-            for ly in range(ch):
-                for lx in range(cw):
-                    if is_bg[ly][lx]:
-                        continue
-                    r, g, b, _ = spx[lx, ly]
-                    d = abs(r - cbg_r) + abs(g - cbg_g) + abs(b - cbg_b)
-                    dom = ((r + b) // 2 - g) if is_magenta_bg else (g - max(r, b))
-                    if is_magenta_bg:
-                        if r > g + 50 and b > g + 50 and dom > 60 and d < 140:
-                            is_bg[ly][lx] = True
-                    else:
-                        if d < 110 and dom > 90:
-                            is_bg[ly][lx] = True
-
-            clean = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-            cpx = clean.load()
-            min_x, min_y, max_x, max_y = cw, ch, 0, 0
-            for ly in range(ch):
-                for lx in range(cw):
-                    if is_bg[ly][lx]:
-                        continue
-                    r, g, b, _ = spx[lx, ly]
-                    adj_bg = False
-                    for dy in range(-2, 3):
-                        ny = ly + dy
-                        if ny < 0 or ny >= ch:
-                            adj_bg = True
-                            break
-                        row_bg = is_bg[ny]
-                        for dx in range(-2, 3):
-                            nx = lx + dx
-                            if nx < 0 or nx >= cw or row_bg[nx]:
-                                adj_bg = True
-                                break
-                        if adj_bg:
-                            break
-                    a = 255
-                    if adj_bg:
-                        d = abs(r - cbg_r) + abs(g - cbg_g) + abs(b - cbg_b)
-                        dom = ((r + b) // 2 - g) if is_magenta_bg else (g - max(r, b))
-                        if dom > 32 and d < 240:
-                            continue
-                        a_f = max(0.0, min(1.0, (d - 135.0) / 135.0))
-                        if a_f < 0.10:
-                            continue
-                        orig_r, orig_g, orig_b = r, g, b
-                        r = max(0, min(255, round((r - (1.0 - a_f) * cbg_r) / a_f)))
-                        g = max(0, min(255, round((g - (1.0 - a_f) * cbg_g) / a_f)))
-                        b = max(0, min(255, round((b - (1.0 - a_f) * cbg_b) / a_f)))
-                        if is_magenta_bg:
-                            g = min(g, orig_g)
-                            cap = min(255, g + 10)
-                            if r > cap and b > cap:
-                                spill = ((r + b) // 2) - cap
-                                r = max(0, r - spill)
-                                b = max(0, b - spill)
-                        else:
-                            r = min(r, orig_r)
-                            b = min(b, orig_b)
-                            cap = min(255, max(r, b) + 10)
-                            if g > cap:
-                                g = cap
-                        a = round(a_f * 255.0)
-                    if a >= 16:
-                        cpx[lx, ly] = (r, g, b, a)
-                        if a >= 64:
-                            if lx < min_x: min_x = lx
-                            if ly < min_y: min_y = ly
-                            if lx > max_x: max_x = lx
-                            if ly > max_y: max_y = ly
-
-            if min_x <= max_x and min_y <= max_y:
-                # Tight bbox of 1x shadow-stripped target silhouette (mask_4x)
-                m_arr = np.array(mask_4x, dtype=np.uint8)[:, :, 3] >= 128
-                tys, txs = np.where(m_arr)
-                if len(txs):
-                    t_min_x, t_max_x = int(txs.min()), int(txs.max())
-                    t_min_y, t_max_y = int(tys.min()), int(tys.max())
-                else:
-                    t_min_x, t_max_x, t_min_y, t_max_y = 0, w - 1, 0, h - 1
-                ai_w = max_x - min_x + 1
-                ai_h = max_y - min_y + 1
-                t_w = t_max_x - t_min_x + 1
-                t_h = t_max_y - t_min_y + 1
-                # Use dominant axis (width for wide horizontal sprites like fish, height for upright characters)
-                ratio = (t_w / ai_w) if (t_w > t_h * 1.4 and ai_w > 0) else (t_h / ai_h)
-                cropped = clean.crop((min_x, min_y, max_x + 1, max_y + 1))
-                pending_chroma.append(
-                    {
-                        "frame_idx": frame_idx,
-                        "fx": fx,
-                        "fy": fy,
-                        "w": w,
-                        "h": h,
-                        "cropped": cropped,
-                        "ai_w": ai_w,
-                        "ai_h": ai_h,
-                        "ratio": max(0.20, min(2.00, ratio)),
-                        "m_arr": m_arr,
-                        "crop_1x_arr": np.array(crop_1x, dtype=np.int16),
-                        "t_cx": (t_min_x + t_max_x) * 0.5,
-                        "t_bot": t_max_y,
-                    }
-                )
-            continue
-
-        # Non-chroma fallback: preserve 1x silhouette mask directly
-        canvas_w = int(layout["canvas_w"])
-        canvas_h = int(layout["canvas_h"])
-        ai_sheet = raw_ai.resize((canvas_w, canvas_h), Image.LANCZOS) if (rw, rh) != (canvas_w, canvas_h) else raw_ai
-        ox, oy = int(cell["ox"]), int(cell["oy"])
-        apx = ai_sheet.load()
-        opx = out_4x.load()
-        for y in range(h):
-            for x in range(w):
-                ma = m_px[x, y][3]
-                if ma < 64:
-                    continue
-                sx = max(0, min(canvas_w - 1, ox + x))
-                sy = max(0, min(canvas_h - 1, oy + y))
-                r, g, b, _ = apx[sx, sy]
-                opx[fx * 4 + x, fy * 4 + y] = (r, g, b, 255 if ma >= 180 else ma)
-
-    if pending_chroma:
-        # Pass 2: ONE unified global scale (median across all frames) + 2D silhouette-IoU registration
-        # so every frame keeps identical character scale and exact 1x-anchored relative position.
-        ratios = sorted(it["ratio"] for it in pending_chroma)
-        s_global = ratios[len(ratios) // 2]
-        max_fit = min(min(it["w"] / it["ai_w"], it["h"] / it["ai_h"]) for it in pending_chroma)
-        if s_global > max_fit * 1.04:
-            s_global = max_fit
-        print(
-            f"  [unified bake] s_global={s_global:.4f} "
-            f"(median of {len(ratios)} frames, range {ratios[0]:.3f}..{ratios[-1]:.3f})"
+        sub = raw_ai.crop((cell_x0, cell_y0, cell_x1, cell_y1))
+        ref_paste_box = (ox_ai + grid_dx - cell_x0, oy_ai + grid_dy - cell_y0, bw_ai, bh_ai)
+        clean = chroma_key_cell(
+            sub, bg_rgb=bg_rgb, ref_1x=crop_1x, ref_paste_box=ref_paste_box, bleed_radius=2
         )
+        keyed_cells.append(clean)
 
-        prev_placed = None
-        for it in pending_chroma:
-            frame_idx = it["frame_idx"]
-            fx, fy, w, h = it["fx"], it["fy"], it["w"], it["h"]
-            ai_w, ai_h = it["ai_w"], it["ai_h"]
-            cropped = it["cropped"]
-            m_arr = it["m_arr"]
+    # Pass 2: ONE unified global scale `s_global` + direct 1x global-anchor registration (ZERO i->i-1 drift!)
+    aligned_4x, align_info = align_frames_global(
+        keyed_cells,
+        ref_1x_crops,
+        scale_factor=4,
+        anchor_mode="foot_centroid",
+        iou_refine=True,
+    )
+    print(f"  [unified bake] s_global={align_info['s_global']:.4f} ({len(aligned_4x)} frames)")
 
-            scale = min(s_global, w / ai_w, h / ai_h)
-            dst_w = max(1, min(w, round(ai_w * scale)))
-            dst_h = max(1, min(h, round(ai_h * scale)))
-            scaled = cropped.resize((dst_w, dst_h), Image.LANCZOS) if (dst_w != ai_w or dst_h != ai_h) else cropped
-            s_rgba = np.array(scaled, dtype=np.int16)
-            s_arr = s_rgba[:, :, 3] >= 64
-            s_area = int(s_arr.sum())
-            m_area = int(m_arr.sum())
-
-            init_x = max(0, min(w - dst_w, round(it["t_cx"] - dst_w * 0.5)))
-            init_y = max(0, min(h - dst_h, it["t_bot"] + 1 - dst_h))
-            best_x, best_y, best_iou = init_x, init_y, -1.0
-
-            def _eval_pos(px: int, py: int) -> float:
-                inter = int((m_arr[py:py + dst_h, px:px + dst_w] & s_arr).sum())
-                union = m_area + s_area - inter
-                return inter / union if union > 0 else 0.0
-
-            max_x0 = w - dst_w
-            max_y0 = h - dst_h
-            for py in range(0, max_y0 + 1, 2):
-                for px in range(0, max_x0 + 1, 2):
-                    iou = _eval_pos(px, py)
-                    if iou > best_iou:
-                        best_iou, best_x, best_y = iou, px, py
-            cx0, cy0 = best_x, best_y
-            for py in range(max(0, cy0 - 2), min(max_y0, cy0 + 2) + 1):
-                for px in range(max(0, cx0 - 2), min(max_x0, cx0 + 2) + 1):
-                    iou = _eval_pos(px, py)
-                    if iou > best_iou:
-                        best_iou, best_x, best_y = iou, px, py
-
-            # Pass 3: Adjacent-frame static-anchor lock!
-            # Compare 1x adjacent frames to find unchanged static pixels (e.g. seated legs/torso,
-            # stationary prop/post). If >=25% of foreground is unchanged in 1x, lock the 4x frame's
-            # placement directly against the previous placed 4x frame strictly inside that static mask.
-            anchor_note = ""
-            if prev_placed is not None and prev_placed["w"] == w and prev_placed["h"] == h:
-                c1_prev = prev_placed["crop_1x_arr"]
-                c1_cur = it["crop_1x_arr"]
-                if c1_prev.shape == c1_cur.shape:
-                    op_prev = c1_prev[:, :, 3] >= 128
-                    op_cur = c1_cur[:, :, 3] >= 128
-                    both_op = op_prev & op_cur
-                    rgb_diff = np.abs(c1_prev[:, :, :3] - c1_cur[:, :, :3]).sum(axis=2)
-                    static_1x = both_op & (rgb_diff <= 15)
-                    min_fg = min(int(op_prev.sum()), int(op_cur.sum()))
-                    static_cnt = int(static_1x.sum())
-                    if min_fg > 0 and static_cnt >= max(16, int(min_fg * 0.25)):
-                        # Upscale static_1x by 4x (exact pixel-block repeat) to match 4x cell
-                        static_4x = np.repeat(np.repeat(static_1x, 4, axis=0), 4, axis=1)
-                        # Pad 2px around static_4x so subtle edge shifts are penalized too
-                        ref_canvas = prev_placed["canvas_4x"]
-                        # Search +-8px around Pass-2 (best_x, best_y) to minimize RGBA L1 inside static_4x
-                        ax0, ay0 = best_x, best_y
-                        best_loss = float("inf")
-                        best_ax, best_ay = ax0, ay0
-                        # Precompute masked ref pixels
-                        mask_ys, mask_xs = np.where(static_4x)
-                        ref_vals = ref_canvas[mask_ys, mask_xs]  # (K, 4)
-                        for py in range(max(0, ay0 - 8), min(max_y0, ay0 + 8) + 1):
-                            ly = mask_ys - py
-                            in_y = (ly >= 0) & (ly < dst_h)
-                            for px in range(max(0, ax0 - 8), min(max_x0, ax0 + 8) + 1):
-                                lx = mask_xs - px
-                                inside = in_y & (lx >= 0) & (lx < dst_w)
-                                cur_vals = np.zeros_like(ref_vals)
-                                cur_vals[inside] = s_rgba[ly[inside], lx[inside]]
-                                # Weight alpha difference 2x + RGB difference
-                                diff = np.abs(cur_vals - ref_vals)
-                                loss = float(diff[:, :3].sum() + diff[:, 3].sum() * 2)
-                                if loss < best_loss:
-                                    best_loss = loss
-                                    best_ax, best_ay = px, py
-                        if (best_ax, best_ay) != (best_x, best_y):
-                            anchor_note = f" [static-lock {best_ax - best_x:+d},{best_ay - best_y:+d} on {100*static_cnt//min_fg}% static]"
-                            best_x, best_y = best_ax, best_ay
-                        else:
-                            anchor_note = f" [static-lock +0,+0 on {100*static_cnt//min_fg}% static]"
-
-            cur_canvas = np.zeros((h, w, 4), dtype=np.int16)
-            cur_canvas[best_y:best_y + dst_h, best_x:best_x + dst_w] = s_rgba
-            prev_placed = {
-                "w": w,
-                "h": h,
-                "crop_1x_arr": it["crop_1x_arr"],
-                "canvas_4x": cur_canvas,
-            }
-
-            out_4x.alpha_composite(scaled, (fx * 4 + best_x, fy * 4 + best_y))
+    # Pass 3: Deterministic 1x-Mask Static-Pixel Locking per same-direction, same-dimension subgroup
+    # (never locks across different facing directions!)
+    if len(ref_1x_crops) >= 2:
+        arr1_list = [
+            np.array(im, dtype=np.uint8) if (im.width > 0 and im.height > 0) else None
+            for im in ref_1x_crops
+        ]
+        eff_sf = _lookup_mgo_sprite_frames(mid, REPAL_ROOT / "site" / "assets")
+        frame_groups = infer_mgo_frame_groups(arr1_list, category="mgo", sprite_frames=eff_sf)
+        locked_ratios: list[float] = []
+        locked_b_l1s: list[float] = []
+        locked_a_l1s: list[float] = []
+        for grp in frame_groups:
+            by_shape: dict[tuple[tuple[int, int], tuple[int, int]], list[int]] = {}
+            for pos_i in grp:
+                im1_f = ref_1x_crops[pos_i]
+                im4_f = aligned_4x[pos_i]
+                if im1_f.width <= 0 or im1_f.height <= 0:
+                    continue
+                by_shape.setdefault((im1_f.size, im4_f.size), []).append(pos_i)
+            for sub_pos in by_shape.values():
+                if len(sub_pos) < 2:
+                    continue
+                sub_1x = [ref_1x_crops[i] for i in sub_pos]
+                sub_4x = [aligned_4x[i] for i in sub_pos]
+                locked_4x, g_st = lock_static_pixels(sub_1x, sub_4x, tol=12, feather_px=2.0, min_static_ratio=0.25)
+                if g_st.get("locked"):
+                    for pos_i, locked_im in zip(sub_pos, locked_4x):
+                        aligned_4x[pos_i] = locked_im
+                    locked_ratios.append(float(g_st["static_ratio"]))
+                    locked_b_l1s.append(float(g_st["before_static_l1"]))
+                    locked_a_l1s.append(float(g_st["after_static_l1"]))
+        if locked_ratios:
             print(
-                f"  frame {frame_idx:02d}: ai={ai_w}x{ai_h} -> dst={dst_w}x{dst_h} "
-                f"(scale={scale:.3f}) placed=({best_x},{best_y}) iou={best_iou:.3f}{anchor_note}"
+                f"  [static-lock] ratio={sum(locked_ratios)/len(locked_ratios):.2f}, "
+                f"L1={sum(locked_b_l1s)/len(locked_b_l1s):.2f}->{sum(locked_a_l1s)/len(locked_a_l1s):.2f}"
             )
 
+    # Per-frame Voronoi bleed only (NO whole-atlas bleed across 0px frame gutters!)
+    for frame_idx, slot_4x, finfo in zip(frame_indices, aligned_4x, align_info["frames"]):
+        bled_slot = voronoi_alpha_bleed(slot_4x, radius=2)
+        write_logical_frame_to_atlas(out_4x, bled_slot, meta, frame_idx, scale=4)
+        print(
+            f"  frame {frame_idx:02d}: dst={finfo['dst_w']}x{finfo['dst_h']} "
+            f"(scale={finfo['scale']:.3f}) placed=({finfo['dx']},{finfo['dy']}) iou={finfo['iou']:.3f}"
+        )
+
     out_webp = MGO_DIR / f"mgo_{mid:03d}_4x.webp"
-    out_4x.save(out_webp, "WEBP", lossless=True)
-    print(f"Baked {out_webp} ({out_4x.width}x{out_4x.height})")
+    _atomic_save_webp_lossless(out_webp, out_4x)
+
+    # Atomically sync `hdTrackB` and `shadowStripped` in `mgo_XXX.json` (preserving `"trim"`!)
+    sh_det = detect_shadow_stripped(img1, out_4x, meta["frames"], trim=meta.get("trim"))
+    eff_shadow_stripped = resolve_eff_shadow_stripped(shadow_stripped, sh_det)
+    update_atlas_metadata(
+        meta_p,
+        hd_track_b=True,
+        shadow_stripped=eff_shadow_stripped,
+    )
+    print(
+        f"Baked {out_webp} ({out_4x.width}x{out_4x.height}, "
+        f"hdTrackB=True, shadowStripped={eff_shadow_stripped})"
+    )
 
 
 def run_preview(out_dir: str, ids: List[int]) -> None:

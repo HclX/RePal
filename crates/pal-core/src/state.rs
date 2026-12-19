@@ -2,6 +2,19 @@
 //! `.rpg` binary save parser. Game rules live in `game`, not here.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_GAME_STATE_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_game_state_id() -> u64 {
+    // Reserve 0 as the "never projected" sentinel in `ProjCache`.
+    let id = NEXT_GAME_STATE_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+        NEXT_GAME_STATE_ID.fetch_add(1, Ordering::Relaxed)
+    } else {
+        id
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PartyMember {
@@ -63,7 +76,7 @@ pub struct EventState {
     pub current_frame: u16,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct GameState {
     pub scene_id: u16,
     pub palette_id: u16,
@@ -96,6 +109,128 @@ pub struct GameState {
     pub chase_range: u16,
     /// `wChasespeedChangeCycles` from DOS saves (remaining incense ticks).
     pub chase_speed_change_cycles: u16,
+    /// Monotonic identity token used by `Game::project_render_state` to prevent ABA cache hits
+    /// when a `GameState` is dropped/replaced/cloned at the same memory address.
+    pub(crate) proj_id: u64,
+}
+
+impl Clone for GameState {
+    fn clone(&self) -> Self {
+        let Self {
+            scene_id,
+            palette_id,
+            night_palette,
+            music_track,
+            battle_music_track,
+            battlefield_id,
+            screen_wave,
+            cash,
+            party,
+            trail,
+            party_layer,
+            roles,
+            inventory,
+            scenes,
+            events,
+            gourd_essences,
+            follower_sprites,
+            follower_positions,
+            object_scripts,
+            object_entries,
+            ending_triggered,
+            game_quit,
+            collect_value,
+            chase_range,
+            chase_speed_change_cycles,
+            proj_id: _,
+        } = self;
+        Self {
+            scene_id: *scene_id,
+            palette_id: *palette_id,
+            night_palette: *night_palette,
+            music_track: *music_track,
+            battle_music_track: *battle_music_track,
+            battlefield_id: *battlefield_id,
+            screen_wave: *screen_wave,
+            cash: *cash,
+            party: party.clone(),
+            trail: trail.clone(),
+            party_layer: *party_layer,
+            roles: roles.clone(),
+            inventory: inventory.clone(),
+            scenes: scenes.clone(),
+            events: events.clone(),
+            gourd_essences: gourd_essences.clone(),
+            follower_sprites: follower_sprites.clone(),
+            follower_positions: follower_positions.clone(),
+            object_scripts: object_scripts.clone(),
+            object_entries: object_entries.clone(),
+            ending_triggered: *ending_triggered,
+            game_quit: *game_quit,
+            collect_value: *collect_value,
+            chase_range: *chase_range,
+            chase_speed_change_cycles: *chase_speed_change_cycles,
+            proj_id: next_game_state_id(),
+        }
+    }
+}
+
+impl PartialEq for GameState {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            scene_id,
+            palette_id,
+            night_palette,
+            music_track,
+            battle_music_track,
+            battlefield_id,
+            screen_wave,
+            cash,
+            party,
+            trail,
+            party_layer,
+            roles,
+            inventory,
+            scenes,
+            events,
+            gourd_essences,
+            follower_sprites,
+            follower_positions,
+            object_scripts,
+            object_entries,
+            ending_triggered,
+            game_quit,
+            collect_value,
+            chase_range,
+            chase_speed_change_cycles,
+            proj_id: _,
+        } = self;
+        *scene_id == other.scene_id
+            && *palette_id == other.palette_id
+            && *night_palette == other.night_palette
+            && *music_track == other.music_track
+            && *battle_music_track == other.battle_music_track
+            && *battlefield_id == other.battlefield_id
+            && *screen_wave == other.screen_wave
+            && *cash == other.cash
+            && *party == other.party
+            && *trail == other.trail
+            && *party_layer == other.party_layer
+            && *roles == other.roles
+            && *inventory == other.inventory
+            && *scenes == other.scenes
+            && *events == other.events
+            && *gourd_essences == other.gourd_essences
+            && *follower_sprites == other.follower_sprites
+            && *follower_positions == other.follower_positions
+            && *object_scripts == other.object_scripts
+            && *object_entries == other.object_entries
+            && *ending_triggered == other.ending_triggered
+            && *game_quit == other.game_quit
+            && *collect_value == other.collect_value
+            && *chase_range == other.chase_range
+            && *chase_speed_change_cycles == other.chase_speed_change_cycles
+    }
 }
 
 impl Default for GameState {
@@ -160,12 +295,14 @@ impl GameState {
             collect_value: 0,
             chase_range: 0,
             chase_speed_change_cycles: 0,
+            proj_id: next_game_state_id(),
         };
         st.reset_new_game();
         st
     }
 
     pub fn reset_new_game(&mut self) {
+        self.proj_id = next_game_state_id();
         self.scene_id = 1;
         self.palette_id = 0;
         self.night_palette = false;

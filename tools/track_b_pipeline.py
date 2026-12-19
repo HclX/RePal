@@ -27,6 +27,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 PYLIBS = ROOT / ".pylibs"
 if PYLIBS.exists() and str(PYLIBS) not in sys.path:
     sys.path.insert(0, str(PYLIBS))
@@ -47,13 +50,21 @@ from scipy.ndimage import (
 from PIL import Image, ImageDraw, ImageFilter
 import yaml
 
+from remaster_lib.matting import voronoi_alpha_bleed
+from remaster_lib.metadata import atomic_write_json
+from remaster_lib.packing import is_split_atlas, load_ui_frame, save_ui_frame, save_ui_frames
+from remaster_lib.qc import audit_map_camera_bounds, audit_map_seams
+
 SITE = ROOT / "site"
 DATA = SITE / "assets" / "data"
 GFX = SITE / "assets" / "graphics"
 MAPS_BIN = SITE / "assets" / "maps"
 SHARED_TMP_ROOT = Path("/tmp/pal_hd_shared")
 
-BOX_W, BOX_H = 688, 384  # Exact 43:24 (1376x768 / 2) native aspect ratio
+BOX_W, BOX_H = 688, 384  # Exact 43:24 (1376x768 / 2) legacy 2x-upscaled patch box
+NATIVE_4X_BOX_W, NATIVE_4X_BOX_H = 344, 192  # Exact 43:24 (1376x768 / 4) native-4x patch box
+GLOBAL_ANCHOR_W, GLOBAL_ANCHOR_H = 1376, 768  # Stage-1 global coherence master 1x footprint
+MAP_STYLE_PRESETS = ("gongbi", "hybrid", "stylized", "prerendered")
 
 
 def resolve_work_or_asset_path(p: Path | str, work_dir: Path | None = None) -> Path:
@@ -414,7 +425,7 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
                         if s2.get("op") == "party_set_pos":
                             tx = s2.get("x") if "x" in s2 else (s2.get("args") or [0])[0]
                             ty = s2.get("y") if "y" in s2 else (s2.get("args") or [0, 0])[1]
-                            th = (s2.get("args") or [0, 0, 0])[2] if len(s2.get("args") or []) > 2 else 0
+                            th = s2.get("h") if "h" in s2 else ((s2.get("args") or [0, 0, 0])[2] if len(s2.get("args") or []) > 2 else 0)
                             seeds.append((int(tx) * 32 + int(th) * 16, int(ty) * 16 + int(th) * 8))
 
     def script_has_scene_change(lbl: str) -> bool:
@@ -439,19 +450,59 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
     door_evs = []
     ev_pts: list[tuple[int, int]] = []
     active_evs: list[dict] = []
-    ride_ops = {"ride_npc_to", "ride_npc_to_normal", "ride_npc_to_fast"}
+    ride_ops = {"ride_npc_to", "ride_npc_to_normal", "ride_npc_to_fast", "party_walk_to", "party_walk_to_fast"}
+    # Also collect dynamically armed scripts (`event_set_trigger_script` / `event_set_auto_script`)
+    # targeting any event belonging to a scene on `map_id` (e.g., boat rides armed from another scene!).
+    scene_event_ranges = [
+        (int(s.get("event_start", 0)), int(s.get("event_end", -1))) for s in map_scenes
+    ]
+    armed_by_eid: dict[int, list[str]] = {}
+    for steps in all_scripts.values():
+        if not isinstance(steps, list):
+            continue
+        for st in steps:
+            if not isinstance(st, dict):
+                continue
+            if st.get("op") in ("event_set_trigger_script", "event_set_auto_script"):
+                eid_raw = st.get("event_id")
+                tgt = st.get("target")
+                if eid_raw is not None and isinstance(tgt, str) and tgt in all_scripts:
+                    eid_i = int(eid_raw)
+                    if any(lo <= eid_i <= hi for lo, hi in scene_event_ranges):
+                        armed_by_eid.setdefault(eid_i, []).append(tgt)
+
     for s in map_scenes:
         scene_script_roots = [s.get("script_enter", "")]
+        if s.get("script_teleport"):
+            scene_script_roots.append(s["script_teleport"])
+        armed_roots: list[str] = []
+        root_origin: dict[str, tuple[int, int]] = {}
         for eid in range(s["event_start"], s["event_end"] + 1):
             e = ev_by_id.get(eid)
             if not e:
                 continue
+            ep = (int(e.get("x", 0)), int(e.get("y", 0))) if (e.get("x") or e.get("y")) else None
             if e.get("script_trigger"):
                 scene_script_roots.append(e["script_trigger"])
+                if ep:
+                    root_origin[e["script_trigger"]] = ep
             if e.get("script_auto"):
                 scene_script_roots.append(e["script_auto"])
-        for lbl in trace_reachable_scripts(scene_script_roots, all_scripts, max_hops=3):
-            for st in all_scripts.get(lbl, []):
+                if ep:
+                    root_origin[e["script_auto"]] = ep
+            for armed_lbl in armed_by_eid.get(eid, ()):
+                armed_roots.append(armed_lbl)
+                if ep:
+                    root_origin[armed_lbl] = ep
+        base_reachable = set(trace_reachable_scripts(scene_script_roots, all_scripts, max_hops=3))
+        all_reachable = trace_reachable_scripts(scene_script_roots + armed_roots, all_scripts, max_hops=3)
+        for lbl in all_reachable:
+            is_armed_only = lbl not in base_reachable
+            steps = all_scripts.get(lbl, [])
+            last_pt = root_origin.get(lbl)
+            for idx_st, st in enumerate(steps):
+                if not isinstance(st, dict):
+                    continue
                 op = st.get("op")
                 if op == "scene_change":
                     # Stop attributing subsequent coordinates to this map once the script changes scenes
@@ -463,12 +514,51 @@ def compute_reachable_walkable_and_events(map_id: int, scenes, events, all_scrip
                     ph = st.get("h", args[2] if len(args) > 2 else 0)
                     px, py, ph = int(px or 0), int(py or 0), int(ph or 0)
                     if 0 <= px < 64 and 0 <= py < 128 and (px > 0 or py > 0):
-                        cam_pans.append((px * 32 + ph * 16, py * 16 + ph * 8))
+                        end_pt = (px * 32 + ph * 16, py * 16 + ph * 8)
+                        cam_pans.append(end_pt)
+                        if op in ride_ops and last_pt is not None:
+                            # Sample along boat/walk trajectory so mid-journey water/tiles are covered too
+                            dist = max(abs(end_pt[0] - last_pt[0]), abs(end_pt[1] - last_pt[1]))
+                            n_seg = max(1, dist // 96)
+                            for k in range(1, n_seg):
+                                t = k / float(n_seg)
+                                cam_pans.append((
+                                    int(round(last_pt[0] + (end_pt[0] - last_pt[0]) * t)),
+                                    int(round(last_pt[1] + (end_pt[1] - last_pt[1]) * t)),
+                                ))
+                        last_pt = end_pt
                 elif op == "party_set_pos":
+                    # In DOS PAL, doorway scripts emit `party_set_pos(dst)` immediately before
+                    # `scene_change(other_scene)` with no redraw in between. Skip outgoing doorway
+                    # destination coordinates so BFS doesn't seed exterior sea/void tiles on this map!
+                    is_outgoing_teleport = False
+                    for nxt in steps[idx_st + 1:idx_st + 4]:
+                        if not isinstance(nxt, dict):
+                            continue
+                        nop = nxt.get("op", "")
+                        if nop == "scene_change":
+                            nsid = nxt.get("scene_id")
+                            if nsid is None:
+                                nargs = nxt.get("args") or []
+                                nsid = nargs[0] if nargs else -1
+                            if int(nsid) not in map_scene_ids:
+                                is_outgoing_teleport = True
+                            break
+                        if nop in ("video_redraw", "wait_ticks", "say", "camera_pan") or nop in ride_ops:
+                            break
+                    if is_outgoing_teleport:
+                        continue
                     tx = st.get("x") if "x" in st else (st.get("args") or [0])[0]
                     ty = st.get("y") if "y" in st else (st.get("args") or [0, 0])[1]
-                    th = (st.get("args") or [0, 0, 0])[2] if len(st.get("args") or []) > 2 else 0
-                    seeds.append((int(tx) * 32 + int(th) * 16, int(ty) * 16 + int(th) * 8))
+                    th = st.get("h") if "h" in st else ((st.get("args") or [0, 0, 0])[2] if len(st.get("args") or []) > 2 else 0)
+                    pt = (int(tx) * 32 + int(th) * 16, int(ty) * 16 + int(th) * 8)
+                    if is_armed_only:
+                        # Armed cutscene scripts (e.g. boarding a boat on water) expand camera bounds
+                        # without seeding walkable BFS onto unblocked ocean tiles!
+                        cam_pans.append(pt)
+                    else:
+                        seeds.append(pt)
+                    last_pt = pt
         for eid in range(s["event_start"], s["event_end"] + 1):
             e = ev_by_id.get(eid)
             if not e:
@@ -816,6 +906,8 @@ def calibrate_hd_island_to_canonical_1x(
     isl_alpha_4x: np.ndarray,
     ref_1x: np.ndarray,
     valid_1x: np.ndarray,
+    *,
+    preserve_native_detail: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """Strip-tiled (low-RAM) canonical 1x-anchored Lab calibration + adaptive texture detail normalization."""
     h1, w1 = ref_1x.shape[:2]
@@ -858,7 +950,11 @@ def calibrate_hd_island_to_canonical_1x(
                 grad_cnt += n_m
 
     cur_grad = (grad_sum / grad_cnt) if grad_cnt > 0 else CANONICAL_LAB_TARGET_GRAD_4X
-    k_detail = float(np.clip((CANONICAL_LAB_TARGET_GRAD_4X / max(cur_grad, 0.8)) ** 0.65, 0.72, 1.55))
+    if preserve_native_detail:
+        # Native-4x patches already have true 4x pixel sharpness; never soften them down toward 2x blur.
+        k_detail = 1.0
+    else:
+        k_detail = float(np.clip((CANONICAL_LAB_TARGET_GRAD_4X / max(cur_grad, 0.8)) ** 0.65, 0.72, 1.55))
 
     # Pass 2 (strip-tiled with 4px 1x / 16px 4x halo for zero-seam gaussian_filter sigma=1.6): write calibrated RGB
     out_rgb_4x = np.empty_like(isl_rgb_4x)
@@ -1098,32 +1194,508 @@ def export_neighbor_style_anchor(
     return out_p
 
 
-def build_map_patch_prompt(scene_name: str, anchor_note: str = "") -> str:
+def _style_prompt_block(style: str) -> str:
+    s = (style or "gongbi").strip().lower()
+    if s == "hybrid":
+        return (
+            "ART DIRECTION (LINELESS STYLIZED 3D-PAINTERLY / STYLE D+): Blend the clean uncluttered readability "
+            "of Hades/Bastion with the lineless sculpted painted-material depth of Arcane and Age of Empires II "
+            "Definitive Edition. STRICT ZERO-OUTLINE RULE: ZERO black ink outlines and ZERO comic contour lines "
+            "anywhere — define every roof tile, carved wooden window lattice, stone brick, statue, furniture piece, "
+            "jar, and prop purely through sculpted directional light, rich stylized painted materials, and soft "
+            "grounded ambient occlusion shadows. CLEAN LOW-NOISE SURFACES: Keep floors, flagstones, cobblestones, "
+            "plaster walls, dirt, grass, and calm dark water cohesive, smooth, and uncluttered (ZERO chaotic "
+            "micro-grit or pixel dithering) so foreground characters and hero props pop unmistakably."
+        )
+    if s == "stylized":
+        return (
+            "ART DIRECTION (CLEAN STYLIZED GRAPHIC / STYLE D): Modern indie isometric RPG polish (inspired by "
+            "Bastion, Hades, and Tunic adapted to classic Chinese architecture). Completely replace noisy pixel "
+            "dithering with crisp uncluttered painted planes, smooth luminous tonal gradients, clean warm sunlit "
+            "highlights, and deep clean cast shadow shapes — ZERO chaotic micro-noise and ZERO messy ground clutter."
+        )
+    if s == "prerendered":
+        return (
+            "ART DIRECTION (2.5D PRE-RENDERED ISOMETRIC / STYLE C): Classic handcrafted isometric RPG pre-rendered "
+            "environment (inspired by Age of Empires II Definitive Edition, Pillars of Eternity, and Diablo II "
+            "Resurrected). ZERO cartoon outlines — render richly tactile painted-3D materials (weathered clay tiles, "
+            "aged timber joinery, mossy stonework, sculpted statues, realistic fabrics & produce) lit by directional "
+            "daylight or brooding subterranean ambient light with realistic soft contact shadows and ambient occlusion."
+        )
     return (
-        f"Faithful 2D HD hand-painted Chinese classic RPG background remaster of this exact isometric scene "
+        "Use a consistent medium-fine hand-painted traditional Chinese watercolor/gouache brushstroke texture "
+        "matching all other maps in this remake (neither blurry wash nor over-sharpened grainy noise). "
+        "Replace blocky pixelated dithering with crisp, ultra-clean high-definition hand-painted traditional "
+        "Chinese game art: fine natural wood grain, crisp carved lattice woodwork, clean stone tiles, lush foliage, "
+        "and realistic woven textiles."
+    )
+
+
+def build_map_patch_prompt(
+    scene_name: str,
+    anchor_note: str = "",
+    *,
+    style: str = "gongbi",
+    native_4x: bool = False,
+    stage: str = "detail",
+    has_global_anchor: bool = False,
+    has_chained_overlap: bool = False,
+    prompt_hint: str = "",
+) -> str:
+    style_key = (style or "gongbi").strip().lower()
+    if style_key not in MAP_STYLE_PRESETS:
+        raise ValueError(f"Unknown map style preset {style!r}; expected one of {MAP_STYLE_PRESETS}")
+    hint_clause = f" SCENE MATERIAL HINT: {prompt_hint.strip()}" if (prompt_hint or "").strip() else ""
+
+    if not native_4x and style_key == "gongbi":
+        return (
+            f"Faithful 2D HD hand-painted Chinese classic RPG background remaster of this exact isometric scene "
+            f"({scene_name} from 1995 Chinese Paladin / Xianjian Qixiazhuan). "
+            f"CRITICAL GEOMETRY & PROP LOCK: Keep every single wall, doorway, floor boundary, furniture piece, staircase, "
+            f"cliff, path, tree trunk, water shoreline, and black exterior background in the EXACT same pixel position, "
+            f"scale, and isometric angle — zero layout changes, zero added characters, zero camera shift. "
+            f"STRICT ANTI-HALLUCINATION RULE: NEVER invent or add extra props (no added steamers, food baskets, buns, "
+            f"jars, bowls, teapots, vases, lanterns, candles, signs, or plants) onto bare counters, bare tables, bare "
+            f"floors, grass, or dark doorways! NEVER invent shorelines, cliffs, stairs, piers, or rocks over flat open "
+            f"water! Bare counters/floors must remain bare, open water must remain open water, and dark doorways must "
+            f"remain dark, remastering ONLY the exact objects visible in the input reference. "
+            f"STRICT EXPOSURE, COLOR & TEXTURE CONSISTENCY RULE: Match the EXACT brightness, contrast, hue, and color "
+            f"temperature of the 1995 input reference — NEVER brighten, wash out, overexpose, warm-tint, or darken the "
+            f"scene. Keep dark slate-grey river/pond/lake water (#1E2428) calm, dark, and natural (NEVER glowing cyan, "
+            f"bright turquoise, or snowy white ripples). Use a consistent medium-fine hand-painted traditional Chinese "
+            f"watercolor/gouache brushstroke texture matching all other maps in this remake (neither blurry wash nor "
+            f"over-sharpened grainy noise).{anchor_note} "
+            f"Replace blocky pixelated dithering with crisp, ultra-clean high-definition hand-painted traditional "
+            f"Chinese game art: fine natural wood grain, crisp carved lattice woodwork, clean stone tiles, lush foliage, "
+            f"and realistic woven textiles.{hint_clause} "
+            f"Pure black (#000000) background outside the map geometry must stay pure solid black (#000000). Output 1376x768."
+        )
+
+    style_block = _style_prompt_block(style_key)
+    ref_clause = ""
+    if native_4x and stage == "detail":
+        if has_chained_overlap and has_global_anchor:
+            ref_clause = (
+                " REFERENCE ROLES: Image 1 is the EXACT 4x geometry blueprint whose already-painted HD overlap border "
+                "band(s) come from finalized neighboring tiles — preserve those finalized HD overlap pixels faithfully "
+                "and seamlessly continue their exact lighting, material finish, brushwork, and surface scale across "
+                "the pixelated remainder with ZERO visible seam! Image 2 is the Stage-1 global-scene color and lighting "
+                "anchor crop for this exact region: match Image 2's overall palette, exposure, and tone while upgrading "
+                "its soft low-res paint into razor-sharp native 4x detail."
+            )
+        elif has_global_anchor:
+            ref_clause = (
+                " REFERENCE ROLES: Image 1 is the EXACT 4x pixel-art geometry blueprint (keep every single edge and "
+                "prop locked pixel-for-pixel to Image 1). Image 2 is the Stage-1 global-scene color, lighting, and "
+                "style anchor crop for this exact region: match Image 2's exact palette, exposure, and atmosphere while "
+                "upgrading its soft low-res paint into razor-sharp native 4x detail."
+            )
+        elif has_chained_overlap:
+            ref_clause = (
+                " CHAINED OUTPAINTING CONTINUITY: Any already-painted HD border overlap band in Image 1 is finalized — "
+                "preserve that overlap band faithfully and seamlessly continue its exact palette, shading, and material "
+                "detail across the pixelated remainder with ZERO visible seam."
+            )
+
+    scope_desc = (
+        "global-scene coherence master painting covering the full zone in one unified lighting and color pass"
+        if (native_4x and stage == "global")
+        else ("close-up native-4x ultra-high-definition isometric tile" if native_4x else "isometric scene")
+    )
+    return (
+        f"Faithful 2D HD Chinese classic RPG background remaster of this exact {scope_desc} "
         f"({scene_name} from 1995 Chinese Paladin / Xianjian Qixiazhuan). "
-        f"CRITICAL GEOMETRY & PROP LOCK: Keep every single wall, doorway, floor boundary, furniture piece, staircase, "
-        f"cliff, path, tree trunk, water shoreline, and black exterior background in the EXACT same pixel position, "
-        f"scale, and isometric angle — zero layout changes, zero added characters, zero camera shift. "
+        f"{style_block}{ref_clause} "
+        f"CRITICAL GEOMETRY & PROP LOCK: Keep every single wall, roof edge, doorway, carved window lattice, floor "
+        f"boundary, furniture piece, staircase, cliff, path, tree trunk, pier, boat, water shoreline, and black exterior "
+        f"background in the EXACT same pixel position, scale, and isometric angle — zero layout changes, zero added "
+        f"characters, zero camera zoom or crop. "
         f"STRICT ANTI-HALLUCINATION RULE: NEVER invent or add extra props (no added steamers, food baskets, buns, "
         f"jars, bowls, teapots, vases, lanterns, candles, signs, or plants) onto bare counters, bare tables, bare "
         f"floors, grass, or dark doorways! NEVER invent shorelines, cliffs, stairs, piers, or rocks over flat open "
-        f"water! Bare counters/floors must remain bare, open water must remain open water, and dark doorways must "
-        f"remain dark, remastering ONLY the exact objects visible in the input reference. "
-        f"STRICT EXPOSURE, COLOR & TEXTURE CONSISTENCY RULE: Match the EXACT brightness, contrast, hue, and color "
-        f"temperature of the 1995 input reference — NEVER brighten, wash out, overexpose, warm-tint, or darken the "
-        f"scene. Keep dark slate-grey river/pond/lake water (#1E2428) calm, dark, and natural (NEVER glowing cyan, "
-        f"bright turquoise, or snowy white ripples). Use a consistent medium-fine hand-painted traditional Chinese "
-        f"watercolor/gouache brushstroke texture matching all other maps in this remake (neither blurry wash nor "
-        f"over-sharpened grainy noise).{anchor_note} "
-        f"Replace blocky pixelated dithering with crisp, ultra-clean high-definition hand-painted traditional "
-        f"Chinese game art: fine natural wood grain, crisp carved lattice woodwork, clean stone tiles, lush foliage, "
-        f"and realistic woven textiles. "
+        f"water! Remaster ONLY the exact objects visible in the reference. "
+        f"STRICT EXPOSURE & COLOR CONSISTENCY RULE: Match the exact brightness, contrast, hue, and color temperature "
+        f"of the 1995 input reference — NEVER wash out, overexpose, or turn dark calm water cyan.{anchor_note}{hint_clause} "
         f"Pure black (#000000) background outside the map geometry must stay pure solid black (#000000). Output 1376x768."
     )
 
 
-def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, events, all_scripts) -> list[dict]:
+def _build_chained_overlap_canvas_2x(
+    map_id: int,
+    work_dir: Path,
+    donor_id: int | None = None,
+    ai_outputs: dict[str, Path] | None = None,
+    existing_islands: list[dict] | None = None,
+    *,
+    preserve_existing: bool = False,
+    exclude_patch_keys: set[str] | None = None,
+    exclude_bbox_1x: tuple[int, int, int, int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build a 4096x4096 (`2x`) canvas of already-baked HD map imagery for chained outpainting.
+
+    Sources (in increasing priority):
+      1. Already-baked story-variant donor HD map chunks (`donor_id`), if any (`donor_id != map_id`).
+      2. Already-baked existing `maps_hd/map_<map_id>/` chunks ONLY when `preserve_existing=True`
+         (NEVER loaded by default, so re-baking a map never overwrites fresh patches with old HD chunks!).
+         If `exclude_bbox_1x` is given, `valid_2x` inside `exclude_bbox_1x` is always zeroed out.
+      3. Already-generated patches from `work_dir` (`ai_outputs` / `work_dir/ai_outputs.json` /
+         generated patch files in `work_dir`), skipping any `patch_key` in `exclude_patch_keys`.
+    Returns `(canvas_rgb_2x, canvas_valid_2x)`.
+    """
+    canvas = np.zeros((4096, 4096, 3), dtype=np.uint8)
+    valid = np.zeros((4096, 4096), dtype=bool)
+
+    src_mids: list[int] = []
+    if donor_id is not None and donor_id != map_id:
+        src_mids.append(donor_id)
+    if preserve_existing:
+        src_mids.append(map_id)
+
+    for src_mid in src_mids:
+        mdir = GFX / "maps_hd" / f"map_{src_mid:03d}"
+        mp = mdir / "meta.json"
+        if not mp.is_file():
+            continue
+        meta = json.loads(mp.read_text(encoding="utf-8"))
+        for rm in meta.get("rooms") or []:
+            rp = mdir / rm["file"]
+            if not rp.is_file():
+                continue
+            rx, ry, rw, rh = int(rm["x"]), int(rm["y"]), int(rm["w"]), int(rm["h"])
+            with Image.open(rp) as im:
+                im2 = im.convert("RGBA").resize((rw * 2, rh * 2), Image.Resampling.LANCZOS)
+                arr2 = np.array(im2, dtype=np.uint8)
+            m2 = arr2[:, :, 3] >= 200
+            x0, y0 = max(0, rx * 2), max(0, ry * 2)
+            x1, y1 = min(4096, (rx + rw) * 2), min(4096, (ry + rh) * 2)
+            if x1 > x0 and y1 > y0:
+                sub_m = m2[:y1 - y0, :x1 - x0]
+                dst_rgb = canvas[y0:y1, x0:x1]
+                dst_rgb[sub_m] = arr2[:y1 - y0, :x1 - x0, :3][sub_m]
+                valid[y0:y1, x0:x1] |= sub_m
+
+    # Always clear the target patch's own bbox from maps_hd chunks so a re-rolled patch
+    # NEVER pastes its own old baked pixels back onto itself!
+    if exclude_bbox_1x is not None:
+        ex0, ey0, ew, eh = [int(v) for v in exclude_bbox_1x]
+        cx0, cy0 = max(0, ex0 * 2), max(0, ey0 * 2)
+        cx1, cy1 = min(4096, (ex0 + ew) * 2), min(4096, (ey0 + eh) * 2)
+        if cx1 > cx0 and cy1 > cy0:
+            canvas[cy0:cy1, cx0:cx1] = 0
+            valid[cy0:cy1, cx0:cx1] = False
+
+    if existing_islands is None:
+        isl_p = work_dir / f"map_{map_id:03d}_islands.json"
+        if isl_p.is_file():
+            existing_islands = json.loads(isl_p.read_text(encoding="utf-8"))
+
+    ai_map = ai_outputs if ai_outputs is not None else load_ai_outputs_map(work_dir)
+    if existing_islands:
+        for isl in existing_islands:
+            for p in isl.get("patches") or []:
+                pkey = p.get("key")
+                if not pkey or (exclude_patch_keys and pkey in exclude_patch_keys):
+                    continue
+                p_ai = ai_map.get(pkey)
+                if not p_ai or not p_ai.is_file():
+                    p_ai = None
+                    for cand_name in (f"{pkey}_ai.png", f"{pkey}_hd.png", f"{pkey}_out.png"):
+                        cand_p = work_dir / cand_name
+                        if cand_p.is_file():
+                            p_ai = cand_p
+                            break
+                if p_ai is None or not p_ai.is_file():
+                    continue
+                bx0, by0, bw, bh = [int(v) for v in p["box_1x"]]
+                with Image.open(p_ai) as im:
+                    im2 = im.convert("RGB")
+                    if im2.size != (bw * 2, bh * 2):
+                        im2 = im2.resize((bw * 2, bh * 2), Image.Resampling.LANCZOS)
+                    arr2 = np.array(im2, dtype=np.uint8)
+                nz = arr2.max(axis=2) > 8
+                y0, x0 = by0 * 2, bx0 * 2
+                y1, x1 = min(4096, y0 + bh * 2), min(4096, x0 + bw * 2)
+                sub_nz = nz[:y1 - y0, :x1 - x0]
+                dst_rgb = canvas[y0:y1, x0:x1]
+                dst_rgb[sub_nz] = arr2[:y1 - y0, :x1 - x0][sub_nz]
+                valid[y0:y1, x0:x1] |= sub_nz
+
+    return canvas, valid
+
+
+def _composite_patch_overlap_4x(
+    map_id: int,
+    target_bbox: tuple[int, int, int, int],
+    work_dir: Path,
+    existing_islands: list[dict] | None = None,
+    ai_outputs: dict[str, Path] | None = None,
+    *,
+    donor_id: int | None = None,
+    preserve_existing: bool = False,
+    exclude_patch_keys: set[str] | None = None,
+    full_1x: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Composite already-generated neighbor overlaps directly at native 4x for `target_bbox=(bx0,by0,bw,bh)`.
+
+    Uses only `(bh*4, bw*4)` local memory (<4 MB) and Sobel-registers finished neighbor tiles at 4x
+    so chained overlap strips lock to `(0, 0)` pixel accuracy without blurring through 2x.
+    """
+    tx0, ty0, tw, th = [int(v) for v in target_bbox]
+    ov_rgb = np.zeros((th * 4, tw * 4, 3), dtype=np.uint8)
+    ov_val = np.zeros((th * 4, tw * 4), dtype=bool)
+
+    # Optional donor / preserved existing chunks (always excluding target_bbox when preserve_existing)
+    src_mids: list[int] = []
+    if donor_id is not None and donor_id != map_id:
+        src_mids.append(donor_id)
+    if preserve_existing:
+        src_mids.append(map_id)
+    for src_mid in src_mids:
+        mdir = GFX / "maps_hd" / f"map_{src_mid:03d}"
+        mp = mdir / "meta.json"
+        if not mp.is_file():
+            continue
+        if src_mid == map_id:
+            # Target patch's own bbox is cleared for preserve_existing (self-exclusion invariant)
+            continue
+        meta = json.loads(mp.read_text(encoding="utf-8"))
+        for rm in meta.get("rooms") or []:
+            rp = mdir / rm["file"]
+            if not rp.is_file():
+                continue
+            rx, ry, rw, rh = int(rm["x"]), int(rm["y"]), int(rm["w"]), int(rm["h"])
+            ox0, oy0 = max(tx0, rx), max(ty0, ry)
+            ox1, oy1 = min(tx0 + tw, rx + rw), min(ty0 + th, ry + rh)
+            if ox1 <= ox0 or oy1 <= oy0:
+                continue
+            with Image.open(rp) as im:
+                arr4 = np.array(
+                    im.convert("RGBA").crop(((ox0 - rx) * 4, (oy0 - ry) * 4, (ox1 - rx) * 4, (oy1 - ry) * 4)),
+                    dtype=np.uint8,
+                )
+            m4 = arr4[:, :, 3] >= 200
+            dy0, dy1 = (oy0 - ty0) * 4, (oy1 - ty0) * 4
+            dx0, dx1 = (ox0 - tx0) * 4, (ox1 - tx0) * 4
+            ov_rgb[dy0:dy1, dx0:dx1][m4] = arr4[:, :, :3][m4]
+            ov_val[dy0:dy1, dx0:dx1] |= m4
+
+    if existing_islands is None:
+        isl_p = work_dir / f"map_{map_id:03d}_islands.json"
+        if isl_p.is_file():
+            existing_islands = json.loads(isl_p.read_text(encoding="utf-8"))
+    ai_map = ai_outputs if ai_outputs is not None else load_ai_outputs_map(work_dir)
+    if existing_islands:
+        for isl in existing_islands:
+            for p in isl.get("patches") or []:
+                pkey = p.get("key")
+                if not pkey or (exclude_patch_keys and pkey in exclude_patch_keys):
+                    continue
+                bx0, by0, bw, bh = [int(v) for v in p["box_1x"]]
+                ox0, oy0 = max(tx0, bx0), max(ty0, by0)
+                ox1, oy1 = min(tx0 + tw, bx0 + bw), min(ty0 + th, by0 + bh)
+                if ox1 <= ox0 or oy1 <= oy0:
+                    continue
+                p_ai = ai_map.get(pkey)
+                if not p_ai or not p_ai.is_file():
+                    continue
+                with Image.open(p_ai) as im:
+                    im4 = im.convert("RGB")
+                    if im4.size != (bw * 4, bh * 4):
+                        im4 = im4.resize((bw * 4, bh * 4), Image.Resampling.LANCZOS)
+                    arr4 = np.array(im4, dtype=np.uint8)
+                if full_1x is not None:
+                    ref_n = np.array(
+                        Image.fromarray(full_1x[by0:by0 + bh, bx0:bx0 + bw, :3]).resize(
+                            (bw * 4, bh * 4), Image.Resampling.NEAREST
+                        ),
+                        dtype=np.uint8,
+                    )
+                    dx4, dy4 = register_translation_2d(ref_n, arr4, max_shift=16)
+                    if dx4 != 0 or dy4 != 0:
+                        arr4 = shift_image_rgb(arr4, dx4, dy4)
+                sy0, sy1 = (oy0 - by0) * 4, (oy1 - by0) * 4
+                sx0, sx1 = (ox0 - bx0) * 4, (ox1 - bx0) * 4
+                sub4 = arr4[sy0:sy1, sx0:sx1]
+                sub_nz = sub4.max(axis=2) > 8
+                dy0, dy1 = (oy0 - ty0) * 4, (oy1 - ty0) * 4
+                dx0, dx1 = (ox0 - tx0) * 4, (ox1 - tx0) * 4
+                ov_rgb[dy0:dy1, dx0:dx1][sub_nz] = sub4[sub_nz]
+                ov_val[dy0:dy1, dx0:dx1] |= sub_nz
+
+    return ov_rgb, ov_val
+
+
+def _crop_global_anchor_for_patch(
+    target_bbox: tuple[int, int, int, int],
+    global_anchors: list[dict],
+    ai_map: dict[str, Path],
+    full_1x: np.ndarray | None,
+    work_dir: Path,
+    patch_key: str,
+) -> Path | None:
+    """Align completed Stage-1 global coherence master(s) at 1x and crop a 1376x768 anchor for `patch_key`."""
+    if not global_anchors:
+        return None
+    tx0, ty0, tw, th = [int(v) for v in target_bbox]
+    anc_1x = np.zeros((th, tw, 3), dtype=np.uint8)
+    anc_ok = np.zeros((th, tw), dtype=bool)
+    for ga in global_anchors:
+        gkey = ga.get("key")
+        g_ai = ai_map.get(gkey) if gkey else None
+        if not g_ai or not g_ai.is_file():
+            continue
+        gx0, gy0, gw, gh = [int(v) for v in ga["box_1x"]]
+        ox0, oy0 = max(tx0, gx0), max(ty0, gy0)
+        ox1, oy1 = min(tx0 + tw, gx0 + gw), min(ty0 + th, gy0 + gh)
+        if ox1 <= ox0 or oy1 <= oy0:
+            continue
+        with Image.open(g_ai) as im:
+            g_im = im.convert("RGB")
+            if g_im.size != (gw, gh):
+                g_im = g_im.resize((gw, gh), Image.Resampling.LANCZOS)
+            g_arr = np.array(g_im, dtype=np.uint8)
+        if full_1x is not None:
+            ref_g = full_1x[gy0:gy0 + gh, gx0:gx0 + gw, :3]
+            dx1, dy1 = register_translation_2d(ref_g, g_arr, max_shift=12)
+            if dx1 != 0 or dy1 != 0:
+                g_arr = shift_image_rgb(g_arr, dx1, dy1)
+        sub = g_arr[oy0 - gy0:oy1 - gy0, ox0 - gx0:ox1 - gx0]
+        sub_nz = sub.max(axis=2) > 4
+        dst = anc_1x[oy0 - ty0:oy1 - ty0, ox0 - tx0:ox1 - tx0]
+        # Prefer unfilled pixels so earlier anchors are not clobbered blindly
+        fill_m = sub_nz & (~anc_ok[oy0 - ty0:oy1 - ty0, ox0 - tx0:ox1 - tx0])
+        dst[fill_m] = sub[fill_m]
+        anc_ok[oy0 - ty0:oy1 - ty0, ox0 - tx0:ox1 - tx0] |= fill_m
+    if int(anc_ok.sum()) < max(32, int(tw * th * 0.05)):
+        return None
+    out_p = work_dir / f"{patch_key}_global_anchor_1376x768.png"
+    Image.fromarray(anc_1x, "RGB").resize((tw * 4, th * 4), Image.Resampling.LANCZOS).save(out_p)
+    return out_p
+
+
+def prepare_chained_map_patch(
+    map_id: int,
+    patch_key: str,
+    work_dir: Path,
+    ai_outputs: dict[str, Path] | None = None,
+    donor_id: int | None = None,
+    *,
+    preserve_existing: bool = False,
+) -> Path:
+    """Re-render a single patch's 1376x768 input pre-seeded with already-baked neighbor overlap bands.
+
+    Supports both legacy 2x (`688x384 -> 1376x768`) and native-4x (`344x192 -> 1376x768`) patches.
+    For native-4x patches, composites Sobel-aligned neighbor strips directly at 4x AND crops the
+    matching Stage-1 global anchor (`{patch_key}_global_anchor_1376x768.png`) when available.
+    Always excludes `patch_key` itself and its own `box_1x` from existing `maps_hd` chunks so
+    re-rolling a single patch never pastes itself back onto itself.
+    """
+    islands_p = work_dir / f"map_{map_id:03d}_islands.json"
+    islands = json.loads(islands_p.read_text(encoding="utf-8"))
+    target_patch = None
+    target_isl = None
+    for isl in islands:
+        for p in isl.get("patches") or []:
+            if p.get("key") == patch_key:
+                target_patch = p
+                target_isl = isl
+                if donor_id is None:
+                    donor_id = isl.get("story_variant_donor")
+                break
+        if target_patch is not None:
+            break
+    if target_patch is None:
+        raise KeyError(f"Patch key {patch_key} not found in {islands_p}")
+
+    bx0, by0, bw, bh = [int(v) for v in target_patch["box_1x"]]
+    target_bbox = (bx0, by0, bw, bh)
+    is_native_4x = bool(
+        (target_isl and target_isl.get("native_4x"))
+        or (bw <= NATIVE_4X_BOX_W and bh <= NATIVE_4X_BOX_H)
+    )
+    in_path = Path(target_patch["input_path"])
+    ai_map = ai_outputs if ai_outputs is not None else load_ai_outputs_map(work_dir)
+
+    if is_native_4x:
+        full_1x_p = work_dir / f"map_{map_id:03d}_full_1x.png"
+        full_1x = np.array(Image.open(full_1x_p).convert("RGBA"), dtype=np.uint8) if full_1x_p.is_file() else None
+        # Re-read pristine 1x geometry (preserving the original island mask from `in_path`) for idempotency
+        with Image.open(in_path) as base_im:
+            orig_4x = np.array(base_im.convert("RGB").resize((bw * 4, bh * 4), Image.Resampling.NEAREST), dtype=np.uint8)
+        mask_4x = orig_4x.max(axis=2) > 4
+        if full_1x is not None:
+            base_4x = np.array(
+                Image.fromarray(full_1x[by0:by0 + bh, bx0:bx0 + bw, :3]).resize(
+                    (bw * 4, bh * 4), Image.Resampling.NEAREST
+                ),
+                dtype=np.uint8,
+            )
+            base_4x[~mask_4x] = 0
+        else:
+            base_4x = orig_4x
+
+        ov_rgb, ov_val = _composite_patch_overlap_4x(
+            map_id,
+            target_bbox,
+            work_dir,
+            existing_islands=islands,
+            ai_outputs=ai_map,
+            donor_id=donor_id,
+            preserve_existing=preserve_existing,
+            exclude_patch_keys={patch_key},
+            full_1x=full_1x,
+        )
+        eff_ov = ov_val & mask_4x
+        if eff_ov.any():
+            base_4x[eff_ov] = ov_rgb[eff_ov]
+        Image.fromarray(base_4x, "RGB").save(in_path)
+
+        # Also crop Stage-1 global anchor for this tile if Stage-1 master(s) have been generated
+        if target_isl and target_isl.get("global_anchors"):
+            ga_p = _crop_global_anchor_for_patch(
+                target_bbox, target_isl["global_anchors"], ai_map, full_1x, work_dir, patch_key
+            )
+            if ga_p is not None:
+                target_patch["global_anchor_path"] = str(ga_p)
+                target_patch["chained_overlap"] = bool(eff_ov.any())
+                islands_p.write_text(json.dumps(islands, indent=2), encoding="utf-8")
+        return in_path
+
+    canvas_2x, valid_2x = _build_chained_overlap_canvas_2x(
+        map_id,
+        work_dir,
+        donor_id=donor_id,
+        ai_outputs=ai_map,
+        existing_islands=islands,
+        preserve_existing=preserve_existing,
+        exclude_patch_keys={patch_key},
+        exclude_bbox_1x=target_bbox,
+    )
+    with Image.open(in_path) as base_im:
+        base_2x = np.array(base_im.convert("RGB").resize((bw * 2, bh * 2), Image.Resampling.NEAREST), dtype=np.uint8)
+
+    ov_rgb = canvas_2x[by0 * 2:(by0 + bh) * 2, bx0 * 2:(bx0 + bw) * 2]
+    ov_val = valid_2x[by0 * 2:(by0 + bh) * 2, bx0 * 2:(bx0 + bw) * 2] & (base_2x.max(axis=2) > 4)
+    if ov_val.any():
+        base_2x[ov_val] = ov_rgb[ov_val]
+    Image.fromarray(base_2x, "RGB").save(in_path)
+    return in_path
+
+
+def prepare_map_patches(
+    map_id: int,
+    scene_name: str,
+    work_dir: Path,
+    scenes,
+    events,
+    all_scripts,
+    chained: bool = False,
+    preserve_existing: bool = False,
+    *,
+    native_4x: bool = False,
+    style: str = "gongbi",
+    prompt_hint: str = "",
+) -> list[dict]:
     full_1x, sort_y_1x, tile_occ_1x = render_map_1x_and_sort_y(map_id)
     vis_1x = compute_camera_visible_mask_1x(map_id, tile_occ_1x, scenes, events, all_scripts)
 
@@ -1155,14 +1727,32 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
             f"(cov={donor_cov:.3f}, same={donor_same:.3f}, diff_px={int(diff_1x.sum())})"
         )
 
-    # Pillar 3: Export connected neighbor style anchor swatch (if available)
-    anchor_p = export_neighbor_style_anchor(map_id, work_dir, scenes, events, all_scripts)
+    # Pillar 3: Export connected neighbor style anchor swatch (only for legacy gongbi 2x mode;
+    # native-4x mode uses its own Stage-1 Global Coherence Master in the requested `--style`!)
+    anchor_p = (
+        None
+        if (native_4x or style != "gongbi")
+        else export_neighbor_style_anchor(map_id, work_dir, scenes, events, all_scripts)
+    )
     anchor_note = (
         f" Match the exact lighting, palette warmth, and brushstroke detail scale of connected neighbor map "
         f"reference {anchor_p.name}."
         if anchor_p is not None
         else ""
     )
+
+    chained_canvas_2x: np.ndarray | None = None
+    chained_valid_2x: np.ndarray | None = None
+    if chained:
+        prev_islands_p = work_dir / f"map_{map_id:03d}_islands.json"
+        prev_islands = json.loads(prev_islands_p.read_text(encoding="utf-8")) if prev_islands_p.is_file() else None
+        chained_canvas_2x, chained_valid_2x = _build_chained_overlap_canvas_2x(
+            map_id,
+            work_dir,
+            donor_id=donor_id,
+            existing_islands=prev_islands,
+            preserve_existing=preserve_existing,
+        )
 
     # Group visible map geometry into connected islands (dilated by 8px to bridge 1-tile gaps)
     lbl, n_isl = label(binary_dilation(vis_1x, iterations=8))
@@ -1198,7 +1788,39 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
         if not absorbed and cand["area"] >= 80:
             merged_islands.append(cand)
 
-    prompt = build_map_patch_prompt(scene_name, anchor_note=anchor_note)
+    box_w = NATIVE_4X_BOX_W if native_4x else BOX_W
+    box_h = NATIVE_4X_BOX_H if native_4x else BOX_H
+    ov_x = 48 if native_4x else 96
+    ov_y = 40 if native_4x else 80
+
+    prompt_global = build_map_patch_prompt(
+        scene_name, anchor_note=anchor_note, style=style, native_4x=True, stage="global", prompt_hint=prompt_hint
+    )
+    prompt = build_map_patch_prompt(
+        scene_name,
+        anchor_note=anchor_note,
+        style=style,
+        native_4x=native_4x,
+        stage="detail",
+        has_global_anchor=native_4x,
+        has_chained_overlap=False,
+        prompt_hint=prompt_hint,
+    )
+    prompt_chained = build_map_patch_prompt(
+        scene_name,
+        anchor_note=anchor_note,
+        style=style,
+        native_4x=native_4x,
+        stage="detail",
+        has_global_anchor=native_4x,
+        has_chained_overlap=True,
+        prompt_hint=prompt_hint,
+    )
+    chained_suffix = (
+        " CHAINED OUTPAINTING CONTINUITY: Any already-painted HD border overlap strip in the input is finalized — "
+        "preserve that overlap band faithfully and seamlessly continue its exact palette, brushwork, lighting, and "
+        "textures across the remaining pixelated region with zero visible seam."
+    )
     for isl_idx, isl_entry in enumerate(merged_islands, start=1):
         cids = isl_entry["cids"]
         ix0, iy0, ix1, cy1 = isl_entry["bbox"]
@@ -1206,51 +1828,121 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
         iw, ih = ix1 - ix0, iy1 - iy0
         isl_mask = np.isin(lbl, cids) & vis_1x
 
-        # Build patch grid of exact 688x384 boxes covering [ix0..ix1, iy0..iy1]
-        if iw <= BOX_W:
-            cx = (ix0 + ix1) // 2
-            xs_starts = [max(0, min(W - BOX_W, ((cx - BOX_W // 2) // 4) * 4))]
-        else:
-            nx = max(2, math.ceil((iw - 96) / (BOX_W - 96)))
-            xs_starts = sorted({max(0, min(W - BOX_W, (round(ix0 + k * (iw - BOX_W) / (nx - 1)) // 4) * 4)) for k in range(nx)})
+        # Zero-hole island mask + slight 2px context dilation inside `tile_occ_1x`
+        isl_ctx = binary_fill_holes(isl_mask) | (binary_dilation(isl_mask, iterations=2) & tile_occ_1x)
 
-        if ih <= BOX_H:
-            cy = (iy0 + iy1) // 2
-            ys_starts = [max(0, min(H - BOX_H, ((cy - BOX_H // 2) // 4) * 4))]
+        # Stage 1 (when native_4x=True): Global Coherence Master(s) at 1376x768 1x footprint
+        global_anchors: list[dict] = []
+        if native_4x:
+            if iw <= GLOBAL_ANCHOR_W:
+                cx = (ix0 + ix1) // 2
+                gxs = [max(0, min(W - GLOBAL_ANCHOR_W, ((cx - GLOBAL_ANCHOR_W // 2) // 4) * 4))]
+            else:
+                gnx = max(2, math.ceil((iw - 128) / (GLOBAL_ANCHOR_W - 128)))
+                gxs = sorted({
+                    max(0, min(W - GLOBAL_ANCHOR_W, (round(ix0 + k * (iw - GLOBAL_ANCHOR_W) / (gnx - 1)) // 4) * 4))
+                    for k in range(gnx)
+                })
+            if ih <= GLOBAL_ANCHOR_H:
+                cy = (iy0 + iy1) // 2
+                gys = [max(0, min(H - GLOBAL_ANCHOR_H, ((cy - GLOBAL_ANCHOR_H // 2) // 4) * 4))]
+            else:
+                gny = max(2, math.ceil((ih - 96) / (GLOBAL_ANCHOR_H - 96)))
+                gys = sorted({
+                    max(0, min(H - GLOBAL_ANCHOR_H, (round(iy0 + k * (ih - GLOBAL_ANCHOR_H) / (gny - 1)) // 4) * 4))
+                    for k in range(gny)
+                })
+            g_idx = 0
+            for gy0 in gys:
+                for gx0 in gxs:
+                    sub_gm = isl_ctx[gy0:gy0 + GLOBAL_ANCHOR_H, gx0:gx0 + GLOBAL_ANCHOR_W]
+                    if int(sub_gm.sum()) < 80:
+                        continue
+                    g_idx += 1
+                    gkey = f"map{map_id:03d}_isl{isl_idx}_global{g_idx:02d}"
+                    gcrop = full_1x[gy0:gy0 + GLOBAL_ANCHOR_H, gx0:gx0 + GLOBAL_ANCHOR_W].copy()
+                    gcrop[~sub_gm, :3] = 0
+                    gcrop[:, :, 3] = 255
+                    gin_path = work_dir / f"{gkey}_input_1376x768.png"
+                    Image.fromarray(gcrop[:, :, :3], "RGB").save(gin_path)
+                    global_anchors.append({
+                        "key": gkey,
+                        "box_1x": [gx0, gy0, GLOBAL_ANCHOR_W, GLOBAL_ANCHOR_H],
+                        "input_path": str(gin_path),
+                    })
+                    todo_items.append({
+                        "key": gkey,
+                        "kind": "map_global_anchor",
+                        "stage": 1,
+                        "style": style,
+                        "input_path": str(gin_path),
+                        "prompt": prompt_global,
+                    })
+
+        # Build patch grid of exact `box_w x box_h` boxes covering [ix0..ix1, iy0..iy1]
+        if iw <= box_w:
+            cx = (ix0 + ix1) // 2
+            xs_starts = [max(0, min(W - box_w, ((cx - box_w // 2) // 4) * 4))]
         else:
-            ny = max(2, math.ceil((ih - 80) / (BOX_H - 80)))
-            ys_starts = sorted({max(0, min(H - BOX_H, (round(iy0 + k * (ih - BOX_H) / (ny - 1)) // 4) * 4)) for k in range(ny)})
+            nx = max(2, math.ceil((iw - ov_x) / (box_w - ov_x)))
+            xs_starts = sorted({max(0, min(W - box_w, (round(ix0 + k * (iw - box_w) / (nx - 1)) // 4) * 4)) for k in range(nx)})
+
+        if ih <= box_h:
+            cy = (iy0 + iy1) // 2
+            ys_starts = [max(0, min(H - box_h, ((cy - box_h // 2) // 4) * 4))]
+        else:
+            ny = max(2, math.ceil((ih - ov_y) / (box_h - ov_y)))
+            ys_starts = sorted({max(0, min(H - box_h, (round(iy0 + k * (ih - box_h) / (ny - 1)) // 4) * 4)) for k in range(ny)})
 
         patches = []
         p_idx = 0
-        # Zero-hole island mask + slight 2px context dilation inside `tile_occ_1x`
-        isl_ctx = binary_fill_holes(isl_mask) | (binary_dilation(isl_mask, iterations=2) & tile_occ_1x)
         for by0 in ys_starts:
             for bx0 in xs_starts:
-                sub_m = isl_ctx[by0:by0 + BOX_H, bx0:bx0 + BOX_W]
+                sub_m = isl_ctx[by0:by0 + box_h, bx0:bx0 + box_w]
                 if int(sub_m.sum()) < 80:
                     continue
                 # When a story-variant donor covers this box 100% with zero changed pixels, skip redundant AI patch!
-                if donor_diff_mask is not None and not donor_diff_mask[by0:by0 + BOX_H, bx0:bx0 + BOX_W].any():
+                if donor_diff_mask is not None and not donor_diff_mask[by0:by0 + box_h, bx0:bx0 + box_w].any():
                     continue
                 p_idx += 1
                 pkey = f"map{map_id:03d}_isl{isl_idx}_p{p_idx:02d}"
-                crop = full_1x[by0:by0 + BOX_H, bx0:bx0 + BOX_W].copy()
+                crop = full_1x[by0:by0 + box_h, bx0:bx0 + box_w].copy()
                 crop[~sub_m, :3] = 0
                 crop[:, :, 3] = 255
                 in_path = work_dir / f"{pkey}_input_1376x768.png"
-                Image.fromarray(crop[:, :, :3]).resize((1376, 768), Image.Resampling.NEAREST).save(in_path)
+                up_in = np.array(
+                    Image.fromarray(crop[:, :, :3]).resize((1376, 768), Image.Resampling.NEAREST),
+                    dtype=np.uint8,
+                )
+                has_chained_overlap = False
+                if chained and not native_4x and chained_canvas_2x is not None and chained_valid_2x is not None:
+                    sub_m_2x = np.repeat(np.repeat(sub_m, 2, axis=0), 2, axis=1)
+                    ov_val = chained_valid_2x[by0 * 2:(by0 + box_h) * 2, bx0 * 2:(bx0 + box_w) * 2] & sub_m_2x
+                    if int(ov_val.sum()) >= 256:
+                        up_in[ov_val] = chained_canvas_2x[by0 * 2:(by0 + box_h) * 2, bx0 * 2:(bx0 + box_w) * 2][ov_val]
+                        has_chained_overlap = True
+                Image.fromarray(up_in, "RGB").save(in_path)
 
                 patches.append({
                     "key": pkey,
-                    "box_1x": [bx0, by0, BOX_W, BOX_H],
+                    "box_1x": [bx0, by0, box_w, box_h],
                     "input_path": str(in_path),
+                    "chained_overlap": has_chained_overlap,
+                    "native_4x": bool(native_4x),
                 })
+                if native_4x:
+                    item_prompt = prompt_chained if (chained and p_idx > 1) else prompt
+                else:
+                    item_prompt = prompt + (chained_suffix if has_chained_overlap else "")
                 item = {
                     "key": pkey,
                     "kind": "map_patch",
+                    "stage": 2 if native_4x else 1,
+                    "style": style,
+                    "native_4x": bool(native_4x),
                     "input_path": str(in_path),
-                    "prompt": prompt,
+                    "prompt": item_prompt,
+                    "chained": bool(chained),
                 }
                 if anchor_p is not None:
                     item["style_anchor_path"] = str(anchor_p)
@@ -1260,10 +1952,17 @@ def prepare_map_patches(map_id: int, scene_name: str, work_dir: Path, scenes, ev
             "island_id": isl_idx,
             "cids": cids,
             "bbox_1x": [ix0, iy0, iw, ih],
+            "native_4x": bool(native_4x),
+            "style": style,
+            "global_anchors": global_anchors,
             "patches": patches,
             "story_variant_donor": donor_id,
+            "chained": bool(chained),
         })
-        print(f"  [Map {map_id:03d}] Island {isl_idx}: bbox=({ix0},{iy0},{iw}x{ih}) -> {len(patches)} patch(es)")
+        print(
+            f"  [Map {map_id:03d}] Island {isl_idx}: bbox=({ix0},{iy0},{iw}x{ih}) -> "
+            f"{len(global_anchors)} global + {len(patches)} patch(es) (native_4x={native_4x}, style={style})"
+        )
 
     (work_dir / f"map_{map_id:03d}_islands.json").write_text(json.dumps(islands_meta, indent=2))
     return todo_items
@@ -1833,6 +2532,8 @@ def bake_map_hd(
     ai_map: dict[str, Path],
     verify: bool = True,
     out_dir: Path | None = None,
+    mask_only: bool = True,
+    strict_qc: bool = False,
 ):
     work_dir = resolve_work_or_asset_path(work_dir)
     if out_dir is None:
@@ -1966,6 +2667,7 @@ def bake_map_hd(
             if drop_indices:
                 active_patches = [p for i, p in enumerate(active_patches) if i not in drop_indices]
 
+        any_native_4x = bool(isl.get("native_4x"))
         for pinfo in active_patches:
             pkey = pinfo["key"]
             ai_p = ai_map.get(pkey)
@@ -1977,17 +2679,36 @@ def bake_map_hd(
 
             ref_crop_1x = full_1x[by0:by0 + bh, bx0:bx0 + bw, :3].copy()
             ref_crop_1x[~isl_ctx_full[by0:by0 + bh, bx0:bx0 + bw]] = 0
-            ref_2x = np.array(Image.fromarray(ref_crop_1x).resize((1376, 768), Image.Resampling.NEAREST))
 
             ai_im = Image.open(ai_p).convert("RGB")
-            if ai_im.size != (1376, 768):
-                ai_im = ai_im.resize((1376, 768), Image.Resampling.LANCZOS)
-            ai_2x = np.array(ai_im)
-
-            dx2, dy2 = register_translation_2d(ref_2x, ai_2x, max_shift=10)
-            ai_2x_reg = shift_image_rgb(ai_2x, dx2, dy2, fill=(0, 0, 0))
-            im_4x = Image.fromarray(ai_2x_reg).resize((bw * 4, bh * 4), Image.Resampling.LANCZOS)
-            patch_rgb = np.array(im_4x).astype(np.float32)
+            # Auto-detect native-4x AI outputs (344x192 -> 1344x756/1376x768, 688x384 -> 2K 2752x1536,
+            # or 1376x768 -> 4K 5504x3072) and register directly at 4x without downscaling through 2x!
+            is_native_4x = bool(
+                pinfo.get("native_4x")
+                or (ai_im.width >= bw * 3 and ai_im.height >= bh * 3)
+            )
+            if is_native_4x:
+                any_native_4x = True
+                target_4x = (bw * 4, bh * 4)
+                ref_4x = np.array(Image.fromarray(ref_crop_1x).resize(target_4x, Image.Resampling.NEAREST))
+                if ai_im.size != target_4x:
+                    ai_im = ai_im.resize(target_4x, Image.Resampling.LANCZOS)
+                ai_4x = np.array(ai_im)
+                dx_reg, dy_reg = register_translation_2d(ref_4x, ai_4x, max_shift=16)
+                ai_4x_reg = shift_image_rgb(ai_4x, dx_reg, dy_reg, fill=(0, 0, 0))
+                patch_rgb = ai_4x_reg.astype(np.float32)
+                reg_tag = f"shift_4x=({dx_reg:+d},{dy_reg:+d})"
+            else:
+                target_2x = (bw * 2, bh * 2)
+                ref_2x = np.array(Image.fromarray(ref_crop_1x).resize(target_2x, Image.Resampling.NEAREST))
+                if ai_im.size != target_2x:
+                    ai_im = ai_im.resize(target_2x, Image.Resampling.LANCZOS)
+                ai_2x = np.array(ai_im)
+                dx_reg, dy_reg = register_translation_2d(ref_2x, ai_2x, max_shift=10)
+                ai_2x_reg = shift_image_rgb(ai_2x, dx_reg, dy_reg, fill=(0, 0, 0))
+                im_4x = Image.fromarray(ai_2x_reg).resize((bw * 4, bh * 4), Image.Resampling.LANCZOS)
+                patch_rgb = np.array(im_4x).astype(np.float32)
+                reg_tag = f"shift_2x=({dx_reg:+d},{dy_reg:+d})"
 
             # Intersection of this patch `[bx0..bx0+bw, by0..by0+bh]` with island `[ix0..ix0+iw, iy0..iy0+ih]`
             ox0 = max(ix0, bx0)
@@ -2016,7 +2737,7 @@ def bake_map_hd(
             if not prev_has_sub.any():
                 acc_rgb[py0_i:py1_i, px0_i:px1_i] = sub_patch
                 has_pix_1x[y0_i:y1_i, x0_i:x1_i] |= valid_sub_1x & non_black_cur_1x
-                print(f"  [Patch] {pkey}: shift_2x=({dx2:+d},{dy2:+d}) [anchor]")
+                print(f"  [Patch] {pkey}: {reg_tag} [anchor]")
                 continue
 
             prev_4x = acc_rgb[py0_i:py1_i, px0_i:px1_i]
@@ -2066,7 +2787,7 @@ def bake_map_hd(
                 prev_4x * (1.0 - w_seam_4x[:, :, None]) + sub_patch * w_seam_4x[:, :, None]
             )
             has_pix_1x[y0_i:y1_i, x0_i:x1_i] |= valid_sub_1x & non_black_cur_1x
-            print(f"  [Patch] {pkey}: shift_2x=({dx2:+d},{dy2:+d}) [seam-cut]")
+            print(f"  [Patch] {pkey}: {reg_tag} [seam-cut]")
 
         isl_rgb_4x = np.clip(np.round(acc_rgb), 0, 255).astype(np.uint8)
         ref_isl_1x = full_1x[iy0:iy0 + ih, ix0:ix0 + iw, :3]
@@ -2075,7 +2796,11 @@ def bake_map_hd(
         if active_patches:
             cal_mask_1x = isl_valid_1x & has_pix_1x if (donor_id is not None and not has_pix_1x.all()) else isl_valid_1x
             isl_rgb_4x, cal_stats = calibrate_hd_island_to_canonical_1x(
-                isl_rgb_4x, isl_alpha_4x, ref_isl_1x, cal_mask_1x
+                isl_rgb_4x,
+                isl_alpha_4x,
+                ref_isl_1x,
+                cal_mask_1x,
+                preserve_native_detail=any_native_4x,
             )
             print(f"  [Calibrate] Map {map_id:03d} isl{isl_id}: {cal_stats}")
 
@@ -2379,7 +3104,14 @@ def bake_map_hd(
                 })
 
     _bake_write_occluders_and_meta(
-        map_id, out_dir, exported_rooms, occluder_strips_rgba, occluder_strips_info, verify=verify
+        map_id,
+        out_dir,
+        exported_rooms,
+        occluder_strips_rgba,
+        occluder_strips_info,
+        verify=verify,
+        mask_only=mask_only,
+        strict_qc=strict_qc,
     )
 
 
@@ -2797,31 +3529,37 @@ def _bake_write_occluders_and_meta(
     occluder_strips_rgba: list[np.ndarray],
     occluder_strips_info: list[dict],
     verify: bool,
+    mask_only: bool = True,
+    strict_qc: bool = False,
 ):
     page_files, strips_meta, page_dims = pack_spatial_occluder_pages(
-        occluder_strips_rgba, occluder_strips_info, out_dir
+        occluder_strips_rgba, occluder_strips_info, out_dir, mask_only=mask_only
     )
+    occ_out: dict = {
+        "pages": page_files,
+        "strips": strips_meta,
+    }
+    if mask_only:
+        occ_out["maskOnly"] = True
     meta_out = {
         "mapId": map_id,
         "scale": 4,
         "rooms": exported_rooms,
-        "occluders": {
-            "pages": page_files,
-            "strips": strips_meta,
-        },
+        "occluders": occ_out,
     }
     keep_files = {r["file"] for r in exported_rooms} | set(page_files)
     for stale_wp in out_dir.glob("isl*_4x.webp"):
         if stale_wp.name not in keep_files:
             stale_wp.unlink()
-    (out_dir / "meta.json").write_text(json.dumps(meta_out, separators=(",", ":")))
+    atomic_write_json(out_dir / "meta.json", meta_out, compact=True)
     max_dim = max((max(w, h) for w, h in page_dims), default=0)
     print(
         f"  [Map {map_id:03d}] Exported {len(exported_rooms)} HD chunk(s) + "
-        f"{len(strips_meta)} occluders across {len(page_files)} spatial page(s) (max {max_dim}px)"
+        f"{len(strips_meta)} occluders across {len(page_files)} spatial page(s) "
+        f"(max {max_dim}px, maskOnly={mask_only})"
     )
     if verify:
-        verify_map(map_id, out_dir=out_dir)
+        verify_map(map_id, out_dir=out_dir, strict_qc=strict_qc)
 
 
 def verify_map(
@@ -2831,6 +3569,7 @@ def verify_map(
     all_scripts=None,
     out_dir: Path | None = None,
     check_photometric: bool = True,
+    strict_qc: bool = False,
 ) -> dict:
     """Hard-gate verification of an HD map pack:
     1) Asserts 0 interior `alpha <= 200` holes across every chunk WebP in `maps_hd/map_<ID>/`.
@@ -3037,7 +3776,34 @@ def verify_map(
                     f"Contrast Lstd_ratio={lstd_ratio:.2f} out of bounds [0.72, 1.45] (ref_std={ref_std:.2f}, hd_std={hd_std:.2f})"
                 )
 
-    if hole_failures or occ_failures or photo_failures or block_failures or page_dim_failures:
+    # 6 & 7. Extended QC diagnostics / strict gates: chunk seam discontinuity & cutscene/camera envelope
+    assets_root = SITE / "assets"
+    seam_report = audit_map_seams(map_id, assets_root=assets_root, map_dir=out_dir)
+    cam_report = audit_map_camera_bounds(
+        map_id,
+        assets_root=assets_root,
+        map_dir=out_dir,
+        scenes=scenes,
+        events=events,
+        all_scripts=all_scripts,
+    )
+    strict_failures = []
+    if strict_qc:
+        if not seam_report.get("passed", True):
+            worst_s = seam_report.get("worst_boundary") or {}
+            strict_failures.append(
+                f"Map seam discontinuity ({len(seam_report.get('seam_warnings', []))} boundary warning(s), "
+                f"max ratio={seam_report.get('max_seam_ratio')}, excess={seam_report.get('max_seam_excess')}, "
+                f"worst={worst_s.get('rooms')})"
+            )
+        if not cam_report.get("passed", True):
+            oob = cam_report.get("out_of_bounds_events") or []
+            worst_c = ", ".join(f"{e['source']}({e['uncovered_px']}px)" for e in oob[:4])
+            strict_failures.append(
+                f"Camera-pan/cutscene envelope out-of-bounds ({len(oob)} viewport(s)): {worst_c}"
+            )
+
+    if hole_failures or occ_failures or photo_failures or block_failures or page_dim_failures or strict_failures:
         occ_failures.sort(reverse=True)
         block_failures.sort(reverse=True)
         msg_lines = [f"[VERIFY FAILED] Map {map_id:03d}:"]
@@ -3057,6 +3823,8 @@ def verify_map(
         if block_failures:
             worst_b = ", ".join(f"({bx},{by}) MAE={m:.1f}" for m, bx, by in block_failures[:6])
             msg_lines.append(f"  Anti-hallucination block failures (>42.0): {worst_b}")
+        if strict_failures:
+            msg_lines.append("  Strict QC gates: " + "; ".join(strict_failures))
         err_msg = "\n".join(msg_lines)
         print(err_msg)
         raise RuntimeError(err_msg)
@@ -3067,9 +3835,13 @@ def verify_map(
         if photo_metrics
         else ""
     )
+    seam_tag = "PASS" if seam_report.get("passed", True) else f"WARN({len(seam_report.get('seam_warnings', []))})"
+    cam_tag = "PASS" if cam_report.get("passed", True) else f"WARN({len(cam_report.get('out_of_bounds_events', []))})"
     print(
         f"  [Verify PASS] Map {map_id:03d}: {len(chunk_files)} chunk(s) 0 holes | "
-        f"{len(test_spots)} reachable spots swept (max_FN={max_fn}<=16, max_FP={max_fp}<=16){pm_str}"
+        f"{len(test_spots)} reachable spots swept (max_FN={max_fn}<=16, max_FP={max_fp}<=16){pm_str} | "
+        f"seams={seam_tag} (ratio={seam_report.get('max_seam_ratio', 0):.2f}) | "
+        f"camera={cam_tag} ({cam_report.get('viewports_checked', 0)} vp)"
     )
     return {
         "map_id": map_id,
@@ -3078,6 +3850,8 @@ def verify_map(
         "max_fn": max_fn,
         "max_fp": max_fp,
         **photo_metrics,
+        "seams": seam_report,
+        "camera_bounds": cam_report,
     }
 
 
@@ -3156,7 +3930,7 @@ def extract_sprite_or_portrait_cell(
                 shifted[y0_d:y1_d, x0_d:x1_d] = out[y0_s:y1_s, x0_s:x1_s]
                 out = shifted
 
-    return extrude_rgb_voronoi(out, iters=5)
+    return voronoi_alpha_bleed(out, radius=2)
 
 
 def prepare_sprite_sheets(scene_id: int, todo_mgos: list[int], mgo_char_hint: dict[int, bool], work_dir: Path) -> list[dict]:
@@ -3408,7 +4182,7 @@ def bake_sprites_hd(work_dir: Path, ai_map: dict[str, Path]):
                 continue
             if fi in fdict:
                 atlas_4x[sy * 4:(sy + sh) * 4, sx * 4:(sx + sw) * 4] = fdict[fi]
-        Image.fromarray(atlas_4x).save(p4, "WEBP", lossless=True, method=4)
+        Image.fromarray(atlas_4x).save(p4, "WEBP", lossless=True, exact=True, method=4)
         shadow_frames = [
             1 if (sw > 0 and sh > 0 and fi in extracted[mid] and extracted[mid][fi][1]) else 0
             for fi, (_, _, sw, sh) in enumerate(meta["frames"])
@@ -3428,8 +4202,9 @@ def prepare_portrait_sheets(scene_id: int, todo_rgms: list[int], work_dir: Path)
         return []
     CW, CH = 1376, 768
     BG = (22, 30, 36, 255)
-    rgm_meta = json.loads((GFX / "ui" / "rgm.json").read_text())["frames"]
-    rgm1 = Image.open(GFX / "ui" / "rgm_1x.webp").convert("RGBA")
+    ui_dir = GFX / "ui"
+    rgm_doc = json.loads((ui_dir / "rgm.json").read_text(encoding="utf-8"))
+    rgm_meta = rgm_doc["frames"]
 
     sheets_meta = []
     todo_items = []
@@ -3449,7 +4224,10 @@ def prepare_portrait_sheets(scene_id: int, todo_rgms: list[int], work_dir: Path)
         placements = []
         for slot, pid in enumerate(pids):
             sx, sy, sw, sh = rgm_meta[pid]
-            crop = rgm1.crop((sx, sy, sx + sw, sy + sh))
+            crop = load_ui_frame(ui_dir, "rgm", pid, tier="1x", meta=rgm_doc)
+            if crop is None:
+                continue
+            sw, sh = crop.size
             scale = 3
             while (sw * scale > cell_w - 20 or sh * scale > cell_h - 20) and scale > 1:
                 scale -= 1
@@ -3495,11 +4273,12 @@ def bake_portraits_hd(work_dir: Path, ai_map: dict[str, Path]):
     if not list_p.exists():
         return
     sheet_names = json.loads(list_p.read_text())
-    rgm1_full = np.array(Image.open(GFX / "ui" / "rgm_1x.webp").convert("RGBA"))
-    p4 = GFX / "ui" / "rgm_4x.webp"
-    rgm4_full = np.array(Image.open(p4).convert("RGBA"))
+    ui_dir = GFX / "ui"
+    rgm_doc = json.loads((ui_dir / "rgm.json").read_text(encoding="utf-8"))
+    split_mode = is_split_atlas(ui_dir, "rgm", meta=rgm_doc)
     done_set = get_done_rgm_set()
     updated = []
+    pending_mono: list[tuple[int, Image.Image]] = []
 
     for sname in sheet_names:
         ai_p = ai_map.get(sname)
@@ -3515,7 +4294,11 @@ def bake_portraits_hd(work_dir: Path, ai_map: dict[str, Path]):
             pid = pl["portrait_id"]
             sx, sy, sw, sh = pl["orig_rect"]
             px, py, pw, ph = pl["paste_box"]
-            ref_1x = rgm1_full[sy:sy + sh, sx:sx + sw]
+            ref_im = load_ui_frame(ui_dir, "rgm", pid, tier="1x", meta=rgm_doc)
+            if ref_im is None:
+                continue
+            ref_1x = np.array(ref_im, dtype=np.uint8)
+            sw, sh = ref_im.size
 
             sub_ai = Image.fromarray(arr_ai[py:py + ph, px:px + pw]).resize(
                 (sw * 4, sh * 4), Image.Resampling.LANCZOS
@@ -3525,14 +4308,39 @@ def bake_portraits_hd(work_dir: Path, ai_map: dict[str, Path]):
                 np.array(sub_ai), ref_1x, sw * 4, sh * 4,
                 expected_bg=(22, 30, 36), is_prop=False, is_portrait=True
             )
-            rgm4_full[sy * 4:(sy + sh) * 4, sx * 4:(sx + sw) * 4] = rgba_4x
+            rgba_4x = voronoi_alpha_bleed(rgba_4x, radius=2)
+            portrait_im = Image.fromarray(rgba_4x, "RGBA")
+            if split_mode:
+                save_ui_frame(
+                    ui_dir,
+                    "rgm",
+                    pid,
+                    portrait_im,
+                    tier="4x",
+                    meta=rgm_doc,
+                    lossless=True,
+                    quality=94,
+                )
+            else:
+                pending_mono.append((pid, portrait_im))
             done_set.add(pid)
             updated.append(pid)
 
+    if pending_mono:
+        save_ui_frames(
+            ui_dir,
+            "rgm",
+            pending_mono,
+            tier="4x",
+            meta=rgm_doc,
+            lossless=False,
+            quality=94,
+        )
+
     if updated:
-        Image.fromarray(rgm4_full).save(p4, "WEBP", quality=94, alpha_quality=100, exact=True, method=4)
         save_done_rgm_set(done_set)
-        print(f"  [RGM] Spliced {len(updated)} HD portraits into rgm_4x.webp: {sorted(updated)}")
+        target_desc = "ui/rgm/rgm_XXX_4x.webp" if split_mode else "rgm_4x.webp"
+        print(f"  [RGM] Saved {len(updated)} HD portraits to {target_desc}: {sorted(updated)}")
 
 
 def bump_asset_version(tag: str):
@@ -3581,7 +4389,36 @@ def cmd_status():
         print(f"  Scene {sid:3d} (Map {mid:3d}) {name:24s} -> map_todo={tm}, mgo_todo={n_mgo}, rgm_todo={n_rgm}")
 
 
-def cmd_prepare(scene_id: int, work_dir: Path):
+DEFAULT_RECIPES_PATH = Path(__file__).resolve().parent / "map_remaster_recipes.yaml"
+
+
+def load_map_remaster_recipe(map_id: int, recipe_path: Path | None = None) -> dict:
+    """Load merged defaults + per-map recipe from `tools/map_remaster_recipes.yaml`."""
+    rp = Path(recipe_path) if recipe_path is not None else DEFAULT_RECIPES_PATH
+    if not rp.is_file():
+        return {}
+    raw = yaml.safe_load(rp.read_text(encoding="utf-8")) or {}
+    merged = dict(raw.get("defaults") or {})
+    maps_tbl = raw.get("maps") or {}
+    entry = maps_tbl.get(map_id) or maps_tbl.get(str(map_id)) or maps_tbl.get(f"map_{map_id:03d}") or {}
+    if isinstance(entry, dict):
+        merged.update(entry)
+    return merged
+
+
+def cmd_prepare(
+    scene_id: int,
+    work_dir: Path,
+    chained: bool = False,
+    preserve_existing: bool = False,
+    *,
+    native_4x: bool = False,
+    style: str = "gongbi",
+    force_map: bool = False,
+    prompt_hint: str = "",
+    from_recipe: bool = False,
+    recipe_path: Path | None = None,
+):
     work_dir.mkdir(parents=True, exist_ok=True)
     for stale in ("sprite_sheets_list.json", "portrait_sheets_list.json"):
         sp = work_dir / stale
@@ -3589,12 +4426,44 @@ def cmd_prepare(scene_id: int, work_dir: Path):
             sp.unlink()
     scenes, events, all_scripts = load_game_tables()
     sc, todo_map, todo_mgos, mgo_char_hint, todo_rgms = collect_scene_requirements(scene_id, scenes, events, all_scripts)
-    print(f"=== Preparing Scene {scene_id}: {sc['name']} (Map {sc['map_id']}) ===")
+    if from_recipe or recipe_path is not None:
+        rec = load_map_remaster_recipe(int(sc["map_id"]), recipe_path=recipe_path)
+        if rec:
+            if not chained and rec.get("chained"):
+                chained = True
+            if not native_4x and rec.get("native_4x"):
+                native_4x = True
+            if not force_map and rec.get("force_map"):
+                force_map = True
+            if style == "gongbi" and rec.get("style"):
+                style = str(rec["style"])
+            if not prompt_hint and rec.get("prompt_hint"):
+                prompt_hint = str(rec["prompt_hint"])
+    if force_map:
+        todo_map = True
+    print(
+        f"=== Preparing Scene {scene_id}: {sc['name']} (Map {sc['map_id']}, "
+        f"chained={chained}, preserve_existing={preserve_existing}, native_4x={native_4x}, style={style}) ==="
+    )
     print(f"  todo_map={todo_map}, todo_mgos={todo_mgos}, todo_rgms={todo_rgms}")
 
     todo_all = []
     if todo_map:
-        todo_all.extend(prepare_map_patches(sc["map_id"], sc["name"], work_dir, scenes, events, all_scripts))
+        todo_all.extend(
+            prepare_map_patches(
+                sc["map_id"],
+                sc["name"],
+                work_dir,
+                scenes,
+                events,
+                all_scripts,
+                chained=chained,
+                preserve_existing=preserve_existing,
+                native_4x=native_4x,
+                style=style,
+                prompt_hint=prompt_hint,
+            )
+        )
     if todo_mgos:
         todo_all.extend(prepare_sprite_sheets(scene_id, todo_mgos, mgo_char_hint, work_dir))
     if todo_rgms:
@@ -3605,11 +4474,51 @@ def cmd_prepare(scene_id: int, work_dir: Path):
         "scene_name": sc["name"],
         "map_id": sc["map_id"],
         "todo_map": todo_map,
+        "chained": bool(chained),
+        "preserve_existing": bool(preserve_existing),
+        "native_4x": bool(native_4x),
+        "style": style,
         "todo_count": len(todo_all),
         "items": todo_all,
     }
     (work_dir / "manifest_todo.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     print(f"=== Prepared {len(todo_all)} AI generation task(s) -> {work_dir / 'manifest_todo.json'} ===")
+
+
+def cmd_prepare_chained_patch(
+    scene_id: int | None,
+    patch_key: str,
+    work_dir: Path,
+    *,
+    map_id: int | None = None,
+    preserve_existing: bool = False,
+) -> Path:
+    work_dir = resolve_work_or_asset_path(work_dir)
+    if map_id is None:
+        if scene_id is None:
+            raise SystemExit("Must pass --scene <N> or --map <ID> to prepare-chained-patch")
+        manifest_p = work_dir / "manifest_todo.json"
+        if manifest_p.is_file():
+            mf = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if int(mf.get("scene_id", -1)) == int(scene_id) and mf.get("map_id") is not None:
+                map_id = int(mf["map_id"])
+        if map_id is None:
+            scenes, _, _ = load_game_tables()
+            sc = next((s for s in scenes if int(s["id"]) == int(scene_id)), None)
+            if sc is None:
+                raise SystemExit(f"Unknown scene_id: {scene_id}")
+            map_id = int(sc["map_id"])
+    out_p = prepare_chained_map_patch(
+        map_id,
+        patch_key,
+        work_dir,
+        preserve_existing=preserve_existing,
+    )
+    print(
+        f"=== Prepared chained patch {patch_key} (Map {map_id:03d}, "
+        f"preserve_existing={preserve_existing}) -> {out_p} ==="
+    )
+    return out_p
 
 
 def load_ai_outputs_map(work_dir: Path) -> dict[str, Path]:
@@ -3620,7 +4529,7 @@ def load_ai_outputs_map(work_dir: Path) -> dict[str, Path]:
     return {k: resolve_work_or_asset_path(v, work_dir) for k, v in ai_outputs.items()}
 
 
-def cmd_bake(scene_id: int, work_dir: Path):
+def cmd_bake(scene_id: int, work_dir: Path, strict_qc: bool = False):
     work_dir = resolve_work_or_asset_path(work_dir)
     manifest = json.loads((work_dir / "manifest_todo.json").read_text())
     if manifest["todo_count"] == 0 and not manifest.get("todo_map"):
@@ -3629,7 +4538,7 @@ def cmd_bake(scene_id: int, work_dir: Path):
     ai_map = load_ai_outputs_map(work_dir)
 
     if manifest["todo_map"]:
-        bake_map_hd(manifest["map_id"], work_dir, ai_map, verify=True)
+        bake_map_hd(manifest["map_id"], work_dir, ai_map, verify=True, strict_qc=strict_qc)
     bake_sprites_hd(work_dir, ai_map)
     bake_portraits_hd(work_dir, ai_map)
     bump_asset_version(f"sc{scene_id:03d}")
@@ -3722,7 +4631,11 @@ def calibrate_existing_map_in_place(
                 grad_cnt += n_m
 
     cur_grad = (grad_sum / grad_cnt) if grad_cnt > 0 else CANONICAL_LAB_TARGET_GRAD_4X
-    k_detail = float(np.clip((CANONICAL_LAB_TARGET_GRAD_4X / max(cur_grad, 0.8)) ** 0.65, 0.72, 1.55))
+    if preserve_native_detail:
+        # Native-4x patches already have true 4x pixel sharpness; never soften them down toward 2x blur.
+        k_detail = 1.0
+    else:
+        k_detail = float(np.clip((CANONICAL_LAB_TARGET_GRAD_4X / max(cur_grad, 0.8)) ** 0.65, 0.72, 1.55))
 
     # Pass 3: Calibrate every chunk with seamless 2px-1x (8px-4x) neighbor halos + optional story-variant inheritance
     donor_1x_full = render_map_1x_and_sort_y(donor_id)[0] if donor_id is not None else None
@@ -3992,12 +4905,12 @@ def cmd_calibrate_all_maps(no_bump: bool = False):
     )
 
 
-def cmd_verify_map(map_id: int):
-    print(f"=== Verifying HD Map {map_id:03d} ===")
-    verify_map(map_id)
+def cmd_verify_map(map_id: int, strict_qc: bool = False):
+    print(f"=== Verifying HD Map {map_id:03d} (strict_qc={strict_qc}) ===")
+    verify_map(map_id, strict_qc=strict_qc)
 
 
-def cmd_rebake_map(map_id: int, work_dir: Path):
+def cmd_rebake_map(map_id: int, work_dir: Path, strict_qc: bool = False):
     work_dir = resolve_work_or_asset_path(work_dir)
     print(f"=== Rebaking HD Map {map_id:03d} (work_dir={work_dir}) ===")
     scenes, events, all_scripts = load_game_tables()
@@ -4010,7 +4923,7 @@ def cmd_rebake_map(map_id: int, work_dir: Path):
     Image.fromarray(full_1x).save(work_dir / f"map_{map_id:03d}_full_1x.png")
 
     ai_map = load_ai_outputs_map(work_dir)
-    bake_map_hd(map_id, work_dir, ai_map, verify=True)
+    bake_map_hd(map_id, work_dir, ai_map, verify=True, strict_qc=strict_qc)
     print(f"=== Map {map_id:03d} Rebake + Verify Complete! ===")
 
 
@@ -4324,18 +5237,72 @@ def main():
     p_prep = sub.add_parser("prepare")
     p_prep.add_argument("--scene", type=int, required=True)
     p_prep.add_argument("--work-dir", type=Path, required=True)
+    p_prep.add_argument("--chained", action="store_true", help="Pre-seed overlap bands from already-generated HD neighbors")
+    p_prep.add_argument(
+        "--preserve-existing",
+        action="store_true",
+        help="With --chained, also seed overlap from existing maps_hd/map_<id>/ chunks",
+    )
+    p_prep.add_argument(
+        "--native-4x",
+        action="store_true",
+        help="2-stage native-4x map mode: Stage-1 1376x768 global anchor + Stage-2 344x192->1376x768 tiles",
+    )
+    p_prep.add_argument(
+        "--style",
+        type=str,
+        choices=MAP_STYLE_PRESETS,
+        default="gongbi",
+        help="Map remaster art style preset (hybrid=Style D+, stylized=Style D, prerendered=Style C, gongbi=legacy)",
+    )
+    p_prep.add_argument(
+        "--force-map",
+        action="store_true",
+        help="Prepare map patches even if maps_hd/map_<id>/ already exists",
+    )
+    p_prep.add_argument(
+        "--prompt-hint",
+        type=str,
+        default="",
+        help="Optional scene-specific material/biome hint appended to map prompts (e.g. murky harbor water semantics)",
+    )
+    p_prep.add_argument(
+        "--from-recipe",
+        action="store_true",
+        help="Load deterministic style, native-4x, chained, and prompt_hint settings from tools/map_remaster_recipes.yaml",
+    )
+    p_prep.add_argument(
+        "--recipe",
+        type=Path,
+        default=None,
+        help="Path to a custom map remaster recipe YAML (implies --from-recipe)",
+    )
+
+    p_cpat = sub.add_parser("prepare-chained-patch")
+    p_cpat.add_argument("--scene", type=int, default=None, help="Scene ID (resolved to map_id)")
+    p_cpat.add_argument("--map", "--map-id", dest="map", type=int, default=None, help="Map ID (alternative to --scene)")
+    p_cpat.add_argument("--patch", type=str, required=True, help="Target patch key (e.g. map001_isl1_p02)")
+    p_cpat.add_argument("--work-dir", type=Path, required=True)
+    p_cpat.add_argument(
+        "--preserve-existing",
+        action="store_true",
+        help="Also seed overlap from existing maps_hd/map_<id>/ chunks (excluding target patch bbox)",
+    )
 
     p_bake = sub.add_parser("bake")
     p_bake.add_argument("--scene", type=int, required=True)
     p_bake.add_argument("--work-dir", type=Path, required=True)
+    p_bake.add_argument("--strict-qc", action="store_true", help="Fail verify-map on seam discontinuity or camera OOB")
 
     p_ver = sub.add_parser("verify-map")
     p_ver.add_argument("--map", "--map-id", dest="map", type=int, required=True)
+    p_ver.add_argument("--strict-qc", action="store_true", help="Fail verify-map on seam discontinuity or camera OOB")
 
     p_rebake = sub.add_parser("rebake-map")
     p_rebake.add_argument("--map", "--map-id", dest="map", type=int, required=True)
     p_rebake.add_argument("--work-dir", type=Path, required=True)
     p_rebake.add_argument("--no-bump", action="store_true")
+    p_rebake.add_argument("--strict-qc", action="store_true", help="Fail verify-map on seam discontinuity or camera OOB")
 
     p_cutout = sub.add_parser("prepare-cutout-patches")
     p_cutout.add_argument("--map", "--map-id", dest="map", type=int, required=True)
@@ -4361,13 +5328,32 @@ def main():
     if args.cmd == "status":
         cmd_status()
     elif args.cmd == "prepare":
-        cmd_prepare(args.scene, resolve_work_or_asset_path(args.work_dir))
+        cmd_prepare(
+            args.scene,
+            resolve_work_or_asset_path(args.work_dir),
+            chained=args.chained,
+            preserve_existing=args.preserve_existing,
+            native_4x=args.native_4x,
+            style=args.style,
+            force_map=args.force_map,
+            prompt_hint=args.prompt_hint,
+            from_recipe=args.from_recipe,
+            recipe_path=args.recipe,
+        )
+    elif args.cmd == "prepare-chained-patch":
+        cmd_prepare_chained_patch(
+            args.scene,
+            args.patch,
+            args.work_dir,
+            map_id=args.map,
+            preserve_existing=args.preserve_existing,
+        )
     elif args.cmd == "bake":
-        cmd_bake(args.scene, args.work_dir)
+        cmd_bake(args.scene, args.work_dir, strict_qc=args.strict_qc)
     elif args.cmd == "verify-map":
-        cmd_verify_map(args.map)
+        cmd_verify_map(args.map, strict_qc=args.strict_qc)
     elif args.cmd == "rebake-map":
-        cmd_rebake_map(args.map, args.work_dir)
+        cmd_rebake_map(args.map, args.work_dir, strict_qc=args.strict_qc)
     elif args.cmd == "prepare-cutout-patches":
         cmd_prepare_cutout_patches(args.map, args.work_dir)
     elif args.cmd == "calibrate-map":

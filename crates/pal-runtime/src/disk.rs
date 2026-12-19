@@ -198,6 +198,65 @@ pub fn boot_runtime_from_dir(assets_root: &Path, hd_mode: bool) -> Result<PalRun
     Ok(rt)
 }
 
+/// Decode a WebP (via SIMD-accelerated `libwebp`) or PNG/fallback image into tightly-packed RGBA8.
+fn decode_image_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        if let Some(wimg) = webp::Decoder::new(bytes).decode() {
+            let w = wimg.width();
+            let h = wimg.height();
+            let px = (w as usize).saturating_mul(h as usize);
+            if w > 0 && h > 0 {
+                if wimg.is_alpha() && wimg.len() == px.saturating_mul(4) {
+                    return Some((w, h, wimg.to_vec()));
+                }
+                if !wimg.is_alpha() && wimg.len() == px.saturating_mul(3) {
+                    let mut rgba = Vec::with_capacity(px.saturating_mul(4));
+                    for rgb in wimg.chunks_exact(3) {
+                        rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                    }
+                    return Some((w, h, rgba));
+                }
+            }
+        }
+    }
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some((w, h, rgba.into_raw()))
+}
+
+/// Decode a batch of texture byte buffers into RGBA8, parallelizing across up to 4 worker threads
+/// when >= 2 textures are queued while preserving the original request order.
+fn decode_texture_batch(
+    jobs: Vec<(String, Vec<u8>)>,
+) -> Vec<(String, Option<(u32, u32, Vec<u8>)>)> {
+    let n = jobs.len();
+    if n < 2 {
+        return jobs
+            .into_iter()
+            .map(|(key, bytes)| {
+                let decoded = decode_image_rgba(&bytes);
+                (key, decoded)
+            })
+            .collect();
+    }
+    let workers = n.min(4);
+    let chunk_size = (n + workers - 1) / workers;
+    let mut results: Vec<Option<(u32, u32, Vec<u8>)>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|s| {
+        for (job_chunk, res_chunk) in jobs.chunks(chunk_size).zip(results.chunks_mut(chunk_size)) {
+            s.spawn(move || {
+                for ((_, bytes), slot) in job_chunk.iter().zip(res_chunk.iter_mut()) {
+                    *slot = decode_image_rgba(bytes);
+                }
+            });
+        }
+    });
+    jobs.into_iter()
+        .map(|(key, _)| key)
+        .zip(results)
+        .collect()
+}
+
 /// Compute per-map GOP visual flags from `gop_XXX.json` + `gop_XXX_1x.webp` bytes:
 /// - `frame0_is_void`: true when GOP tile #0 is pure black / fully transparent (interior exterior void).
 /// - `opaque_frames[i]`: true when tile `i` has `>= 90%` (`>= 230/256` px) opaque diamond coverage,
@@ -209,9 +268,10 @@ fn compute_gop_visual_flags_from_bytes(
     let meta_val: serde_json::Value = serde_json::from_str(meta_text).ok()?;
     let frames = meta_val["frames"].as_array()?;
     let meta_w = meta_val["w"].as_u64().unwrap_or(0) as u32;
-    let rgba = image::load_from_memory(img_bytes).ok()?.to_rgba8();
-    let tex_w = rgba.width();
-    let tex_h = rgba.height();
+    let (tex_w, tex_h, rgba) = decode_image_rgba(img_bytes)?;
+    if rgba.len() < (tex_w as usize).saturating_mul(tex_h as usize).saturating_mul(4) {
+        return None;
+    }
     let tex_scale = if meta_w > 0 && tex_w >= meta_w * 2 {
         (tex_w / meta_w).max(1)
     } else {
@@ -238,11 +298,12 @@ fn compute_gop_visual_flags_from_bytes(
         let mut opaque_px = 0u32;
         let mut non_black_px = 0u32;
         for y in fy..y_end {
+            let row_off = (y as usize) * (tex_w as usize) * 4;
             for x in fx..x_end {
-                let p = rgba.get_pixel(x, y).0;
-                if p[3] > 0 {
+                let off = row_off + (x as usize) * 4;
+                if rgba[off + 3] > 0 {
                     opaque_px += 1;
-                    if p[0] > 4 || p[1] > 4 || p[2] > 4 {
+                    if rgba[off] > 4 || rgba[off + 1] > 4 || rgba[off + 2] > 4 {
                         non_black_px += 1;
                     }
                 }
@@ -370,30 +431,22 @@ fn resolve_asset_path(assets_root: &Path, key: &str) -> Option<PathBuf> {
 pub fn pump_render_assets_from_dir(assets_root: &Path, cache: &mut AssetCache) -> usize {
     let mut loaded = 0usize;
     let requests = cache.drain_requests();
+    let mut tex_jobs: Vec<(String, Vec<u8>)> = Vec::new();
     for req in requests {
         let Some(full_path) = resolve_asset_path(assets_root, &req.key) else {
             cache.mark_missing_permanent(req.kind, &req.key);
             continue;
         };
         match req.kind {
-            AssetKind::Texture => {
-                if !full_path.exists() {
+            AssetKind::Texture => match fs::read(&full_path) {
+                Ok(bytes) => tex_jobs.push((req.key, bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     cache.mark_missing_permanent(AssetKind::Texture, &req.key);
-                    continue;
                 }
-                match image::open(&full_path) {
-                    Ok(img) => {
-                        let rgba = img.to_rgba8();
-                        let (w, h) = rgba.dimensions();
-                        let pinned = is_pinned_ui_texture(&req.key);
-                        cache.upload_texture(req.key, w, h, rgba.into_raw(), pinned);
-                        loaded += 1;
-                    }
-                    Err(_) => {
-                        cache.mark_failed(AssetKind::Texture, &req.key);
-                    }
+                Err(_) => {
+                    cache.mark_failed(AssetKind::Texture, &req.key);
                 }
-            }
+            },
             AssetKind::AtlasMeta => match fs::read_to_string(&full_path) {
                 Ok(text) => {
                     if cache.upload_atlas_json(req.key.clone(), &text) {
@@ -435,6 +488,16 @@ pub fn pump_render_assets_from_dir(assets_root: &Path, cache: &mut AssetCache) -
             _ => {
                 cache.mark_failed(req.kind, &req.key);
             }
+        }
+    }
+    for (key, decoded) in decode_texture_batch(tex_jobs) {
+        match decoded {
+            Some((w, h, rgba)) => {
+                let pinned = is_pinned_ui_texture(&key);
+                cache.upload_texture(key, w, h, rgba, pinned);
+                loaded += 1;
+            }
+            None => cache.mark_failed(AssetKind::Texture, &key),
         }
     }
     loaded
@@ -894,19 +957,11 @@ pub fn pump_render_assets_from_vfs(
 ) -> usize {
     let mut loaded = 0usize;
     let requests = cache.drain_requests();
+    let mut tex_jobs: Vec<(String, Vec<u8>)> = Vec::new();
     for req in requests {
         match req.kind {
             AssetKind::Texture => match vfs.read_bytes(&req.key) {
-                Ok(bytes) => match image::load_from_memory(&bytes) {
-                    Ok(img) => {
-                        let rgba = img.to_rgba8();
-                        let (w, h) = rgba.dimensions();
-                        let pinned = is_pinned_ui_texture(&req.key);
-                        cache.upload_texture(req.key, w, h, rgba.into_raw(), pinned);
-                        loaded += 1;
-                    }
-                    Err(_) => cache.mark_failed(AssetKind::Texture, &req.key),
-                },
+                Ok(bytes) => tex_jobs.push((req.key, bytes)),
                 Err(_) => cache.mark_missing_permanent(AssetKind::Texture, &req.key),
             },
             AssetKind::AtlasMeta => match vfs.read_to_string(&req.key) {
@@ -933,6 +988,16 @@ pub fn pump_render_assets_from_vfs(
                 Err(_) => cache.mark_missing_permanent(AssetKind::HdMapMeta, &req.key),
             },
             _ => cache.mark_failed(req.kind, &req.key),
+        }
+    }
+    for (key, decoded) in decode_texture_batch(tex_jobs) {
+        match decoded {
+            Some((w, h, rgba)) => {
+                let pinned = is_pinned_ui_texture(&key);
+                cache.upload_texture(key, w, h, rgba, pinned);
+                loaded += 1;
+            }
+            None => cache.mark_failed(AssetKind::Texture, &key),
         }
     }
     loaded
@@ -1003,5 +1068,65 @@ saves:
         assert_eq!(rt.ui.orig_saves[1].slot, 10);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn decode_image_rgba_handles_webp_png_and_parallel_batch_order() {
+        // Encode a small 4x3 RGBA PNG and verify fallback decode.
+        let mut png_bytes = Vec::new();
+        {
+            let img = image::RgbaImage::from_fn(4, 3, |x, y| {
+                image::Rgba([(x * 40) as u8, (y * 60) as u8, 128, if x == 0 { 0 } else { 255 }])
+            });
+            let mut cursor = std::io::Cursor::new(&mut png_bytes);
+            img.write_to(&mut cursor, image::ImageFormat::Png).unwrap();
+        }
+        let (pw, ph, prgba) = decode_image_rgba(&png_bytes).expect("png decode");
+        assert_eq!((pw, ph), (4, 3));
+        assert_eq!(prgba.len(), 4 * 3 * 4);
+        assert_eq!(&prgba[0..4], &[0, 0, 128, 0]);
+        assert_eq!(&prgba[4..8], &[40, 0, 128, 255]);
+
+        // Encode both RGB (3 bpp) and RGBA (4 bpp) lossless WebP via `webp::Encoder` and decode via `decode_image_rgba`.
+        let rgb_src: Vec<u8> = vec![
+            10, 20, 30, 40, 50, 60,
+            70, 80, 90, 100, 110, 120,
+        ];
+        let webp_rgb = webp::Encoder::from_rgb(&rgb_src, 2, 2).encode_lossless().to_vec();
+        let (rw, rh, rrgba) = decode_image_rgba(&webp_rgb).expect("webp rgb decode");
+        assert_eq!((rw, rh), (2, 2));
+        assert_eq!(
+            rrgba,
+            vec![
+                10, 20, 30, 255, 40, 50, 60, 255,
+                70, 80, 90, 255, 100, 110, 120, 255,
+            ]
+        );
+
+        let rgba_src: Vec<u8> = vec![
+            11, 22, 33, 44, 55, 66, 77, 88,
+            99, 111, 122, 133, 144, 155, 166, 255,
+        ];
+        let webp_rgba = webp::Encoder::from_rgba(&rgba_src, 2, 2).encode_lossless().to_vec();
+        let (aw, ah, argba) = decode_image_rgba(&webp_rgba).expect("webp rgba decode");
+        assert_eq!((aw, ah), (2, 2));
+        assert_eq!(argba, rgba_src);
+
+        // Parallel batch decode with 5 jobs (including 1 invalid) preserves exact deterministic order.
+        let jobs = vec![
+            ("k0".to_string(), webp_rgb.clone()),
+            ("k1".to_string(), png_bytes.clone()),
+            ("k2".to_string(), b"not-an-image".to_vec()),
+            ("k3".to_string(), webp_rgba.clone()),
+            ("k4".to_string(), webp_rgb),
+        ];
+        let out = decode_texture_batch(jobs);
+        let keys: Vec<&str> = out.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, vec!["k0", "k1", "k2", "k3", "k4"]);
+        assert_eq!(out[0].1.as_ref().map(|t| (t.0, t.1)), Some((2, 2)));
+        assert_eq!(out[1].1.as_ref().map(|t| (t.0, t.1)), Some((4, 3)));
+        assert!(out[2].1.is_none());
+        assert_eq!(out[3].1.as_ref().map(|t| (t.0, t.1)), Some((2, 2)));
+        assert_eq!(out[4].1.as_ref().map(|t| (t.0, t.1)), Some((2, 2)));
     }
 }

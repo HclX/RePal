@@ -24,6 +24,7 @@ pub struct FontEngine {
     prefer_latin: bool,
     asc_bitmap: Option<Vec<u8>>, // 1995 WOR16.ASC (8x16 per ASCII char)
     glyph_cache: HashMap<(char, u16), CachedGlyph>,
+    outline_cache: HashMap<(char, u16), CachedGlyph>,
     max_cached_glyphs: usize,
 }
 
@@ -41,6 +42,7 @@ impl FontEngine {
             prefer_latin: false,
             asc_bitmap: None,
             glyph_cache: HashMap::new(),
+            outline_cache: HashMap::new(),
             max_cached_glyphs: 4096,
         }
     }
@@ -55,6 +57,7 @@ impl FontEngine {
         if self.prefer_latin != prefer {
             self.prefer_latin = prefer;
             self.glyph_cache.clear();
+            self.outline_cache.clear();
         }
     }
 
@@ -66,6 +69,7 @@ impl FontEngine {
         if let Ok(font) = FontVec::try_from_vec(bytes.to_vec()) {
             self.primary_ttf = Some(font);
             self.glyph_cache.clear();
+            self.outline_cache.clear();
             true
         } else {
             false
@@ -76,6 +80,7 @@ impl FontEngine {
         if let Ok(font) = FontVec::try_from_vec(bytes.to_vec()) {
             self.fallback_ttf = Some(font);
             self.glyph_cache.clear();
+            self.outline_cache.clear();
             true
         } else {
             false
@@ -171,6 +176,89 @@ impl FontEngine {
         self.glyph_cache.get(&key)
     }
 
+    /// Dilate a `w × h` coverage bitmap by Chebyshev radius `radius` (`dx, dy in -radius..=radius`),
+    /// producing a `(w + 2 * radius) × (h + 2 * radius)` max-filtered outline mask.
+    fn dilate_alpha_max(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let ow = w + 2 * radius;
+        let oh = h + 2 * radius;
+        let r = radius as i32;
+        // Separable 1D horizontal max -> 1D vertical max (mathematically identical to 2D box max).
+        let mut horiz = vec![0u8; ow * h];
+        for y in 0..h {
+            let s_row = &src[y * w..(y + 1) * w];
+            let h_row = &mut horiz[y * ow..(y + 1) * ow];
+            for ox in 0..ow {
+                let cx = ox as i32 - r;
+                let x_lo = (cx - r).max(0) as usize;
+                let x_hi = (cx + r).min(w as i32 - 1) as usize;
+                let mut m = 0u8;
+                for &v in &s_row[x_lo..=x_hi] {
+                    if v > m {
+                        m = v;
+                    }
+                }
+                h_row[ox] = m;
+            }
+        }
+        let mut out = vec![0u8; ow * oh];
+        for oy in 0..oh {
+            let cy = oy as i32 - r;
+            let y_lo = (cy - r).max(0) as usize;
+            let y_hi = (cy + r).min(h as i32 - 1) as usize;
+            let o_row = &mut out[oy * ow..(oy + 1) * ow];
+            o_row.copy_from_slice(&horiz[y_lo * ow..(y_lo + 1) * ow]);
+            for y in (y_lo + 1)..=y_hi {
+                let h_row = &horiz[y * ow..(y + 1) * ow];
+                for (dst, &src_v) in o_row.iter_mut().zip(h_row.iter()) {
+                    if src_v > *dst {
+                        *dst = src_v;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn build_outlined_glyph(fill: &CachedGlyph, radius: usize) -> CachedGlyph {
+        if fill.width == 0 || fill.height == 0 {
+            return CachedGlyph {
+                width: 0,
+                height: 0,
+                xmin: fill.xmin,
+                ymin: fill.ymin,
+                advance_x: fill.advance_x,
+                bitmap: Vec::new(),
+            };
+        }
+        let r = radius as i32;
+        CachedGlyph {
+            width: fill.width + 2 * radius,
+            height: fill.height + 2 * radius,
+            xmin: fill.xmin - r,
+            ymin: fill.ymin - r,
+            advance_x: fill.advance_x,
+            bitmap: Self::dilate_alpha_max(&fill.bitmap, fill.width, fill.height, radius),
+        }
+    }
+
+    fn rasterize_outlined_ttf(&mut self, ch: char, px_size: u16) -> Option<&CachedGlyph> {
+        let ch = Self::normalize_glyph_char(ch);
+        let key = (ch, px_size);
+        if !self.outline_cache.contains_key(&key) {
+            let radius = if px_size >= 24 { 2usize } else { 1usize };
+            let fill = self.rasterize_ttf(ch, px_size)?;
+            let outlined = Self::build_outlined_glyph(fill, radius);
+            if self.outline_cache.len() >= self.max_cached_glyphs {
+                self.outline_cache.clear();
+            }
+            self.outline_cache.insert(key, outlined);
+        }
+        self.outline_cache.get(&key)
+    }
+
     fn char_advance(&mut self, ch: char, px_size: u16) -> f32 {
         let px_size = px_size.max(8);
         if self.has_ttf() {
@@ -219,18 +307,7 @@ impl FontEngine {
                 if let Some(g) = self.rasterize_ttf(ch, px_size) {
                     let gx0 = pen_x.round() as i32 + g.xmin;
                     let gy0 = baseline - g.height as i32 - g.ymin;
-                    let [cr, cg, cb, ca] = color.0;
-                    for row in 0..g.height {
-                        let py = gy0 + row as i32;
-                        for col in 0..g.width {
-                            let cov = g.bitmap[row * g.width + col];
-                            if cov == 0 {
-                                continue;
-                            }
-                            let alpha = ((cov as u32 * ca as u32) / 255) as u8;
-                            fb.blend_pixel(gx0 + col as i32, py, Color::rgba(cr, cg, cb, alpha));
-                        }
-                    }
+                    blit_glyph_bitmap(fb, g, gx0, gy0, color);
                     pen_x += g.advance_x;
                 } else {
                     pen_x += (px_size as f32) * 0.6;
@@ -287,9 +364,42 @@ impl FontEngine {
         color: Color,
         outline: Color,
     ) {
+        let px_size = px_size.max(8);
+        if self.has_ttf() {
+            let baseline = y + ((px_size as f32) * 0.82) as i32;
+            // Pass 1: cached dilated outline alpha masks (all chars first so no outline overlaps a neighbor's fill)
+            if outline.0[3] > 0 {
+                let mut pen_x = x as f32;
+                for ch in text.chars() {
+                    if let Some(g) = self.rasterize_outlined_ttf(ch, px_size) {
+                        let gx0 = pen_x.round() as i32 + g.xmin;
+                        let gy0 = baseline - g.height as i32 - g.ymin;
+                        blit_glyph_bitmap(fb, g, gx0, gy0, outline);
+                        pen_x += g.advance_x;
+                    } else {
+                        pen_x += (px_size as f32) * 0.6;
+                    }
+                }
+            }
+            // Pass 2: cached fill alpha masks
+            if color.0[3] > 0 {
+                let mut pen_x = x as f32;
+                for ch in text.chars() {
+                    if let Some(g) = self.rasterize_ttf(ch, px_size) {
+                        let gx0 = pen_x.round() as i32 + g.xmin;
+                        let gy0 = baseline - g.height as i32 - g.ymin;
+                        blit_glyph_bitmap(fb, g, gx0, gy0, color);
+                        pen_x += g.advance_x;
+                    } else {
+                        pen_x += (px_size as f32) * 0.6;
+                    }
+                }
+            }
+            return;
+        }
+
         let d = if px_size >= 24 { 2 } else { 1 };
-        // Full 8-direction pixel stroke so borderless 1995 SDLPAL dialogue & descriptions
-        // stay razor-sharp over bright HD scenes without needing a dark background box.
+        // Full 8-direction pixel stroke for fallback bitmap fonts (WOR16.ASC / 8x8 ASCII).
         self.draw_text(fb, x - d, y - d, text, px_size, outline);
         self.draw_text(fb, x, y - d, text, px_size, outline);
         self.draw_text(fb, x + d, y - d, text, px_size, outline);
@@ -404,6 +514,55 @@ impl FontEngine {
     }
 }
 
+/// Blend a single cached coverage glyph bitmap into `fb` with clipped row slices (zero per-pixel bounds checks).
+fn blit_glyph_bitmap(fb: &mut Framebuffer, g: &CachedGlyph, gx0: i32, gy0: i32, color: Color) {
+    let [cr, cg, cb, ca] = color.0;
+    if g.width == 0 || g.height == 0 || ca == 0 {
+        return;
+    }
+    let fb_w = fb.width as i32;
+    let fb_h = fb.height as i32;
+    let row_start = 0i32.saturating_sub(gy0).max(0) as usize;
+    let row_end = fb_h.saturating_sub(gy0).clamp(0, g.height as i32) as usize;
+    let col_start = 0i32.saturating_sub(gx0).max(0) as usize;
+    let col_end = fb_w.saturating_sub(gx0).clamp(0, g.width as i32) as usize;
+    if row_start >= row_end || col_start >= col_end {
+        return;
+    }
+    let fb_stride = (fb.width as usize) * 4;
+    let ca32 = ca as u32;
+    let cr32 = cr as u32;
+    let cg32 = cg as u32;
+    let cb32 = cb as u32;
+    for row in row_start..row_end {
+        let py = (gy0 + row as i32) as usize;
+        let src_row = &g.bitmap[row * g.width + col_start..row * g.width + col_end];
+        let dst_start = py * fb_stride + ((gx0 + col_start as i32) as usize) * 4;
+        let dst_row = &mut fb.pixels[dst_start..dst_start + src_row.len() * 4];
+        for (&cov, d) in src_row.iter().zip(dst_row.chunks_exact_mut(4)) {
+            if cov == 0 {
+                continue;
+            }
+            let sa = (cov as u32 * ca32) / 255;
+            if sa == 0 {
+                continue;
+            }
+            if sa == 255 {
+                d[0] = cr;
+                d[1] = cg;
+                d[2] = cb;
+                d[3] = 255;
+            } else {
+                let inv = 255 - sa;
+                d[0] = ((cr32 * sa + d[0] as u32 * inv) / 255) as u8;
+                d[1] = ((cg32 * sa + d[1] as u32 * inv) / 255) as u8;
+                d[2] = ((cb32 * sa + d[2] as u32 * inv) / 255) as u8;
+                d[3] = (sa + (d[3] as u32 * inv) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// Minimal 8x8 ASCII bitmap fallback for digits/letters/punctuation when no TTF is uploaded yet.
 fn ascii_8x8(b: u8) -> [u8; 8] {
     match b {
@@ -454,5 +613,145 @@ mod tests {
         // Fallback ASCII width at px_size=8 is 8px per char -> max_width=88 fits 11 chars.
         let lines = fonts.wrap_text("Hello world Xiaoyao", 8, 88);
         assert_eq!(lines, vec!["Hello world", "Xiaoyao"]);
+    }
+
+    fn brute_force_dilate(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+        let ow = w + 2 * radius;
+        let oh = h + 2 * radius;
+        let r = radius as i32;
+        let mut out = vec![0u8; ow * oh];
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let cx = ox as i32 - r;
+                let cy = oy as i32 - r;
+                let mut m = 0u8;
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        let sx = cx + dx;
+                        let sy = cy + dy;
+                        if sx >= 0 && sx < w as i32 && sy >= 0 && sy < h as i32 {
+                            m = m.max(src[sy as usize * w + sx as usize]);
+                        }
+                    }
+                }
+                out[oy * ow + ox] = m;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_dilate_alpha_max_matches_8_neighbor_bruteforce() {
+        // Non-uniform anti-aliased glyph pattern (7x5)
+        let (w, h) = (7usize, 5usize);
+        let mut src = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                src[y * w + x] = match (x, y) {
+                    (0, 0) => 255,
+                    (3, 2) => 200,
+                    (4, 2) => 120,
+                    (6, 4) => 180,
+                    (2, 4) => 64,
+                    _ => 0,
+                };
+            }
+        }
+        for radius in [1usize, 2usize] {
+            let got = FontEngine::dilate_alpha_max(&src, w, h, radius);
+            let expected = brute_force_dilate(&src, w, h, radius);
+            assert_eq!(got, expected, "dilation mismatch for radius={radius}");
+        }
+        // Single-pixel bitmap
+        assert_eq!(FontEngine::dilate_alpha_max(&[177], 1, 1, 1), vec![177; 9]);
+        // Empty bitmap
+        assert!(FontEngine::dilate_alpha_max(&[], 0, 0, 1).is_empty());
+    }
+
+    #[test]
+    fn test_draw_text_outlined_cached_matches_8_neighbor_dilation() {
+        // 1. Synthetic cached glyph test (runs everywhere, no external TTF required)
+        let mut fonts = FontEngine::new();
+        let fill = CachedGlyph {
+            width: 5,
+            height: 6,
+            xmin: 1,
+            ymin: -1,
+            advance_x: 8.0,
+            bitmap: vec![
+                0, 128, 255, 128, 0,
+                0, 255, 255, 255, 0,
+                128, 255, 0, 255, 128,
+                255, 255, 255, 255, 255,
+                255, 0, 0, 0, 255,
+                200, 0, 0, 0, 200,
+            ],
+        };
+        fonts.glyph_cache.insert(('A', 16), fill.clone());
+        let outlined = fonts.rasterize_outlined_ttf('A', 16).unwrap().clone();
+        assert_eq!(outlined.width, fill.width + 2);
+        assert_eq!(outlined.height, fill.height + 2);
+        assert_eq!(outlined.xmin, fill.xmin - 1);
+        assert_eq!(outlined.ymin, fill.ymin - 1);
+        assert_eq!(outlined.bitmap, brute_force_dilate(&fill.bitmap, fill.width, fill.height, 1));
+        assert_eq!(fonts.outline_cache.len(), 1);
+
+        // Rendering the cached outline + fill via blit_glyph_bitmap matches reference 8-neighbor dilation.
+        let mut fb_cached = Framebuffer::new(32, 32);
+        fb_cached.clear(Color::rgba(40, 80, 120, 255));
+        let mut fb_ref = fb_cached.clone();
+        let baseline = 10 + (16.0f32 * 0.82) as i32;
+        let gx0_o = 6 + outlined.xmin;
+        let gy0_o = baseline - outlined.height as i32 - outlined.ymin;
+        blit_glyph_bitmap(&mut fb_cached, &outlined, gx0_o, gy0_o, Color::BLACK);
+        let gx0_f = 6 + fill.xmin;
+        let gy0_f = baseline - fill.height as i32 - fill.ymin;
+        blit_glyph_bitmap(&mut fb_cached, &fill, gx0_f, gy0_f, Color::WHITE);
+
+        let ref_mask = brute_force_dilate(&fill.bitmap, fill.width, fill.height, 1);
+        for oy in 0..(fill.height + 2) {
+            for ox in 0..(fill.width + 2) {
+                let cov = ref_mask[oy * (fill.width + 2) + ox];
+                if cov > 0 {
+                    fb_ref.blend_pixel(gx0_f - 1 + ox as i32, gy0_f - 1 + oy as i32, Color::rgba(0, 0, 0, cov));
+                }
+            }
+        }
+        for row in 0..fill.height {
+            for col in 0..fill.width {
+                let cov = fill.bitmap[row * fill.width + col];
+                if cov > 0 {
+                    fb_ref.blend_pixel(gx0_f + col as i32, gy0_f + row as i32, Color::rgba(255, 255, 255, cov));
+                }
+            }
+        }
+        assert_eq!(fb_cached.pixels, fb_ref.pixels);
+
+        // Language switch clears outline_cache too
+        fonts.set_prefer_latin(true);
+        assert!(fonts.outline_cache.is_empty());
+
+        // 2. If local TTF asset exists, also verify end-to-end TTF draw_text_outlined caching
+        let ttf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../site/assets/fonts/pal-latin.ttf");
+        if let Ok(bytes) = std::fs::read(&ttf_path) {
+            let mut ttf_fonts = FontEngine::new();
+            assert!(ttf_fonts.load_primary_ttf(&bytes));
+            for px_size in [16u16, 32u16] {
+                let mut fb1 = Framebuffer::new(160, 64);
+                fb1.clear(Color::rgba(30, 50, 70, 255));
+                ttf_fonts.draw_text_outlined(&mut fb1, 8, 8, "Hello!", px_size, Color::WHITE, Color::BLACK);
+                assert!(!ttf_fonts.outline_cache.is_empty());
+                // Second call hits outline_cache and produces byte-identical output
+                let mut fb2 = Framebuffer::new(160, 64);
+                fb2.clear(Color::rgba(30, 50, 70, 255));
+                ttf_fonts.draw_text_outlined(&mut fb2, 8, 8, "Hello!", px_size, Color::WHITE, Color::BLACK);
+                assert_eq!(fb1.pixels, fb2.pixels);
+                // Verify both outline (dark) and fill (white) pixels were written
+                let has_black = fb1.pixels.chunks_exact(4).any(|p| p[0] < 10 && p[1] < 10 && p[2] < 10);
+                let has_white = fb1.pixels.chunks_exact(4).any(|p| p[0] > 240 && p[1] > 240 && p[2] > 240);
+                assert!(has_black && has_white, "expected outline and fill pixels for px_size={px_size}");
+            }
+        }
     }
 }

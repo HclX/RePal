@@ -8,6 +8,9 @@ use super::data::{GameData, RoleSfx};
 use crate::rng::GameRng;
 use crate::script::{LabelId, Program, ScriptPos, NO_LABEL};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_WORLD_GEN: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PartyMember {
@@ -448,10 +451,18 @@ pub struct World {
     pub ending_triggered: bool,
     pub game_quit: bool,
     pub last_save_load_requested: bool,
+    /// Monotonic revision bumped when the whole `World` is created/reset (for incremental projection).
+    pub(crate) world_gen: u64,
+    /// Monotonic revision bumped whenever `scenes` metadata changes (for incremental projection).
+    pub(crate) scenes_gen: u64,
 }
 
 impl World {
     pub fn empty() -> Self {
+        let mut gen = NEXT_WORLD_GEN.fetch_add(1, Ordering::Relaxed);
+        if gen == 0 {
+            gen = NEXT_WORLD_GEN.fetch_add(1, Ordering::Relaxed);
+        }
         Self {
             scene_id: 1,
             music_track: 0,
@@ -487,6 +498,16 @@ impl World {
             ending_triggered: false,
             game_quit: false,
             last_save_load_requested: false,
+            world_gen: gen,
+            scenes_gen: gen,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mark_scenes_dirty(&mut self) {
+        self.scenes_gen = self.scenes_gen.wrapping_add(1);
+        if self.scenes_gen == 0 {
+            self.scenes_gen = 1;
         }
     }
 

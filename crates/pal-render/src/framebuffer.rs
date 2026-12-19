@@ -73,6 +73,41 @@ impl Framebuffer {
         }
     }
 
+    /// Fill a clamped half-open rectangle `[x0, y0, x1, y1]` directly with `color` (including `Color::TRANSPARENT`).
+    pub fn clear_rect(&mut self, rect: [i32; 4], color: Color) {
+        let x0 = rect[0].max(0).min(self.width as i32);
+        let y0 = rect[1].max(0).min(self.height as i32);
+        let x1 = rect[2].max(0).min(self.width as i32);
+        let y1 = rect[3].max(0).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let stride = (self.width as usize) * 4;
+        let row_x0 = (x0 as usize) * 4;
+        let row_x1 = (x1 as usize) * 4;
+        if color.0 == [0, 0, 0, 0] {
+            for py in y0..y1 {
+                let base = (py as usize) * stride;
+                self.pixels[base + row_x0..base + row_x1].fill(0);
+            }
+            return;
+        }
+        let [r, g, b, a] = color.0;
+        let first_base = (y0 as usize) * stride;
+        for px in self.pixels[first_base + row_x0..first_base + row_x1].chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = a;
+        }
+        let row_bytes = row_x1 - row_x0;
+        for py in (y0 + 1)..y1 {
+            let dst_start = (py as usize) * stride + row_x0;
+            let src_start = first_base + row_x0;
+            self.pixels.copy_within(src_start..src_start + row_bytes, dst_start);
+        }
+    }
+
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, c: Color) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
@@ -424,13 +459,40 @@ impl Framebuffer {
         dw: i32,
         dh: i32,
     ) {
+        let clip = [0, 0, self.width as i32, self.height as i32];
+        self.blit_masked_from_ground_clipped(
+            ground, mask, mask_w, mask_h, sx, sy, sw, sh, dx, dy, dw, dh, clip,
+        );
+    }
+
+    /// Like [`Self::blit_masked_from_ground`], clipped to half-open screen rectangle
+    /// `clip = [x0, y0, x1, y1]` so `maskOnly` occluders only process pixels that overlap drawn sprites.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_masked_from_ground_clipped(
+        &mut self,
+        ground: &[u8],
+        mask: &[u8],
+        mask_w: u32,
+        mask_h: u32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        clip: [i32; 4],
+    ) {
         if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || mask_w == 0 || mask_h == 0 {
             return;
         }
-        let dst_x0 = dx.max(0).min(self.width as i32);
-        let dst_y0 = dy.max(0).min(self.height as i32);
-        let dst_x1 = (dx + dw).max(0).min(self.width as i32);
-        let dst_y1 = (dy + dh).max(0).min(self.height as i32);
+        let fb_w_i32 = self.width as i32;
+        let fb_h_i32 = self.height as i32;
+        let dst_x0 = dx.max(clip[0]).max(0).min(fb_w_i32);
+        let dst_y0 = dy.max(clip[1]).max(0).min(fb_h_i32);
+        let dst_x1 = (dx + dw).min(clip[2]).max(0).min(fb_w_i32);
+        let dst_y1 = (dy + dh).min(clip[3]).max(0).min(fb_h_i32);
         if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
             return;
         }
@@ -441,53 +503,94 @@ impl Framebuffer {
         let max_u = (mask_w as i32) - 1;
         let max_v = (mask_h as i32) - 1;
 
-        // Fast 1:1 path (4x mask textures)
+        // Fast 1:1 path (4x mask textures): hoist u/v bounds checks outside the inner loop.
         if sw == dw && sh == dh {
-            for py in dst_y0..dst_y1 {
-                let v = sy + (py - dy);
-                if v < 0 || v > max_v {
-                    continue;
+            let off_x = dx.saturating_sub(sx);
+            let off_y = dy.saturating_sub(sy);
+            let x_start = dst_x0.max(off_x);
+            let x_end = dst_x1.min(off_x.saturating_add(mask_w as i32));
+            let y_start = dst_y0.max(off_y);
+            let y_end = dst_y1.min(off_y.saturating_add(mask_h as i32));
+            if x_start >= x_end || y_start >= y_end {
+                return;
+            }
+            let u0 = (sx + (x_start - dx)) as usize;
+            let count = (x_end - x_start) as usize;
+            if is_a8 {
+                for py in y_start..y_end {
+                    let v = (sy + (py - dy)) as usize;
+                    let m0 = v * mw_u + u0;
+                    let d_byte = ((py as usize) * fb_w + (x_start as usize)) * 4;
+                    let avail_dst = self.pixels.len().saturating_sub(d_byte) / 4;
+                    let avail_gnd = ground.len().saturating_sub(d_byte) / 4;
+                    let avail_mask = mask.len().saturating_sub(m0);
+                    let n = count.min(avail_dst).min(avail_gnd).min(avail_mask);
+                    if n == 0 {
+                        continue;
+                    }
+                    let mask_row = &mask[m0..m0 + n];
+                    let gnd_row = &ground[d_byte..d_byte + n * 4];
+                    let dst_row = &mut self.pixels[d_byte..d_byte + n * 4];
+                    for ((&a, g), d) in mask_row
+                        .iter()
+                        .zip(gnd_row.chunks_exact(4))
+                        .zip(dst_row.chunks_exact_mut(4))
+                    {
+                        if a == 0 {
+                            continue;
+                        }
+                        if a == 255 {
+                            d[0] = g[0];
+                            d[1] = g[1];
+                            d[2] = g[2];
+                            d[3] = 255;
+                        } else {
+                            let a32 = a as u32;
+                            let inv = 255 - a32;
+                            d[0] = ((g[0] as u32 * a32 + d[0] as u32 * inv) / 255) as u8;
+                            d[1] = ((g[1] as u32 * a32 + d[1] as u32 * inv) / 255) as u8;
+                            d[2] = ((g[2] as u32 * a32 + d[2] as u32 * inv) / 255) as u8;
+                            d[3] = 255;
+                        }
+                    }
                 }
-                let m_row = (v as usize) * mw_u;
-                let dst_row = (py as usize) * fb_w;
-                for px in dst_x0..dst_x1 {
-                    let u = sx + (px - dx);
-                    if u < 0 || u > max_u {
+            } else {
+                for py in y_start..y_end {
+                    let v = (sy + (py - dy)) as usize;
+                    let m0 = (v * mw_u + u0) * 4;
+                    let d_byte = ((py as usize) * fb_w + (x_start as usize)) * 4;
+                    let avail_dst = self.pixels.len().saturating_sub(d_byte) / 4;
+                    let avail_gnd = ground.len().saturating_sub(d_byte) / 4;
+                    let avail_mask = mask.len().saturating_sub(m0) / 4;
+                    let n = count.min(avail_dst).min(avail_gnd).min(avail_mask);
+                    if n == 0 {
                         continue;
                     }
-                    let a = if is_a8 {
-                        let mi = m_row + u as usize;
-                        if mi >= mask.len() {
+                    let mask_row = &mask[m0..m0 + n * 4];
+                    let gnd_row = &ground[d_byte..d_byte + n * 4];
+                    let dst_row = &mut self.pixels[d_byte..d_byte + n * 4];
+                    for ((m, g), d) in mask_row
+                        .chunks_exact(4)
+                        .zip(gnd_row.chunks_exact(4))
+                        .zip(dst_row.chunks_exact_mut(4))
+                    {
+                        let a = m[3];
+                        if a == 0 {
                             continue;
                         }
-                        mask[mi] as u32
-                    } else {
-                        let mi = (m_row + u as usize) * 4;
-                        if mi + 3 >= mask.len() {
-                            continue;
+                        if a == 255 {
+                            d[0] = g[0];
+                            d[1] = g[1];
+                            d[2] = g[2];
+                            d[3] = 255;
+                        } else {
+                            let a32 = a as u32;
+                            let inv = 255 - a32;
+                            d[0] = ((g[0] as u32 * a32 + d[0] as u32 * inv) / 255) as u8;
+                            d[1] = ((g[1] as u32 * a32 + d[1] as u32 * inv) / 255) as u8;
+                            d[2] = ((g[2] as u32 * a32 + d[2] as u32 * inv) / 255) as u8;
+                            d[3] = 255;
                         }
-                        mask[mi + 3] as u32
-                    };
-                    if a == 0 {
-                        continue;
-                    }
-                    let di = (dst_row + px as usize) * 4;
-                    if di + 3 >= ground.len() {
-                        continue;
-                    }
-                    if a == 255 {
-                        self.pixels[di] = ground[di];
-                        self.pixels[di + 1] = ground[di + 1];
-                        self.pixels[di + 2] = ground[di + 2];
-                        self.pixels[di + 3] = 255;
-                    } else {
-                        let inv = 255 - a;
-                        self.pixels[di] = ((ground[di] as u32 * a + self.pixels[di] as u32 * inv) / 255) as u8;
-                        self.pixels[di + 1] =
-                            ((ground[di + 1] as u32 * a + self.pixels[di + 1] as u32 * inv) / 255) as u8;
-                        self.pixels[di + 2] =
-                            ((ground[di + 2] as u32 * a + self.pixels[di + 2] as u32 * inv) / 255) as u8;
-                        self.pixels[di + 3] = 255;
                     }
                 }
             }
@@ -830,23 +933,105 @@ impl Framebuffer {
 
     /// Composite another full-size framebuffer (such as the cached UI layer) over this framebuffer.
     pub fn composite_over(&mut self, overlay: &Framebuffer) {
+        self.composite_over_rect(overlay, [0, 0, self.width as i32, self.height as i32]);
+    }
+
+    /// Composite a half-open sub-rectangle `rect = [x0, y0, x1, y1]` of `overlay` over `self`.
+    pub fn composite_over_rect(&mut self, overlay: &Framebuffer, rect: [i32; 4]) {
         if self.width != overlay.width || self.height != overlay.height {
             return;
         }
-        for (dst, src) in self.pixels.chunks_exact_mut(4).zip(overlay.pixels.chunks_exact(4)) {
-            let sa = src[3] as u32;
-            if sa == 0 {
+        let x0 = rect[0].max(0).min(self.width as i32);
+        let y0 = rect[1].max(0).min(self.height as i32);
+        let x1 = rect[2].max(0).min(self.width as i32);
+        let y1 = rect[3].max(0).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let stride = (self.width as usize) * 4;
+        let row_x0 = (x0 as usize) * 4;
+        let row_x1 = (x1 as usize) * 4;
+        for py in y0..y1 {
+            let base = (py as usize) * stride;
+            let start = base + row_x0;
+            let end = base + row_x1;
+            blend_row_over(&mut self.pixels[start..end], &overlay.pixels[start..end]);
+        }
+    }
+
+    /// Compute the tight half-open bounding rectangle `[x0, y0, x1, y1]` of all pixels with `alpha != 0`.
+    pub fn non_transparent_bounds(&self) -> Option<[i32; 4]> {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 || self.pixels.len() < w * h * 4 {
+            return None;
+        }
+        let stride = w * 4;
+        let mut min_x = w;
+        let mut max_x = 0usize;
+        let mut min_y = h;
+        let mut max_y = 0usize;
+
+        for y in 0..h {
+            let row = &self.pixels[y * stride..(y + 1) * stride];
+            let mut left_px = None;
+            let mut x = 0usize;
+            let chunks16 = row.chunks_exact(16);
+            let rem_start = chunks16.len() * 16;
+            for c in chunks16 {
+                let p0 = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                let p1 = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+                let p2 = u32::from_le_bytes([c[8], c[9], c[10], c[11]]);
+                let p3 = u32::from_le_bytes([c[12], c[13], c[14], c[15]]);
+                if ((p0 | p1 | p2 | p3) & 0xFF00_0000) != 0 {
+                    left_px = Some(if (p0 & 0xFF00_0000) != 0 {
+                        x
+                    } else if (p1 & 0xFF00_0000) != 0 {
+                        x + 1
+                    } else if (p2 & 0xFF00_0000) != 0 {
+                        x + 2
+                    } else {
+                        x + 3
+                    });
+                    break;
+                }
+                x += 4;
+            }
+            if left_px.is_none() {
+                for (i, px) in row[rem_start..].chunks_exact(4).enumerate() {
+                    if px[3] != 0 {
+                        left_px = Some(x + i);
+                        break;
+                    }
+                }
+            }
+            let Some(lx) = left_px else {
                 continue;
+            };
+            if y < min_y {
+                min_y = y;
             }
-            if sa == 255 {
-                dst.copy_from_slice(src);
-            } else {
-                let inv = 255 - sa;
-                dst[0] = ((src[0] as u32 * sa + dst[0] as u32 * inv) / 255) as u8;
-                dst[1] = ((src[1] as u32 * sa + dst[1] as u32 * inv) / 255) as u8;
-                dst[2] = ((src[2] as u32 * sa + dst[2] as u32 * inv) / 255) as u8;
-                dst[3] = (sa + (dst[3] as u32 * inv) / 255).min(255) as u8;
+            max_y = y + 1;
+            if lx < min_x {
+                min_x = lx;
             }
+            if lx + 1 > max_x {
+                max_x = lx + 1;
+            }
+            let mut rx = w;
+            while rx > max_x {
+                rx -= 1;
+                if row[rx * 4 + 3] != 0 {
+                    max_x = rx + 1;
+                    break;
+                }
+            }
+        }
+
+        if min_y < max_y && min_x < max_x {
+            Some([min_x as i32, min_y as i32, max_x as i32, max_y as i32])
+        } else {
+            None
         }
     }
 
@@ -1114,6 +1299,110 @@ mod upscale_cache_tests {
             fb_a8.blit_masked_from_ground(&ground, &mask_a8, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
             assert_eq!(fb_rgba.pixels, fb_a8.pixels, "A8 vs RGBA mismatch for {dw}x{dh}");
         }
+    }
+
+    #[test]
+    fn blit_masked_from_ground_clipped_matches_unclipped_for_sprite_rect() {
+        let (fb_w, fb_h) = (64u32, 48u32);
+        let (mw, mh) = (24u32, 20u32);
+        let mut mask_rgba = vec![0u8; (mw * mh * 4) as usize];
+        let mut mask_a8 = vec![0u8; (mw * mh) as usize];
+        for i in 0..(mw * mh) as usize {
+            let a = match i % 7 {
+                0 => 0,
+                1 => 255,
+                _ => ((i * 53 + 17) % 256) as u8,
+            };
+            mask_rgba[i * 4 + 3] = a;
+            mask_a8[i] = a;
+        }
+
+        let mut ground_fb = Framebuffer::new(fb_w, fb_h);
+        for i in 0..(fb_w * fb_h) as usize {
+            ground_fb.pixels[i * 4] = (i * 3 % 251) as u8;
+            ground_fb.pixels[i * 4 + 1] = (i * 7 % 251) as u8;
+            ground_fb.pixels[i * 4 + 2] = (i * 11 % 251) as u8;
+            ground_fb.pixels[i * 4 + 3] = 255;
+        }
+        let ground = ground_fb.pixels.clone();
+
+        // Draw a "sprite" only inside sprite_rect so pixels outside sprite_rect equal ground.
+        let sprite_rect = [14i32, 11, 28, 25];
+        let mut with_sprite = ground_fb.clone();
+        with_sprite.fill_rect(
+            sprite_rect[0],
+            sprite_rect[1],
+            sprite_rect[2] - sprite_rect[0],
+            sprite_rect[3] - sprite_rect[1],
+            Color::rgba(230, 60, 40, 200),
+        );
+
+        // Test both 1:1 and 2x->4x paths, both A8 and RGBA, and various strip positions (incl. negative coords).
+        for &(dx, dy, sx, sy, sw, sh, dw, dh) in &[
+            (10, 8, 2, 1, 20, 18, 20, 18),
+            (-4, -3, 0, 0, 24, 20, 24, 20),
+            (8, 6, 1, 1, 12, 10, 24, 20),
+        ] {
+            for mask in [&mask_a8[..], &mask_rgba[..]] {
+                let mut fb_unclipped = with_sprite.clone();
+                let mut fb_clipped = with_sprite.clone();
+                fb_unclipped.blit_masked_from_ground(&ground, mask, mw, mh, sx, sy, sw, sh, dx, dy, dw, dh);
+                fb_clipped.blit_masked_from_ground_clipped(
+                    &ground,
+                    mask,
+                    mw,
+                    mh,
+                    sx,
+                    sy,
+                    sw,
+                    sh,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                    sprite_rect,
+                );
+                assert_eq!(
+                    fb_unclipped.pixels, fb_clipped.pixels,
+                    "clipped vs unclipped mismatch for dx={dx},dy={dy},dw={dw},dh={dh},mask_len={}",
+                    mask.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clear_rect_composite_over_rect_and_non_transparent_bounds() {
+        // Non-multiple-of-4 width (37) exercises both the 16-byte chunk loop and tail pixels.
+        let mut overlay = Framebuffer::new(37, 29);
+        assert_eq!(overlay.non_transparent_bounds(), None);
+
+        // Draw two disjoint UI widgets: one opaque, one semi-transparent, including a right-edge tail pixel.
+        overlay.fill_rect(5, 4, 8, 6, Color::rgba(200, 150, 50, 255));
+        overlay.fill_rect(35, 24, 2, 3, Color::rgba(40, 120, 240, 140));
+        let bounds = overlay.non_transparent_bounds().expect("expected non-empty bounds");
+        assert_eq!(bounds, [5, 4, 37, 27]);
+
+        // Composite via composite_over_rect must match full composite_over byte-for-byte.
+        let mut bg_full = Framebuffer::new(37, 29);
+        bg_full.clear(Color::rgba(30, 50, 70, 255));
+        let mut bg_rect = bg_full.clone();
+        bg_full.composite_over(&overlay);
+        bg_rect.composite_over_rect(&overlay, bounds);
+        assert_eq!(bg_full.pixels, bg_rect.pixels);
+
+        // clear_rect with TRANSPARENT over the dirty bounds must leave overlay completely transparent.
+        overlay.clear_rect(bounds, Color::TRANSPARENT);
+        assert_eq!(overlay.non_transparent_bounds(), None);
+        assert!(overlay.pixels.iter().all(|&b| b == 0));
+
+        // clear_rect with a solid color fills only the specified sub-rect.
+        overlay.clear_rect([10, 10, 14, 13], Color::rgba(9, 8, 7, 255));
+        assert_eq!(overlay.non_transparent_bounds(), Some([10, 10, 14, 13]));
+        let inside = (11 * 37 + 12) * 4;
+        let outside = (9 * 37 + 12) * 4;
+        assert_eq!(&overlay.pixels[inside..inside + 4], &[9, 8, 7, 255]);
+        assert_eq!(&overlay.pixels[outside..outside + 4], &[0, 0, 0, 0]);
     }
 }
 

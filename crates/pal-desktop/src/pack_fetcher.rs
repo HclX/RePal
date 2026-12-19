@@ -233,7 +233,10 @@ fn load_verified_stamps(cache_dir: &Path, manifest: &PackManifest) -> HashSet<St
         let Some((size, mtime)) = file_stamp(&cache_dir.join(&desc.file)) else {
             continue;
         };
-        let ok = st["sha256"].as_str() == Some(desc.sha256.as_str())
+        let ok = !desc.sha256.is_empty()
+            && st["sha256"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&desc.sha256))
             && st["size"].as_u64() == Some(size)
             && (desc.size == 0 || desc.size == size)
             && st["mtime_ns"].as_str() == Some(mtime.to_string().as_str());
@@ -261,6 +264,34 @@ fn save_verified_stamps(cache_dir: &Path, manifest: &PackManifest, verified: &Ha
     if fs::write(&tmp, serde_json::Value::Object(doc).to_string()).is_ok() {
         let _ = fs::rename(&tmp, cache_dir.join(VERIFIED_STAMPS_FILE));
     }
+}
+
+/// Per-pack startup stamp check: validates each pack's `.verified.json` stamp individually
+/// (filename + size + `mtime_ns` + manifest SHA-256) and returns the set of pack filenames whose
+/// local stamps are currently valid. Any pack NOT in the returned set (including unstamped or
+/// newly downloaded packs mounted later in the session) will still undergo full-file SHA-256
+/// verification in `OverlayVfs::mount_pack_from_dir`. Forced empty by `REPAL_VERIFY_PACKS=1`.
+pub fn locally_verified_pack_files(packs_dir: &Path) -> HashSet<String> {
+    let force_verify = std::env::var("REPAL_VERIFY_PACKS")
+        .ok()
+        .is_some_and(|v| v.trim() == "1");
+    locally_verified_pack_files_inner(packs_dir, force_verify)
+}
+
+fn locally_verified_pack_files_inner(packs_dir: &Path, force_verify: bool) -> HashSet<String> {
+    if force_verify {
+        return HashSet::new();
+    }
+    let Ok(man_raw) = fs::read_to_string(packs_dir.join("pack-manifest.json")) else {
+        return HashSet::new();
+    };
+    let Ok(manifest) = PackManifest::from_json_str(&man_raw) else {
+        return HashSet::new();
+    };
+    if manifest.packs.is_empty() {
+        return HashSet::new();
+    }
+    load_verified_stamps(packs_dir, &manifest)
 }
 
 /// Host-agnostic pack fetcher bound to a local `cache_dir` and resolved `PackManifest`.
@@ -714,6 +745,71 @@ mod tests {
         assert_eq!(removed, 1);
         assert!(cache_dir.join("boot.rpk").is_file());
         assert!(!cache_dir.join("orphan.rpk").exists());
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn locally_verified_pack_files_validates_stamps_per_pack() {
+        let src_dir = unique_tmp_dir("per_pack_verified_src");
+        let cache_dir = unique_tmp_dir("per_pack_verified_dst");
+        let boot_bytes = b"BOOT_RPK_PAYLOAD_DATA".to_vec();
+        let ch_bytes = b"CHAPTER_RPK_PAYLOAD_DATA".to_vec();
+        fs::write(src_dir.join("boot.rpk"), &boot_bytes).unwrap();
+        fs::write(src_dir.join("ch01.rpk"), &ch_bytes).unwrap();
+        let man = serde_json::json!({
+            "format": "repal-packs/1",
+            "schema_version": 1,
+            "version": "verify-v1",
+            "boot": ["boot"],
+            "packs": {
+                "boot": {
+                    "file": "boot.rpk",
+                    "size": boot_bytes.len(),
+                    "sha256": sha256_hex(&boot_bytes),
+                    "urls": ["boot.rpk"]
+                },
+                "ch01": {
+                    "file": "ch01.rpk",
+                    "size": ch_bytes.len(),
+                    "sha256": sha256_hex(&ch_bytes),
+                    "urls": ["ch01.rpk"]
+                }
+            }
+        });
+        let man_path = src_dir.join("pack-manifest.json");
+        fs::write(&man_path, man.to_string()).unwrap();
+        let url = format!("file://{}", man_path.display());
+
+        let fetcher = PackFetcher::fetch_manifest(cache_dir.clone(), url, None).unwrap();
+        // Before any pack is downloaded/verified -> empty set.
+        assert!(locally_verified_pack_files_inner(&cache_dir, false).is_empty());
+
+        // After boot pack is verified -> ONLY boot.rpk is in the verified set.
+        fetcher.ensure_pack("boot").unwrap();
+        let set = locally_verified_pack_files_inner(&cache_dir, false);
+        assert!(set.contains("boot.rpk"));
+        assert!(!set.contains("ch01.rpk"));
+        // Forced verification (REPAL_VERIFY_PACKS=1) always returns an empty set.
+        assert!(locally_verified_pack_files_inner(&cache_dir, true).is_empty());
+
+        // Dropping an unstamped ch01.rpk on disk leaves boot.rpk verified and ch01.rpk unverified.
+        fs::write(cache_dir.join("ch01.rpk"), &ch_bytes).unwrap();
+        let set = locally_verified_pack_files_inner(&cache_dir, false);
+        assert!(set.contains("boot.rpk"));
+        assert!(!set.contains("ch01.rpk"));
+        fetcher.ensure_pack("ch01").unwrap();
+        let set = locally_verified_pack_files_inner(&cache_dir, false);
+        assert!(set.contains("boot.rpk"));
+        assert!(set.contains("ch01.rpk"));
+
+        // Mutating boot.rpk on disk (even same size) invalidates ONLY boot.rpk's stamp.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(cache_dir.join("boot.rpk"), vec![0u8; boot_bytes.len()]).unwrap();
+        let set = locally_verified_pack_files_inner(&cache_dir, false);
+        assert!(!set.contains("boot.rpk"));
+        assert!(set.contains("ch01.rpk"));
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&cache_dir);

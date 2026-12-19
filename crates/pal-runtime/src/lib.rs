@@ -61,6 +61,8 @@ pub struct PalRuntime {
     pub render_dirty: bool,
     /// Inputs of the last rendered frame, for [`PalRuntime::frame_unchanged`].
     last_render_key: Option<Box<RenderKey>>,
+    /// Deterministic 64-bit key of the battle HUD last rasterized into `compositor.ui_layer`.
+    last_battle_hud_key: Option<u64>,
     /// Scene ID when the current AI thought was set, so scene transitions clear only older thoughts.
     pub ai_thought_scene_id: Option<u16>,
     /// Monotonic counter bumped whenever `set_ai_thought` changes the active thought (for host 12s auto-dim).
@@ -108,6 +110,7 @@ impl PalRuntime {
             victory_open: false,
             render_dirty: false,
             last_render_key: None,
+            last_battle_hud_key: None,
             ai_thought_scene_id: None,
             ai_thought_gen: 0,
         }
@@ -135,6 +138,7 @@ impl PalRuntime {
         if let Some(g) = self.game.as_mut() {
             g.load_i18n_en(doc);
             self.register_catalog();
+            self.last_battle_hud_key = None;
             self.compositor.mark_ui_dirty();
         } else {
             self.data.load_i18n_en(doc);
@@ -207,6 +211,7 @@ impl PalRuntime {
         self.ui.ai_thought_dimmed = false;
         self.ai_thought_scene_id = None;
         self.ai_thought_gen = self.ai_thought_gen.wrapping_add(1);
+        self.last_battle_hud_key = None;
         self.compositor.mark_ui_dirty();
     }
 
@@ -265,6 +270,7 @@ impl PalRuntime {
             }
         }
         self.ui.sync_dialog_layout(&mut self.compositor.fonts, self.ui.hd_mode);
+        self.last_battle_hud_key = None;
         self.project();
         self.compositor.mark_ui_dirty();
     }
@@ -273,6 +279,7 @@ impl PalRuntime {
         self.ui.hd_mode = hd;
         self.synth.hd_mode = hd;
         self.compositor.set_hd_mode(hd);
+        self.last_battle_hud_key = None;
         self.ui.sync_dialog_layout(&mut self.compositor.fonts, self.ui.hd_mode);
     }
 
@@ -466,10 +473,6 @@ impl PalRuntime {
         let Some(g) = self.game.as_mut() else { return };
         g.menu_open = is_menu_view(&self.ui.view);
         g.tick(&input);
-        if self.world.battle.active || matches!(self.ui.view, UiView::BattleHud(_)) {
-            // Battle HP/MP/ATB, spell banner, and status badges update mid-turn during animations.
-            self.compositor.mark_ui_dirty();
-        }
         self.route_cmds();
         self.render_dirty = true;
     }
@@ -536,10 +539,12 @@ impl PalRuntime {
         match action {
             UiAction::ToggleHdMode => {
                 self.compositor.set_hd_mode(self.ui.hd_mode);
+                self.last_battle_hud_key = None;
             }
             UiAction::ReturnToTitle => {
                 self.world.battle.active = false;
                 self.world.fbp_override = Some(60);
+                self.last_battle_hud_key = None;
             }
             UiAction::NewGame => {
                 self.world.fbp_override = None;
@@ -646,6 +651,7 @@ impl PalRuntime {
                     if matches!(self.ui.view, UiView::BattleHud(_) | UiView::BattleVictory) {
                         self.ui.set_view(UiView::None);
                     }
+                    self.last_battle_hud_key = None;
                     ui_changed = true;
                 }
                 HostCmd::BattlePrompt { hero } => {
@@ -918,6 +924,7 @@ impl PalRuntime {
             wr.shake_offset = (0, 0);
         }
         self.project_battle();
+        self.sync_battle_hud_dirty();
     }
 
     fn project_battle(&mut self) {
@@ -1112,6 +1119,208 @@ impl PalRuntime {
             .collect();
     }
 
+    #[inline]
+    fn in_battle_hud(&self) -> bool {
+        self.world.battle.active || matches!(self.ui.view, UiView::BattleHud(_))
+    }
+
+    /// Compute a deterministic 64-bit fingerprint of every input read by `pal_ui::draw_ui`
+    /// while a battle (or `UiView::BattleHud`) is active, so `compositor.ui_layer` is only
+    /// re-rasterized when visible battle HUD state actually changes instead of unconditionally
+    /// at 50 Hz.
+    fn compute_battle_hud_key(&self) -> u64 {
+        let mut h = Fnv64::new();
+        h.bool(self.compositor.hd_mode);
+        h.u64(self.compositor.cache.generation);
+        h.u8(match self.ui.lang {
+            pal_core::Language::ZhHans => 0,
+            pal_core::Language::ZhHant => 1,
+            pal_core::Language::En => 2,
+        });
+        h.bool(self.ui.dirty);
+        h.bool(self.ui.paused);
+        h.bool(self.ui.debug_mode);
+        h.opt_str(self.ui.toast_text.as_deref());
+
+        hash_ui_view(&mut h, &self.ui.view);
+
+        let b = &self.world.battle;
+        h.bool(b.active);
+        h.bool(b.prompting);
+        h.usize(b.active_hero);
+        h.bool(b.auto_battle);
+        h.opt_str(b.spell_banner.as_deref());
+        h.opt_usize(b.selected_enemy);
+        h.opt_usize(b.selected_ally);
+
+        // `target_blink` is only read by `draw_battle_hud` when targeting an ally with magic/item.
+        if b.prompting
+            && matches!(
+                self.ui.view,
+                UiView::BattleHud(
+                    pal_ui::BattleSubPhase::SelectAllyForMagic(_)
+                        | pal_ui::BattleSubPhase::SelectAllyForItem(_)
+                )
+            )
+        {
+            h.bool(b.target_blink);
+        }
+
+        // Party strip (PLAYERINFOBOX), co-op availability, active arrow, ally hitboxes/banner.
+        h.usize(b.heroes.len());
+        for hero in &b.heroes {
+            h.u16(hero.role_id);
+            h.u16(hero.avatar_rgm);
+            h.u16(hero.hp);
+            h.u16(hero.max_hp);
+            h.u16(hero.mp);
+            h.u16(hero.max_mp);
+            h.u8(hero.atb_pct);
+            if let Some(r) = self.state.roles.get(hero.role_id as usize) {
+                h.u16(r.level);
+            }
+            h.usize(hero.statuses.len());
+            for &st in &hero.statuses {
+                h.u16(st);
+            }
+            if b.prompting {
+                h.i32(hero.x);
+                h.i32(hero.y);
+                h.str(&hero.name);
+            }
+        }
+
+        // Enemy alive state & prompting hitboxes / target banner.
+        h.usize(b.enemies.len());
+        for enemy in &b.enemies {
+            h.bool(enemy.alive);
+            if b.prompting {
+                h.i32(enemy.x);
+                h.i32(enemy.y);
+                h.str(&enemy.name);
+            }
+        }
+
+        // Battle menu cursors and active sub-view payload.
+        h.usize(self.ui.battle_cmd_cursor);
+        h.usize(self.ui.battle_misc_cursor);
+        h.usize(self.ui.battle_enemy_cursor);
+        h.usize(self.ui.battle_ally_cursor);
+        h.u8(match self.ui.battle_item_filter {
+            pal_ui::state::BattleItemFilter::All => 0,
+            pal_ui::state::BattleItemFilter::UseOnly => 1,
+            pal_ui::state::BattleItemFilter::ThrowOnly => 2,
+        });
+        h.usize(self.ui.grid_cursor);
+        h.usize(self.ui.active_role_idx);
+
+        match self.ui.view {
+            UiView::BattleHud(pal_ui::BattleSubPhase::SelectMagic) => {
+                let role_id = self
+                    .state
+                    .party
+                    .get(b.active_hero)
+                    .map(|p| p.role_id as usize)
+                    .unwrap_or(b.active_hero);
+                h.usize(role_id);
+                if let Some(r) = self.state.roles.get(role_id) {
+                    h.usize(r.magics.len());
+                    for &mid in &r.magics {
+                        h.u16(mid);
+                    }
+                }
+            }
+            UiView::BattleHud(pal_ui::BattleSubPhase::SelectItem) => {
+                h.usize(self.state.inventory.len());
+                for (&id, &qty) in &self.state.inventory {
+                    if qty > 0 {
+                        h.u16(id);
+                        h.u16(qty);
+                    }
+                }
+            }
+            UiView::BattleVictory => {
+                h.i32(self.ui.battle_victory.exp);
+                h.i32(self.ui.battle_victory.cash);
+                h.usize(self.ui.battle_victory.level_ups.len());
+                for lv in &self.ui.battle_victory.level_ups {
+                    h.str(lv);
+                }
+            }
+            UiView::Dialog => {
+                let d = &self.ui.dialog;
+                h.bool(d.at_top);
+                h.str(&d.speaker);
+                h.str(&d.text);
+                h.opt_u16(d.portrait_rgm);
+                h.usize(d.page);
+                h.usize(d.total_pages);
+                h.usize(d.choice_cursor);
+                h.usize(d.choices.len());
+                for c in &d.choices {
+                    h.str(c);
+                }
+                if let Some(p) = &self.ui.prev_dialog {
+                    h.u8(1);
+                    h.bool(p.at_top);
+                    h.str(&p.speaker);
+                    h.opt_u16(p.portrait_rgm);
+                    h.usize(p.lines.len());
+                    for l in &p.lines {
+                        h.str(l);
+                    }
+                } else {
+                    h.u8(0);
+                }
+            }
+            UiView::StatusFbp000 => {
+                h.usize(self.state.party.len());
+                for pm in &self.state.party {
+                    h.u16(pm.role_id);
+                }
+                for r in &self.state.roles {
+                    h.u16(r.avatar_rgm);
+                    h.u16(r.level);
+                    h.u32(r.exp);
+                    h.u16(r.hp);
+                    h.u16(r.max_hp);
+                    h.u16(r.mp);
+                    h.u16(r.max_mp);
+                    for &s in &r.stats {
+                        h.u16(s);
+                    }
+                    for &e in &r.equipment {
+                        h.u16(e);
+                    }
+                    h.usize(r.poisons.len());
+                    for &p in &r.poisons {
+                        h.u16(p);
+                    }
+                    h.usize(r.statuses.len());
+                    for (&st, &t) in &r.statuses {
+                        h.u16(st);
+                        h.u16(t);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        h.0
+    }
+
+    fn sync_battle_hud_dirty(&mut self) {
+        if self.in_battle_hud() {
+            let key = self.compute_battle_hud_key();
+            if self.last_battle_hud_key != Some(key) {
+                self.compositor.mark_ui_dirty();
+            }
+        } else if self.last_battle_hud_key.is_some() {
+            self.last_battle_hud_key = None;
+            self.compositor.mark_ui_dirty();
+        }
+    }
+
     /// `true` when rendering now would reproduce the last rendered frame exactly, so a host may skip
     /// drawing and presenting. Compares everything the compositor reads: the `GameState` /
     /// `WorldRenderState` projections (the tick-driven `frame_count` only while the screen wave
@@ -1119,6 +1328,7 @@ impl PalRuntime {
     /// Host-side overlays drawn outside the compositor are the host's responsibility.
     pub fn frame_unchanged(&mut self) -> bool {
         self.flush_projection();
+        self.sync_battle_hud_dirty();
         if self.ui.dirty || self.compositor.ui_dirty {
             return false;
         }
@@ -1142,6 +1352,7 @@ impl PalRuntime {
 
     fn render_frame_inner(&mut self) {
         self.flush_projection();
+        self.sync_battle_hud_dirty();
         // Animation clock for render-only effects (screen wave): follow the 50 Hz game tick so
         // effects keep their speed whatever the host's draw rate (desktop/web cap drawing at 15 fps).
         self.world.frame_count = match self.game.as_ref() {
@@ -1160,6 +1371,174 @@ impl PalRuntime {
             .render_frame(state, world, |fb, cache, fonts, hd| {
                 draw_ui(fb, cache, fonts, ui, state, battle_ref, hd);
             });
+        self.last_battle_hud_key = if self.in_battle_hud() {
+            Some(self.compute_battle_hud_key())
+        } else {
+            None
+        };
+    }
+}
+
+struct Fnv64(u64);
+
+impl Fnv64 {
+    #[inline]
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+    #[inline]
+    fn bytes(&mut self, data: &[u8]) {
+        for &b in data {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    #[inline]
+    fn u8(&mut self, v: u8) {
+        self.bytes(&[v]);
+    }
+    #[inline]
+    fn bool(&mut self, v: bool) {
+        self.u8(u8::from(v));
+    }
+    #[inline]
+    fn u16(&mut self, v: u16) {
+        self.bytes(&v.to_le_bytes());
+    }
+    #[inline]
+    fn u32(&mut self, v: u32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    #[inline]
+    fn i32(&mut self, v: i32) {
+        self.bytes(&v.to_le_bytes());
+    }
+    #[inline]
+    fn u64(&mut self, v: u64) {
+        self.bytes(&v.to_le_bytes());
+    }
+    #[inline]
+    fn usize(&mut self, v: usize) {
+        self.u64(v as u64);
+    }
+    #[inline]
+    fn str(&mut self, s: &str) {
+        self.usize(s.len());
+        self.bytes(s.as_bytes());
+    }
+    #[inline]
+    fn opt_str(&mut self, s: Option<&str>) {
+        match s {
+            Some(t) => {
+                self.u8(1);
+                self.str(t);
+            }
+            None => self.u8(0),
+        }
+    }
+    #[inline]
+    fn opt_u16(&mut self, v: Option<u16>) {
+        match v {
+            Some(x) => {
+                self.u8(1);
+                self.u16(x);
+            }
+            None => self.u8(0),
+        }
+    }
+    #[inline]
+    fn opt_usize(&mut self, v: Option<usize>) {
+        match v {
+            Some(x) => {
+                self.u8(1);
+                self.usize(x);
+            }
+            None => self.u8(0),
+        }
+    }
+}
+
+fn hash_ui_view(h: &mut Fnv64, view: &UiView) {
+    use pal_ui::{BattleSubPhase, RoleSelectTarget, SaveSlotMode};
+    match *view {
+        UiView::None => h.u8(0),
+        UiView::Title => h.u8(1),
+        UiView::TitleOptions => h.u8(2),
+        UiView::Dialog => h.u8(3),
+        UiView::RootMenu => h.u8(4),
+        UiView::RoleSelect(t) => {
+            h.u8(5);
+            h.u8(match t {
+                RoleSelectTarget::Status => 0,
+                RoleSelectTarget::Magic => 1,
+                RoleSelectTarget::Equip => 2,
+            });
+        }
+        UiView::StatusFbp000 => h.u8(6),
+        UiView::EquipFbp001 => h.u8(7),
+        UiView::MagicGrid => h.u8(8),
+        UiView::FieldMagicTarget {
+            caster_idx,
+            magic_id,
+            target_idx,
+        } => {
+            h.u8(9);
+            h.usize(caster_idx);
+            h.u16(magic_id);
+            h.usize(target_idx);
+        }
+        UiView::ItemSubmenu => h.u8(10),
+        UiView::ItemGrid => h.u8(11),
+        UiView::FieldItemTarget {
+            item_id,
+            target_idx,
+        } => {
+            h.u8(12);
+            h.u16(item_id);
+            h.usize(target_idx);
+        }
+        UiView::SystemSubmenu => h.u8(13),
+        UiView::RemakeSubmenu => h.u8(14),
+        UiView::SaveLoadSlots(m) => {
+            h.u8(15);
+            h.u8(match m {
+                SaveSlotMode::LoadFromTitle => 0,
+                SaveSlotMode::LoadInGame => 1,
+                SaveSlotMode::SaveInGame => 2,
+            });
+        }
+        UiView::ReplayChapters => h.u8(16),
+        UiView::ReplayFinished => h.u8(17),
+        UiView::Shop => h.u8(18),
+        UiView::PawnshopSell => h.u8(19),
+        UiView::BattleHud(phase) => {
+            h.u8(20);
+            match phase {
+                BattleSubPhase::CommandWheel => h.u8(0),
+                BattleSubPhase::MiscMenu => h.u8(1),
+                BattleSubPhase::SelectEnemyForAttack => h.u8(2),
+                BattleSubPhase::SelectEnemyForCoop => h.u8(3),
+                BattleSubPhase::SelectMagic => h.u8(4),
+                BattleSubPhase::SelectEnemyForMagic(id) => {
+                    h.u8(5);
+                    h.u16(id);
+                }
+                BattleSubPhase::SelectAllyForMagic(id) => {
+                    h.u8(6);
+                    h.u16(id);
+                }
+                BattleSubPhase::SelectItem => h.u8(7),
+                BattleSubPhase::SelectEnemyForItem(id) => {
+                    h.u8(8);
+                    h.u16(id);
+                }
+                BattleSubPhase::SelectAllyForItem(id) => {
+                    h.u8(9);
+                    h.u16(id);
+                }
+            }
+        }
+        UiView::BattleVictory => h.u8(21),
     }
 }
 
@@ -1231,5 +1610,88 @@ mod tests {
         assert!(!rt.synth.hd_mode);
         assert_eq!(rt.compositor.fb.width, 320);
         assert_eq!(rt.compositor.fb.height, 200);
+    }
+
+    #[test]
+    fn battle_hud_dirty_gating_avoids_redundant_redraws_and_catches_all_hud_changes() {
+        let mut rt = PalRuntime::new(false);
+        rt.world.battle.active = true;
+        rt.world.battle.prompting = true;
+        rt.world.battle.active_hero = 0;
+        rt.world.battle.heroes = vec![BattleHeroVisual {
+            role_id: 0,
+            hp: 120,
+            max_hp: 150,
+            mp: 50,
+            max_mp: 100,
+            atb_pct: 40,
+            x: 200,
+            y: 160,
+            name: "Hero".into(),
+            ..Default::default()
+        }];
+        rt.world.battle.enemies = vec![BattleEnemyVisual {
+            slot: 0,
+            hp: 80,
+            max_hp: 80,
+            alive: true,
+            x: 100,
+            y: 100,
+            name: "Slime".into(),
+            ..Default::default()
+        }];
+        rt.ui.set_view(UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel));
+        rt.ui.dirty = false;
+
+        // First render draws the battle HUD and records `last_battle_hud_key`.
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
+        assert!(rt.last_battle_hud_key.is_some());
+
+        // No HUD change -> stays clean even when `target_blink` flips on CommandWheel.
+        rt.world.battle.target_blink = !rt.world.battle.target_blink;
+        rt.sync_battle_hud_dirty();
+        assert!(!rt.compositor.ui_dirty, "CommandWheel must not dirty UI on target_blink");
+
+        // Mid-turn HP change -> marks UI dirty.
+        rt.world.battle.heroes[0].hp = 100;
+        rt.sync_battle_hud_dirty();
+        assert!(rt.compositor.ui_dirty, "HP drop must dirty battle HUD");
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
+
+        // ATB tick -> marks UI dirty.
+        rt.world.battle.heroes[0].atb_pct = 44;
+        rt.sync_battle_hud_dirty();
+        assert!(rt.compositor.ui_dirty, "ATB progress must dirty battle HUD");
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
+
+        // Spell banner -> marks UI dirty.
+        rt.world.battle.spell_banner = Some("御剑术".into());
+        rt.sync_battle_hud_dirty();
+        assert!(rt.compositor.ui_dirty, "spell banner must dirty battle HUD");
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
+
+        // Target blink during SelectAllyForMagic -> marks UI dirty.
+        rt.ui.set_view(UiView::BattleHud(pal_ui::BattleSubPhase::SelectAllyForMagic(1)));
+        rt.ui.dirty = false;
+        rt.world.battle.selected_ally = Some(0);
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
+        rt.world.battle.target_blink = !rt.world.battle.target_blink;
+        rt.sync_battle_hud_dirty();
+        assert!(rt.compositor.ui_dirty, "SelectAlly target_blink must dirty battle HUD");
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
+
+        // Leaving battle clears `last_battle_hud_key` and marks UI dirty.
+        rt.world.battle.active = false;
+        rt.ui.set_view(UiView::None);
+        rt.ui.dirty = false;
+        rt.sync_battle_hud_dirty();
+        assert!(rt.last_battle_hud_key.is_none());
+        assert!(rt.compositor.ui_dirty);
     }
 }
