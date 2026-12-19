@@ -106,26 +106,50 @@ impl FontEngine {
     /// Rasterize `ch` at `px_size` pixels per em. Metrics follow the previous `fontdue` convention so
     /// drawing code is unchanged: `xmin` = left edge from the pen position, `ymin` = bitmap bottom
     /// relative to the baseline (positive up), bitmap rows top-to-bottom with 0..=255 coverage.
+    ///
+    /// Renders at 2× scale and 2×2 box-downsamples directly into the 1× output buffer to eliminate
+    /// `ab_glyph_rasterizer::draw_quad`'s coarse Bézier chord faceting on curves (#43) with zero
+    /// new dependencies or extra steady-state RAM.
     fn rasterize_glyph(font: &FontVec, ch: char, px_size: u16) -> CachedGlyph {
         // `px_size` is pixels per em (fontdue convention); ab_glyph's PxScale is the ascent-descent height.
         let upem = font.units_per_em().unwrap_or(1000.0);
-        let scale = ab_glyph::PxScale::from(px_size as f32 * font.height_unscaled() / upem);
+        let scale_1x = ab_glyph::PxScale::from(px_size as f32 * font.height_unscaled() / upem);
         let gid = font.glyph_id(ch);
-        let advance_x = font.as_scaled(scale).h_advance(gid);
-        let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+        let advance_x = font.as_scaled(scale_1x).h_advance(gid);
+        let scale_2x = ab_glyph::PxScale::from(scale_1x.x * 2.0);
+        let glyph = gid.with_scale_and_position(scale_2x, ab_glyph::point(0.0, 0.0));
         let Some(outlined) = font.outline_glyph(glyph) else {
             return CachedGlyph { width: 0, height: 0, xmin: 0, ymin: 0, advance_x, bitmap: Vec::new() };
         };
-        let b = outlined.px_bounds();
-        let (width, height) = ((b.max.x - b.min.x) as usize, (b.max.y - b.min.y) as usize);
-        let mut bitmap = vec![0u8; width * height];
+        let b2 = outlined.px_bounds();
+        let min_x2 = b2.min.x.floor() as i32;
+        let min_y2 = b2.min.y.floor() as i32;
+        let max_x2 = b2.max.x.ceil() as i32;
+        let max_y2 = b2.max.y.ceil() as i32;
+        let x0 = min_x2.div_euclid(2) * 2;
+        let y0 = min_y2.div_euclid(2) * 2;
+        let x1 = (max_x2 + 1).div_euclid(2) * 2;
+        let y1 = (max_y2 + 1).div_euclid(2) * 2;
+        let width = ((x1 - x0) / 2).max(0) as usize;
+        let height = ((y1 - y0) / 2).max(0) as usize;
+        if width == 0 || height == 0 {
+            return CachedGlyph { width: 0, height: 0, xmin: 0, ymin: 0, advance_x, bitmap: Vec::new() };
+        }
+        let off_x = (min_x2 - x0).max(0) as usize;
+        let off_y = (min_y2 - y0).max(0) as usize;
+        let mut accum = vec![0.0f32; width * height];
         outlined.draw(|x, y, c| {
-            let (x, y) = (x as usize, y as usize);
-            if x < width && y < height {
-                bitmap[y * width + x] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let dx = (x as usize + off_x) / 2;
+            let dy = (y as usize + off_y) / 2;
+            if dx < width && dy < height {
+                accum[dy * width + dx] += c.clamp(0.0, 1.0);
             }
         });
-        CachedGlyph { width, height, xmin: b.min.x as i32, ymin: -(b.max.y as i32), advance_x, bitmap }
+        let bitmap = accum
+            .into_iter()
+            .map(|sum| ((sum * 0.25).clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        CachedGlyph { width, height, xmin: x0 / 2, ymin: -(y1 / 2), advance_x, bitmap }
     }
 
     fn rasterize_ttf(&mut self, ch: char, px_size: u16) -> Option<&CachedGlyph> {
@@ -753,5 +777,24 @@ mod tests {
                 assert!(has_black && has_white, "expected outline and fill pixels for px_size={px_size}");
             }
         }
+    }
+
+    #[test]
+    fn test_rasterize_glyph_2x_supersample_metrics_and_aa() {
+        let ttf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../site/assets/fonts/pal-latin.ttf");
+        let Ok(bytes) = std::fs::read(&ttf_path) else {
+            return;
+        };
+        let font = ab_glyph::FontVec::try_from_vec(bytes).unwrap();
+        let g = FontEngine::rasterize_glyph(&font, 'e', 24);
+        assert!(g.width > 4 && g.height > 4);
+        assert_eq!(g.bitmap.len(), g.width * g.height);
+        assert!(g.advance_x > 4.0);
+        // Curved glyph 'e' must contain rich intermediate AA coverage values (not binary).
+        let mid_levels = g.bitmap.iter().filter(|&&v| v > 16 && v < 240).count();
+        assert!(mid_levels >= 8, "expected smooth AA mid-levels, got {mid_levels}");
+        // Metrics stay anchored to 1x scale (width/height roughly proportional to px_size).
+        assert!(g.width <= 28 && g.height <= 28, "unexpected 2x-sized output: {}x{}", g.width, g.height);
     }
 }
