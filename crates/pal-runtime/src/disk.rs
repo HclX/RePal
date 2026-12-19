@@ -610,6 +610,8 @@ pub fn find_preset_save_file(index: usize, assets_root: Option<&Path>) -> Option
 #[derive(Debug, Clone)]
 pub struct OrigSaveEntry {
     pub slot: usize,
+    pub scene_id: u16,
+    pub lv_part: String,
     pub file_key: String,
     pub detail_zh: String,
     pub detail_en: String,
@@ -634,7 +636,7 @@ pub fn parse_orig_saves_manifest(yaml_str: &str) -> Vec<OrigSaveEntry> {
         if file_key.contains("..") || file_key.starts_with('/') {
             continue;
         }
-        let sid = item["scene_id"].as_u64().unwrap_or(1);
+        let sid = item["scene_id"].as_u64().unwrap_or(1) as u16;
         let sname = item["scene_name"].as_str().unwrap_or("");
         let party = item["party_summary"].as_str().unwrap_or("");
         let lv_part = party
@@ -663,6 +665,8 @@ pub fn parse_orig_saves_manifest(yaml_str: &str) -> Vec<OrigSaveEntry> {
         };
         out.push(OrigSaveEntry {
             slot,
+            scene_id: sid,
+            lv_part,
             file_key: file_key.to_string(),
             detail_zh,
             detail_en,
@@ -688,28 +692,25 @@ fn populate_save_slots(
     preset_dir: Option<&Path>,
     rt: &mut crate::PalRuntime,
 ) {
+    let lang = rt.ui.lang;
     let count = rt.ui.save_slots.len();
     for i in 0..count {
         let p = saves_dir.join(format!("slot_{i}.json"));
         let mut exists = false;
-        let mut detail = match rt.ui.lang {
+        let mut detail = match lang {
             pal_core::Language::En => "Empty".to_string(),
             _ => "空".to_string(),
         };
         if let Ok(raw) = fs::read_to_string(&p) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 exists = true;
-                let sid = v["sceneId"].as_u64().unwrap_or(1);
+                let sid = v["sceneId"].as_u64().unwrap_or(1) as u16;
                 let lv = v["roles"][0]["level"].as_u64().unwrap_or(1);
-                detail = match rt.ui.lang {
-                    pal_core::Language::En => format!("Scene #{sid}  Lv.{lv}"),
-                    pal_core::Language::ZhHans => format!("场景#{sid} Lv.{lv}"),
-                    pal_core::Language::ZhHant => format!("場景#{sid} Lv.{lv}"),
-                };
+                detail = rt.resolve_save_slot_detail(sid, lv, v["sceneName"].as_str());
             }
         } else if i == 0 && has_orig_slot0 {
             exists = true;
-            detail = match rt.ui.lang {
+            detail = match lang {
                 pal_core::Language::En => "Classic Save #10".to_string(),
                 pal_core::Language::ZhHans => "经典存档 #10 (余杭客栈)".to_string(),
                 pal_core::Language::ZhHant => "經典存檔 #10 (餘杭客棧)".to_string(),
@@ -729,7 +730,7 @@ fn populate_save_slots(
             slot: e.index,
             label: format!("演示 {:02}", e.index + 1),
             exists: true,
-            detail: e.label(rt.ui.lang).to_string(),
+            detail: e.label(lang).to_string(),
         })
         .collect();
 
@@ -737,18 +738,23 @@ fn populate_save_slots(
         .map(parse_orig_saves_manifest)
         .unwrap_or_default()
         .into_iter()
-        .map(|e| pal_ui::SaveSlotSummary {
-            slot: e.slot,
-            label: format!("原版 {:02}", e.slot),
-            exists: true,
-            detail: if rt.ui.lang.is_en() {
-                e.detail_en
-            } else {
-                e.detail_zh
-            },
+        .map(|e| {
+            let detail = rt.resolve_orig_save_detail(
+                e.scene_id,
+                &e.lv_part,
+                &e.detail_zh,
+                &e.detail_en,
+            );
+            pal_ui::SaveSlotSummary {
+                slot: e.slot,
+                label: format!("原版 {:02}", e.slot),
+                exists: true,
+                detail,
+            }
         })
         .collect();
 
+    rt.ui.reset_save_marquee();
     rt.compositor.mark_ui_dirty();
 }
 
@@ -1066,6 +1072,102 @@ saves:
         assert_eq!(rt.ui.orig_saves.len(), 2);
         assert_eq!(rt.ui.orig_saves[0].slot, 0);
         assert_eq!(rt.ui.orig_saves[1].slot, 10);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn populate_save_slots_resolves_scene_names_across_languages() {
+        let tmp = std::env::temp_dir().join(format!("repal_sname_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        // Slot 1 has json sceneName; Slot 2 lacks sceneName and relies on data.scenes / i18n_en.scenes
+        fs::write(
+            tmp.join("slot_1.json"),
+            r#"{"sceneId": 1, "sceneName": "盛渔村·客栈客房与厨房", "roles": [{"level": 5}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            tmp.join("slot_2.json"),
+            r#"{"sceneId": 156, "roles": [{"level": 42}]}"#,
+        )
+        .unwrap();
+        let orig_yaml = r#"
+saves:
+- slot: 6
+  file: orig_saves/6.rpg
+  scene_id: 28
+  scene_name: '场景 #028 (Map 27)'
+  party_summary: 李逍遥 Lv.85
+"#;
+
+        let mut rt = crate::PalRuntime::new(true);
+        rt.data.scenes.insert(
+            1,
+            pal_core::game::data::SceneDef {
+                id: 1,
+                name: "盛渔村·客栈客房与厨房".into(),
+                map_id: 12,
+                script_enter: String::new(),
+                script_teleport: String::new(),
+                event_start: 1,
+                event_end: 32,
+            },
+        );
+        rt.data.scenes.insert(
+            156,
+            pal_core::game::data::SceneDef {
+                id: 156,
+                name: "锁妖塔·七层(血海铁链三机关)".into(),
+                map_id: 120,
+                script_enter: String::new(),
+                script_teleport: String::new(),
+                event_start: 1,
+                event_end: 10,
+            },
+        );
+        rt.data.scenes.insert(
+            28,
+            pal_core::game::data::SceneDef {
+                id: 28,
+                name: "隐龙窟·前厅".into(),
+                map_id: 27,
+                script_enter: String::new(),
+                script_teleport: String::new(),
+                event_start: 1,
+                event_end: 10,
+            },
+        );
+        rt.load_i18n_en(&serde_json::json!({
+            "scenes": {
+                "1": "Shengyu Village - Inn Rooms & Kitchen",
+                "156": "Demon Lock Tower - Floor 7",
+                "28": "Hidden Dragon Cave - Foyer"
+            }
+        }));
+
+        // Simplified Chinese
+        rt.ui.lang = pal_core::Language::ZhHans;
+        populate_save_slots(&tmp, false, Some(orig_yaml), None, &mut rt);
+        assert_eq!(rt.ui.save_slots[1].detail, "盛渔村·客栈客房与厨房 Lv.5");
+        assert_eq!(rt.ui.save_slots[2].detail, "锁妖塔·七层(血海铁链三机关) Lv.42");
+        assert_eq!(rt.ui.orig_saves[0].detail, "前厅 Lv.85");
+
+        // English
+        rt.ui.lang = pal_core::Language::En;
+        populate_save_slots(&tmp, false, Some(orig_yaml), None, &mut rt);
+        assert_eq!(rt.ui.save_slots[1].detail, "Shengyu Village - Inn Rooms & Kitchen Lv.5");
+        assert_eq!(rt.ui.save_slots[2].detail, "Demon Lock Tower - Floor 7 Lv.42");
+        assert_eq!(rt.ui.orig_saves[0].detail, "Foyer Lv.85");
+
+        // Without game data loaded, slot 1 falls back to JSON sceneName in Zh, never leaks Zh in En
+        let mut rt_empty = crate::PalRuntime::new(true);
+        rt_empty.ui.lang = pal_core::Language::ZhHans;
+        populate_save_slots(&tmp, false, Some(orig_yaml), None, &mut rt_empty);
+        assert_eq!(rt_empty.ui.save_slots[1].detail, "盛渔村·客栈客房与厨房 Lv.5");
+        rt_empty.ui.lang = pal_core::Language::En;
+        populate_save_slots(&tmp, false, Some(orig_yaml), None, &mut rt_empty);
+        assert_eq!(rt_empty.ui.save_slots[1].detail, "Scene #1 Lv.5");
 
         let _ = fs::remove_dir_all(&tmp);
     }

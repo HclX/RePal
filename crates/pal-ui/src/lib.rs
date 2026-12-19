@@ -998,4 +998,36 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn save_marquee_ping_pong_and_pause_skip() {
+        use crate::state::compute_save_marquee_offset;
+
+        // Non-overflowing stays 0 forever
+        assert_eq!(compute_save_marquee_offset(0, 0), 0);
+        assert_eq!(compute_save_marquee_offset(200, 0), 0);
+
+        // Overflow = 10 -> pause 50 ticks (0), travel 20 ticks (0->10), pause 50 ticks (10), travel 20 ticks (10->0)
+        assert_eq!(compute_save_marquee_offset(0, 10), 0);
+        assert_eq!(compute_save_marquee_offset(49, 10), 0);
+        assert_eq!(compute_save_marquee_offset(52, 10), 1);
+        assert_eq!(compute_save_marquee_offset(70, 10), 10);
+        assert_eq!(compute_save_marquee_offset(119, 10), 10);
+        assert_eq!(compute_save_marquee_offset(122, 10), 9);
+        assert_eq!(compute_save_marquee_offset(140, 10), 0);
+
+        // step_save_marquee stays silent when outside SaveLoadSlots, when overflow == 0, and during pauses
+        let mut ui = UiState::new();
+        ui.save_marquee_overflow_px = 10;
+        assert!(!ui.step_save_marquee());
+        ui.set_view(UiView::SaveLoadSlots(SaveSlotMode::LoadFromTitle));
+        assert_eq!(ui.save_marquee_overflow_px, 0);
+        assert!(!ui.step_save_marquee());
+        ui.save_marquee_overflow_px = 10;
+        let dirty_ticks: usize = (0..140).filter(|_| ui.step_save_marquee()).count();
+        assert_eq!(dirty_ticks, 20, "expected exactly 10 forward + 10 backward redraws");
+        ui.set_view(UiView::Title);
+        assert_eq!(ui.save_marquee_offset_px, 0);
+        assert_eq!(ui.save_marquee_tick, 0);
+    }
 }

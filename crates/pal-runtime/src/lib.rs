@@ -133,6 +133,57 @@ impl PalRuntime {
         self.project();
     }
 
+    /// Resolve a localized scene name from loaded game data (`i18n_en.scenes` for English,
+    /// `data.scenes` for Chinese), working both before and after `self.game` starts.
+    pub fn lookup_scene_name_for_lang(
+        &self,
+        sid: u16,
+        lang: pal_core::Language,
+    ) -> Option<String> {
+        let data = self.game.as_ref().map(|g| &g.data).unwrap_or(&self.data);
+        if lang.is_en() {
+            return data.i18n_en.scene_name(sid).map(|en| en.to_string());
+        }
+        data.scenes
+            .get(&sid)
+            .map(|s| s.name.trim())
+            .filter(|n| !n.is_empty())
+            .map(|n| n.to_string())
+    }
+
+    /// Format a user save-slot detail line (`"<scene> Lv.<n>"`) using loaded game data first,
+    /// falling back to the save JSON's `sceneName` (non-English) or `"Scene #<id>"`.
+    pub fn resolve_save_slot_detail(
+        &self,
+        scene_id: u16,
+        level: u64,
+        json_scene_name: Option<&str>,
+    ) -> String {
+        let lang = self.ui.lang;
+        let data_name = self.lookup_scene_name_for_lang(scene_id, lang);
+        format_save_slot_detail(lang, scene_id, level, data_name.as_deref(), json_scene_name)
+    }
+
+    /// Format an original DOS save-slot detail line using loaded game data when available,
+    /// falling back to the manifest's `detail_zh` / `detail_en`.
+    pub fn resolve_orig_save_detail(
+        &self,
+        scene_id: u16,
+        lv_part: &str,
+        fallback_zh: &str,
+        fallback_en: &str,
+    ) -> String {
+        let lang = self.ui.lang;
+        let data_name = self.lookup_scene_name_for_lang(scene_id, lang);
+        format_orig_save_detail(
+            lang,
+            lv_part,
+            data_name.as_deref(),
+            fallback_zh,
+            fallback_en,
+        )
+    }
+
     /// Merge an English i18n JSON overlay (`tables.json`, `scripts_*.json`).
     pub fn load_i18n_en(&mut self, doc: &serde_json::Value) {
         if let Some(g) = self.game.as_mut() {
@@ -469,6 +520,9 @@ impl PalRuntime {
                 self.ui.toast_text = None;
                 self.compositor.mark_ui_dirty();
             }
+        }
+        if self.ui.step_save_marquee() {
+            self.compositor.mark_ui_dirty();
         }
         let Some(g) = self.game.as_mut() else { return };
         g.menu_open = is_menu_view(&self.ui.view);
@@ -1376,6 +1430,83 @@ impl PalRuntime {
         } else {
             None
         };
+    }
+}
+
+/// Returns true when a scene name is blank or a numeric placeholder (`"场景 #28"`, `"Scene #28"`).
+pub fn is_generic_scene_name(name: &str) -> bool {
+    let t = name.trim();
+    t.is_empty()
+        || t.starts_with("场景 #")
+        || t.starts_with("场景#")
+        || t.starts_with("場景 #")
+        || t.starts_with("場景#")
+        || t.starts_with("Scene #")
+}
+
+/// Format a save-slot detail line (`"<scene> Lv.<n>"`), shared by Desktop, Headless, and Web.
+pub fn format_save_slot_detail(
+    lang: pal_core::Language,
+    scene_id: u16,
+    level: u64,
+    data_scene_name: Option<&str>,
+    json_scene_name: Option<&str>,
+) -> String {
+    let name = data_scene_name
+        .map(str::trim)
+        .filter(|s| !is_generic_scene_name(s))
+        .or_else(|| {
+            if lang.is_en() {
+                None
+            } else {
+                json_scene_name
+                    .map(str::trim)
+                    .filter(|s| !is_generic_scene_name(s))
+            }
+        });
+    let base = match name {
+        Some(n) => n.to_string(),
+        None => match lang {
+            pal_core::Language::En => format!("Scene #{scene_id}"),
+            pal_core::Language::ZhHans => format!("场景#{scene_id}"),
+            pal_core::Language::ZhHant => format!("場景#{scene_id}"),
+        },
+    };
+    if level > 0 {
+        format!("{base} Lv.{level}")
+    } else {
+        base
+    }
+}
+
+/// Format an original DOS save-slot detail line (`"<short scene> Lv.<n>"`), shared by Desktop and Web.
+pub fn format_orig_save_detail(
+    lang: pal_core::Language,
+    lv_part: &str,
+    data_scene_name: Option<&str>,
+    fallback_zh: &str,
+    fallback_en: &str,
+) -> String {
+    if let Some(dn) = data_scene_name
+        .map(str::trim)
+        .filter(|s| !is_generic_scene_name(s))
+    {
+        let short = if lang.is_en() {
+            dn.split(" - ").last().unwrap_or(dn).trim()
+        } else if is_generic_scene_name(fallback_zh) {
+            dn.split('·').last().unwrap_or(dn).trim()
+        } else {
+            fallback_zh.split(" Lv.").next().unwrap_or(fallback_zh).trim()
+        };
+        if lv_part.is_empty() {
+            short.to_string()
+        } else {
+            format!("{short} {lv_part}")
+        }
+    } else if lang.is_en() {
+        fallback_en.to_string()
+    } else {
+        fallback_zh.to_string()
     }
 }
 

@@ -333,12 +333,15 @@ function formatOrigSaveLabels(item) {
   const sname = String(item?.scene_name || "");
   const party = String(item?.party_summary || "");
   const lvMatch = party.match(/Lv\.(\d+)/);
-  const lvPart = lvMatch ? `Lv.${lvMatch[1]}` : "";
+  const level = lvMatch ? Number(lvMatch[1]) : 0;
+  const lvPart = level > 0 ? `Lv.${level}` : "";
   const shortScene = sname.split("·").pop().split(" (Map")[0].trim();
   const detailZh = lvPart ? `${shortScene} ${lvPart}` : shortScene;
   const detailEn = lvPart ? `Scene #${sid} ${lvPart}` : `Scene #${sid}`;
   return {
     slot,
+    sceneId: sid,
+    level,
     file: String(item?.file || `orig_saves/${slot}.rpg`),
     detailZh,
     detailEn,
@@ -473,9 +476,20 @@ export class WasmHudAdapter {
           exists = 1;
           const sid = parsed.sceneId || 1;
           const lv = parsed.roles?.[0]?.level ?? 1;
+          if (w.wasm_ui_set_save_slot_scene) {
+            const jsonName = typeof parsed.sceneName === "string" ? parsed.sceneName : "";
+            w.wasm_ui_set_save_slot_scene(
+              slot >>> 0,
+              exists >>> 0,
+              sid >>> 0,
+              lv >>> 0,
+              writeKeyStr(this.wasm, jsonName)
+            );
+            continue;
+          }
           detail = isEn
-            ? `Scene #${sid}  Lv.${lv}`
-            : `${parsed.sceneName || (isHans ? `场景#${sid}` : `場景#${sid}`)}  Lv.${lv}`;
+            ? `Scene #${sid} Lv.${lv}`
+            : `${parsed.sceneName || (isHans ? `场景#${sid}` : `場景#${sid}`)} Lv.${lv}`;
         }
       } catch {
         // ignore storage errors
@@ -493,16 +507,27 @@ export class WasmHudAdapter {
         w.wasm_ui_set_demo_save(i >>> 0, _demoSaves.length >>> 0, writeKeyStr(this.wasm, detail));
       }
     }
-    if (w.wasm_ui_set_orig_save) {
+    if (w.wasm_ui_set_orig_save_scene || w.wasm_ui_set_orig_save) {
       for (let i = 0; i < _origSaves.length; i++) {
         const item = _origSaves[i];
-        const detail = isEn ? item.detailEn : item.detailZh;
-        w.wasm_ui_set_orig_save(
-          i >>> 0,
-          _origSaves.length >>> 0,
-          item.slot >>> 0,
-          writeKeyStr(this.wasm, detail)
-        );
+        if (w.wasm_ui_set_orig_save_scene) {
+          w.wasm_ui_set_orig_save_scene(
+            i >>> 0,
+            _origSaves.length >>> 0,
+            item.slot >>> 0,
+            item.sceneId >>> 0,
+            item.level >>> 0,
+            writeKeyStr(this.wasm, item.detailZh)
+          );
+        } else {
+          const detail = isEn ? item.detailEn : item.detailZh;
+          w.wasm_ui_set_orig_save(
+            i >>> 0,
+            _origSaves.length >>> 0,
+            item.slot >>> 0,
+            writeKeyStr(this.wasm, detail)
+          );
+        }
       }
     }
   }

@@ -323,6 +323,22 @@ impl FontEngine {
     }
 
     pub fn draw_text(&mut self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, px_size: u16, color: Color) {
+        let clip = [0, 0, fb.width as i32, fb.height as i32];
+        self.draw_text_clipped(fb, x, y, text, px_size, color, clip);
+    }
+
+    /// Draw text clipped strictly to half-open rectangle `clip = [x0, y0, x1, y1]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_clipped(
+        &mut self,
+        fb: &mut Framebuffer,
+        x: i32,
+        y: i32,
+        text: &str,
+        px_size: u16,
+        color: Color,
+        clip: [i32; 4],
+    ) {
         let px_size = px_size.max(8);
         if self.has_ttf() {
             let baseline = y + ((px_size as f32) * 0.82) as i32;
@@ -331,7 +347,7 @@ impl FontEngine {
                 if let Some(g) = self.rasterize_ttf(ch, px_size) {
                     let gx0 = pen_x.round() as i32 + g.xmin;
                     let gy0 = baseline - g.height as i32 - g.ymin;
-                    blit_glyph_bitmap(fb, g, gx0, gy0, color);
+                    blit_glyph_bitmap_clipped(fb, g, gx0, gy0, color, clip);
                     pen_x += g.advance_x;
                 } else {
                     pen_x += (px_size as f32) * 0.6;
@@ -352,7 +368,7 @@ impl FontEngine {
                         let bits = asc[base + row];
                         for col in 0..8 {
                             if (bits & (0x80 >> col)) != 0 {
-                                fb.fill_rect(cur_x + col * s, y + (row as i32) * s, s, s, color);
+                                fill_rect_clipped(fb, cur_x + col * s, y + (row as i32) * s, s, s, color, clip);
                             }
                         }
                     }
@@ -365,14 +381,21 @@ impl FontEngine {
                 for (row, &bits) in glyph.iter().enumerate() {
                     for col in 0..8 {
                         if (bits & (1 << col)) != 0 {
-                            fb.fill_rect(cur_x + col * scale, y + (row as i32) * scale, scale, scale, color);
+                            fill_rect_clipped(fb, cur_x + col * scale, y + (row as i32) * scale, scale, scale, color, clip);
                         }
                     }
                 }
                 cur_x += 8 * scale;
             } else {
                 // Simple placeholder box for non-ASCII when no CJK font is loaded
-                fb.stroke_rect(cur_x + 1, y + 1, 10 * scale, 7 * scale, 1, color);
+                let bx = cur_x + 1;
+                let by = y + 1;
+                let bw = 10 * scale;
+                let bh = 7 * scale;
+                fill_rect_clipped(fb, bx, by, bw, 1, color, clip);
+                fill_rect_clipped(fb, bx, by + bh - 1, bw, 1, color, clip);
+                fill_rect_clipped(fb, bx, by, 1, bh, color, clip);
+                fill_rect_clipped(fb, bx + bw - 1, by, 1, bh, color, clip);
                 cur_x += 12 * scale;
             }
         }
@@ -388,6 +411,26 @@ impl FontEngine {
         color: Color,
         outline: Color,
     ) {
+        let clip = [0, 0, fb.width as i32, fb.height as i32];
+        self.draw_text_outlined_clipped(fb, x, y, text, px_size, color, outline, clip);
+    }
+
+    /// Draw outlined text clipped strictly to half-open rectangle `clip = [x0, y0, x1, y1]`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_outlined_clipped(
+        &mut self,
+        fb: &mut Framebuffer,
+        x: i32,
+        y: i32,
+        text: &str,
+        px_size: u16,
+        color: Color,
+        outline: Color,
+        clip: [i32; 4],
+    ) {
+        if clip[0] >= clip[2] || clip[1] >= clip[3] {
+            return;
+        }
         let px_size = px_size.max(8);
         if self.has_ttf() {
             let baseline = y + ((px_size as f32) * 0.82) as i32;
@@ -398,7 +441,7 @@ impl FontEngine {
                     if let Some(g) = self.rasterize_outlined_ttf(ch, px_size) {
                         let gx0 = pen_x.round() as i32 + g.xmin;
                         let gy0 = baseline - g.height as i32 - g.ymin;
-                        blit_glyph_bitmap(fb, g, gx0, gy0, outline);
+                        blit_glyph_bitmap_clipped(fb, g, gx0, gy0, outline, clip);
                         pen_x += g.advance_x;
                     } else {
                         pen_x += (px_size as f32) * 0.6;
@@ -412,7 +455,7 @@ impl FontEngine {
                     if let Some(g) = self.rasterize_ttf(ch, px_size) {
                         let gx0 = pen_x.round() as i32 + g.xmin;
                         let gy0 = baseline - g.height as i32 - g.ymin;
-                        blit_glyph_bitmap(fb, g, gx0, gy0, color);
+                        blit_glyph_bitmap_clipped(fb, g, gx0, gy0, color, clip);
                         pen_x += g.advance_x;
                     } else {
                         pen_x += (px_size as f32) * 0.6;
@@ -424,15 +467,15 @@ impl FontEngine {
 
         let d = if px_size >= 24 { 2 } else { 1 };
         // Full 8-direction pixel stroke for fallback bitmap fonts (WOR16.ASC / 8x8 ASCII).
-        self.draw_text(fb, x - d, y - d, text, px_size, outline);
-        self.draw_text(fb, x, y - d, text, px_size, outline);
-        self.draw_text(fb, x + d, y - d, text, px_size, outline);
-        self.draw_text(fb, x - d, y, text, px_size, outline);
-        self.draw_text(fb, x + d, y, text, px_size, outline);
-        self.draw_text(fb, x - d, y + d, text, px_size, outline);
-        self.draw_text(fb, x, y + d, text, px_size, outline);
-        self.draw_text(fb, x + d, y + d, text, px_size, outline);
-        self.draw_text(fb, x, y, text, px_size, color);
+        self.draw_text_clipped(fb, x - d, y - d, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x, y - d, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x + d, y - d, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x - d, y, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x + d, y, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x - d, y + d, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x, y + d, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x + d, y + d, text, px_size, outline, clip);
+        self.draw_text_clipped(fb, x, y, text, px_size, color, clip);
     }
 
     pub fn draw_text_centered(
@@ -538,18 +581,56 @@ impl FontEngine {
     }
 }
 
-/// Blend a single cached coverage glyph bitmap into `fb` with clipped row slices (zero per-pixel bounds checks).
+/// Fill a rectangle clipped strictly to half-open rectangle `clip = [x0, y0, x1, y1]`.
+fn fill_rect_clipped(
+    fb: &mut Framebuffer,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    color: Color,
+    clip: [i32; 4],
+) {
+    let x0 = x.max(clip[0]);
+    let y0 = y.max(clip[1]);
+    let x1 = (x + w).min(clip[2]);
+    let y1 = (y + h).min(clip[3]);
+    if x1 > x0 && y1 > y0 {
+        fb.fill_rect(x0, y0, x1 - x0, y1 - y0, color);
+    }
+}
+
+/// Blend a single cached coverage glyph bitmap into `fb` clipped to the framebuffer bounds.
+#[cfg(test)]
 fn blit_glyph_bitmap(fb: &mut Framebuffer, g: &CachedGlyph, gx0: i32, gy0: i32, color: Color) {
+    let clip = [0, 0, fb.width as i32, fb.height as i32];
+    blit_glyph_bitmap_clipped(fb, g, gx0, gy0, color, clip);
+}
+
+/// Blend a single cached coverage glyph bitmap into `fb` clipped to half-open `clip = [x0, y0, x1, y1]`.
+fn blit_glyph_bitmap_clipped(
+    fb: &mut Framebuffer,
+    g: &CachedGlyph,
+    gx0: i32,
+    gy0: i32,
+    color: Color,
+    clip: [i32; 4],
+) {
     let [cr, cg, cb, ca] = color.0;
     if g.width == 0 || g.height == 0 || ca == 0 {
         return;
     }
-    let fb_w = fb.width as i32;
-    let fb_h = fb.height as i32;
-    let row_start = 0i32.saturating_sub(gy0).max(0) as usize;
-    let row_end = fb_h.saturating_sub(gy0).clamp(0, g.height as i32) as usize;
-    let col_start = 0i32.saturating_sub(gx0).max(0) as usize;
-    let col_end = fb_w.saturating_sub(gx0).clamp(0, g.width as i32) as usize;
+    let clip_x0 = clip[0].max(0);
+    let clip_y0 = clip[1].max(0);
+    let clip_x1 = clip[2].min(fb.width as i32);
+    let clip_y1 = clip[3].min(fb.height as i32);
+    if clip_x0 >= clip_x1 || clip_y0 >= clip_y1 {
+        return;
+    }
+    let row_start = clip_y0.saturating_sub(gy0).max(0) as usize;
+    let row_end = clip_y1.saturating_sub(gy0).clamp(0, g.height as i32) as usize;
+    let col_start = clip_x0.saturating_sub(gx0).max(0) as usize;
+    let col_end = clip_x1.saturating_sub(gx0).clamp(0, g.width as i32) as usize;
     if row_start >= row_end || col_start >= col_end {
         return;
     }
@@ -796,5 +877,52 @@ mod tests {
         assert!(mid_levels >= 8, "expected smooth AA mid-levels, got {mid_levels}");
         // Metrics stay anchored to 1x scale (width/height roughly proportional to px_size).
         assert!(g.width <= 28 && g.height <= 28, "unexpected 2x-sized output: {}x{}", g.width, g.height);
+    }
+
+    #[test]
+    fn test_draw_text_outlined_clipped_respects_bounds() {
+        let bg = Color::rgba(12, 34, 56, 255);
+        let clip = [20, 10, 48, 30];
+
+        // Fallback bitmap path
+        let mut bm_fonts = FontEngine::new();
+        let mut fb = Framebuffer::new(80, 40);
+        fb.clear(bg);
+        bm_fonts.draw_text_outlined_clipped(&mut fb, 4, 12, "0123456789", 16, Color::WHITE, Color::BLACK, clip);
+        for y in 0..40i32 {
+            for x in 0..80i32 {
+                let inside = x >= clip[0] && x < clip[2] && y >= clip[1] && y < clip[3];
+                if !inside {
+                    let i = ((y as usize) * 80 + (x as usize)) * 4;
+                    assert_eq!(&fb.pixels[i..i + 4], &bg.0, "bitmap leak at ({x}, {y})");
+                }
+            }
+        }
+        let inside_changed = (clip[1]..clip[3]).any(|y| {
+            (clip[0]..clip[2]).any(|x| {
+                let i = ((y as usize) * 80 + (x as usize)) * 4;
+                fb.pixels[i..i + 4] != bg.0
+            })
+        });
+        assert!(inside_changed, "expected clipped bitmap pixels inside clip rect");
+
+        // TTF path
+        let ttf_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../site/assets/fonts/pal-latin.ttf");
+        if let Ok(bytes) = std::fs::read(&ttf_path) {
+            let mut ttf_fonts = FontEngine::new();
+            assert!(ttf_fonts.load_primary_ttf(&bytes));
+            fb.clear(bg);
+            ttf_fonts.draw_text_outlined_clipped(&mut fb, 4, 12, "Shengyu Village Inn", 16, Color::WHITE, Color::BLACK, clip);
+            for y in 0..40i32 {
+                for x in 0..80i32 {
+                    let inside = x >= clip[0] && x < clip[2] && y >= clip[1] && y < clip[3];
+                    if !inside {
+                        let i = ((y as usize) * 80 + (x as usize)) * 4;
+                        assert_eq!(&fb.pixels[i..i + 4], &bg.0, "ttf leak at ({x}, {y})");
+                    }
+                }
+            }
+        }
     }
 }
