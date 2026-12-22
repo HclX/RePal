@@ -306,6 +306,89 @@ pub struct PackFetcher {
 }
 
 impl PackFetcher {
+    /// Load a previously cached `cache_dir/pack-manifest.json` without hitting the network.
+    /// When `expected_manifest_sha256` is non-empty, verifies the cached file's SHA-256 first
+    /// (fail-closed on mismatch).
+    pub fn from_cached_manifest(
+        cache_dir: PathBuf,
+        manifest_url: String,
+        expected_manifest_sha256: Option<&str>,
+    ) -> Result<Self, String> {
+        let final_man = cache_dir.join("pack-manifest.json");
+        if !final_man.is_file() {
+            return Err(format!("cached manifest not found: {}", final_man.display()));
+        }
+        if let Some(expected) = expected_manifest_sha256 {
+            if !expected.is_empty() {
+                let actual = sha256_file_streaming(&final_man)?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(format!(
+                        "cached pack-manifest.json SHA-256 mismatch (got {actual}, expected {expected})"
+                    ));
+                }
+            }
+        }
+        let raw = fs::read_to_string(&final_man)
+            .map_err(|e| format!("read cached manifest {}: {e}", final_man.display()))?;
+        let manifest = PackManifest::from_json_str(&raw)?;
+        let _ = gc_unreferenced_packs(&cache_dir, &manifest);
+        let verified = load_verified_stamps(&cache_dir, &manifest);
+        Ok(Self {
+            cache_dir,
+            manifest_url,
+            manifest,
+            verified: Arc::new(Mutex::new(verified)),
+        })
+    }
+
+    /// Resolve `PackFetcher` using a list of mirror manifest URLs with offline cache support:
+    /// 1. When `expected_manifest_sha256` is pinned and the cached manifest matches it, reuse it
+    ///    immediately with zero network wait.
+    /// 2. Otherwise try each URL in `manifest_urls` in order (failing over on error/mismatch).
+    /// 3. If every URL fails and no pinned SHA was required, fall back to a valid cached manifest
+    ///    so offline launches still work for previously downloaded packs.
+    pub fn fetch_manifest_from_urls(
+        cache_dir: PathBuf,
+        manifest_urls: &[String],
+        expected_manifest_sha256: Option<&str>,
+    ) -> Result<Self, String> {
+        let fallback_url = manifest_urls.first().cloned().unwrap_or_default();
+        let has_pinned_sha = expected_manifest_sha256.is_some_and(|s| !s.is_empty());
+
+        if has_pinned_sha {
+            if let Ok(cached) = Self::from_cached_manifest(
+                cache_dir.clone(),
+                fallback_url.clone(),
+                expected_manifest_sha256,
+            ) {
+                return Ok(cached);
+            }
+        }
+
+        let mut errors = Vec::new();
+        for url in manifest_urls {
+            match Self::fetch_manifest(cache_dir.clone(), url.clone(), expected_manifest_sha256) {
+                Ok(f) => return Ok(f),
+                Err(e) => errors.push(format!("{url}: {e}")),
+            }
+        }
+
+        if !has_pinned_sha {
+            if let Ok(cached) = Self::from_cached_manifest(cache_dir, fallback_url, None) {
+                eprintln!(
+                    "[repal] offline fallback: reusing cached pack-manifest.json"
+                );
+                return Ok(cached);
+            }
+        }
+
+        Err(format!(
+            "failed to fetch pack-manifest.json from {} URL(s):\n  - {}",
+            manifest_urls.len(),
+            errors.join("\n  - ")
+        ))
+    }
+
     /// Fetch `pack-manifest.json` from `manifest_url`, optionally verify its SHA-256,
     /// persist it into `cache_dir/pack-manifest.json`, and run pre-mount GC.
     pub fn fetch_manifest(
@@ -813,5 +896,77 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src_dir);
         let _ = fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn offline_cached_manifest_and_mirror_fallback() {
+        let src_dir = unique_tmp_dir("offline_src");
+        let cache_dir = unique_tmp_dir("offline_dst");
+        let payload = b"OFFLINE_RPK_PAYLOAD".to_vec();
+        let man_str = serde_json::json!({
+            "format": "repal-packs/1",
+            "schema_version": 1,
+            "version": "offline-v1",
+            "boot": ["boot"],
+            "packs": {
+                "boot": {
+                    "file": "boot.rpk",
+                    "size": payload.len(),
+                    "sha256": sha256_hex(&payload),
+                    "urls": ["boot.rpk"]
+                }
+            }
+        })
+        .to_string();
+        let man_sha = sha256_hex(man_str.as_bytes());
+        let man_path = src_dir.join("pack-manifest.json");
+        fs::write(&man_path, &man_str).unwrap();
+        fs::write(cache_dir.join("pack-manifest.json"), &man_str).unwrap();
+        fs::write(cache_dir.join("boot.rpk"), &payload).unwrap();
+
+        let missing_url = format!("file://{}/does-not-exist.json", src_dir.display());
+        let good_url = format!("file://{}", man_path.display());
+
+        // 1. Pinned SHA + matching cached manifest -> succeeds with zero network access.
+        let cached = PackFetcher::fetch_manifest_from_urls(
+            cache_dir.clone(),
+            &[missing_url.clone()],
+            Some(&man_sha),
+        )
+        .expect("reuse SHA-matched cached manifest offline");
+        assert_eq!(cached.manifest.version, "offline-v1");
+        assert!(cached.is_pack_cached("boot"));
+
+        // 2. Unpinned + unreachable URL -> falls back to cached manifest offline.
+        let fallback = PackFetcher::fetch_manifest_from_urls(
+            cache_dir.clone(),
+            &[missing_url.clone()],
+            None,
+        )
+        .expect("fallback to cached manifest when unpinned URLs fail");
+        assert_eq!(fallback.manifest.version, "offline-v1");
+
+        // 3. Pinned SHA mismatch + unreachable URL -> fails closed.
+        let bad_sha = "0".repeat(64);
+        assert!(PackFetcher::fetch_manifest_from_urls(
+            cache_dir.clone(),
+            &[missing_url.clone()],
+            Some(&bad_sha),
+        )
+        .is_err());
+
+        // 4. Mirror fallback: first URL missing, second URL succeeds.
+        let fresh_cache = unique_tmp_dir("offline_mirror_dst");
+        let mirrored = PackFetcher::fetch_manifest_from_urls(
+            fresh_cache.clone(),
+            &[missing_url, good_url],
+            Some(&man_sha),
+        )
+        .expect("fail over to second mirror manifest URL");
+        assert_eq!(mirrored.manifest.version, "offline-v1");
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&cache_dir);
+        let _ = fs::remove_dir_all(&fresh_cache);
     }
 }

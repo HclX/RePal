@@ -317,6 +317,9 @@ class PalRemakeApp {
             const r = await fetch(manifestUrl, { cache: "no-cache" });
             manifest = r.ok ? await r.json() : null;
           } catch {}
+          if (!manifest) {
+            manifest = await PackManager.loadCachedManifest(manifestUrl);
+          }
           const hex = manifest ? await masterKeyHexFromPassphrase(manifest, entered) : null;
           if (hex) {
             keyHex = hex;

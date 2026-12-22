@@ -446,6 +446,7 @@ class PackStorage {
     this._opfsDir = null;
     this._idb = null;
     this._mem = new Map();
+    this._metaMem = new Map();
     this._initPromise = null;
   }
 
@@ -551,6 +552,59 @@ class PackStorage {
     this._mem.delete(filename);
   }
 
+  async getMeta(key) {
+    await this.init();
+    if (this._mode === "opfs" && this._opfsDir) {
+      try {
+        const fh = await this._opfsDir.getFileHandle(`__meta_${key}.json`);
+        const file = await fh.getFile();
+        return JSON.parse(await file.text());
+      } catch {
+        return null;
+      }
+    }
+    if (this._mode === "idb" && this._idb) {
+      return await new Promise((resolve) => {
+        try {
+          const tx = this._idb.transaction("meta", "readonly");
+          const req = tx.objectStore("meta").get(key);
+          req.onsuccess = () => resolve(req.result ?? null);
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    return this._metaMem.get(key) ?? null;
+  }
+
+  async putMeta(key, value) {
+    await this.init();
+    if (this._mode === "opfs" && this._opfsDir) {
+      try {
+        const fh = await this._opfsDir.getFileHandle(`__meta_${key}.json`, { create: true });
+        const writable = await fh.createWritable();
+        await writable.write(JSON.stringify(value));
+        await writable.close();
+      } catch {}
+      return;
+    }
+    if (this._mode === "idb" && this._idb) {
+      await new Promise((resolve) => {
+        try {
+          const tx = this._idb.transaction("meta", "readwrite");
+          tx.objectStore("meta").put(value, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+      return;
+    }
+    this._metaMem.set(key, value);
+  }
+
   async listFiles() {
     await this.init();
     if (this._mode === "opfs" && this._opfsDir) {
@@ -603,13 +657,46 @@ export class PackManager {
     this.masterKeyBytes = hex ? hexToBytes(hex) : null;
   }
 
-  /** Fetch `pack-manifest.json`, GC unreferenced cached packs, and mount `boot` packs. */
+  /** Read the cached `pack-manifest.json` for `manifestUrl` (if any) without hitting the network. */
+  static async loadCachedManifest(manifestUrl, storage = null) {
+    try {
+      const store = storage || new PackStorage();
+      const cached = await store.getMeta("manifest");
+      if (
+        cached &&
+        cached.url === manifestUrl &&
+        cached.manifest?.format === "repal-packs/1" &&
+        cached.manifest.packs
+      ) {
+        return cached.manifest;
+      }
+    } catch {}
+    return null;
+  }
+
+  /** Fetch `pack-manifest.json` (caching it in OPFS/IDB for offline launch), GC unreferenced cached packs, and mount `boot` packs. */
   async init() {
-    const resp = await this._fetch(this.manifestUrl, { cache: "no-cache" });
-    if (!resp.ok) throw new Error(`Failed to fetch pack-manifest.json (${resp.status})`);
-    const manifest = await resp.json();
-    if (manifest?.format !== "repal-packs/1" || !manifest.packs) {
-      throw new Error(`Unsupported pack-manifest format: ${manifest?.format}`);
+    let manifest = null;
+    let fetchErr = null;
+    try {
+      const resp = await this._fetch(this.manifestUrl, { cache: "no-cache" });
+      if (!resp.ok) throw new Error(`Failed to fetch pack-manifest.json (${resp.status})`);
+      const parsed = await resp.json();
+      if (parsed?.format !== "repal-packs/1" || !parsed.packs) {
+        throw new Error(`Unsupported pack-manifest format: ${parsed?.format}`);
+      }
+      manifest = parsed;
+      await this.storage.putMeta("manifest", { url: this.manifestUrl, manifest });
+    } catch (err) {
+      fetchErr = err;
+      const cached = await PackManager.loadCachedManifest(this.manifestUrl, this.storage);
+      if (cached) {
+        console.warn("[PackManager] Offline fallback: reusing cached pack-manifest.json");
+        manifest = cached;
+      }
+    }
+    if (!manifest) {
+      throw fetchErr || new Error("Failed to load pack-manifest.json");
     }
     this.manifest = manifest;
     await this.gcUnreferenced();
