@@ -340,10 +340,10 @@ pub fn spawn_asset_download(
             .or_else(|| env::var("REPAL_ASSETS_URL").ok().filter(|s| !s.is_empty()))
             .or_else(|| env::var("PAL_ASSETS_URL").ok().filter(|s| !s.is_empty()));
 
-        let pack_manifest_target: Option<(String, Option<String>)> = if let Some(u) =
+        let pack_manifest_target: Option<(Vec<String>, Option<String>)> = if let Some(u) =
             custom_url.as_deref().filter(|u| u.ends_with(".json"))
         {
-            Some((u.to_string(), None))
+            Some((vec![u.to_string()], None))
         } else {
             let mut raw = EMBEDDED_LOCK.to_string();
             if let Ok(exe) = env::current_exe() {
@@ -358,24 +358,25 @@ pub fn spawn_asset_download(
                     manifest_urls,
                     manifest_sha256,
                     ..
-                }) => manifest_urls
-                    .first()
-                    .cloned()
-                    .map(|u| (u, (!manifest_sha256.is_empty()).then_some(manifest_sha256))),
+                }) if !manifest_urls.is_empty() => Some((
+                    manifest_urls,
+                    (!manifest_sha256.is_empty()).then_some(manifest_sha256),
+                )),
                 _ => None,
             }
         };
 
-        if let Some((manifest_url, expected_sha)) = pack_manifest_target {
+        if let Some((manifest_urls, expected_sha)) = pack_manifest_target {
             let packs_dir = cache_root.join("packs");
+            let primary_url = manifest_urls.first().cloned().unwrap_or_default();
             let _ = tx.send(BootstrapMsg::Progress {
                 pct: 0.05,
-                stage: "FETCHING PACK MANIFEST...".to_string(),
-                detail: manifest_url.clone(),
+                stage: "LOADING PACK MANIFEST...".to_string(),
+                detail: primary_url,
             });
-            let fetcher = match crate::pack_fetcher::PackFetcher::fetch_manifest(
+            let fetcher = match crate::pack_fetcher::PackFetcher::fetch_manifest_from_urls(
                 packs_dir.clone(),
-                manifest_url,
+                &manifest_urls,
                 expected_sha.as_deref(),
             ) {
                 Ok(f) => f,
