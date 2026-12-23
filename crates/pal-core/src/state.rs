@@ -74,6 +74,7 @@ pub struct EventState {
     pub sprite_frames: u16,
     pub dir: u16,
     pub current_frame: u16,
+    pub script_idle_auto: u16,
 }
 
 #[derive(Debug)]
@@ -567,6 +568,7 @@ impl GameState {
                 sprite_frames: Self::u16_le(buf, off + 18),
                 dir: Self::u16_le(buf, off + 20),
                 current_frame: Self::u16_le(buf, off + 22),
+                script_idle_auto: Self::u16_le(buf, off + 30),
             });
         }
 

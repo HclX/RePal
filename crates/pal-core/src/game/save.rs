@@ -597,6 +597,7 @@ impl Game {
                 ev.sprite_frames = e.sprite_frames as i32;
                 ev.direction = e.dir as i32;
                 ev.current_frame = e.current_frame as i32;
+                ev.idle_auto = e.script_idle_auto as i32;
             }
         }
         let prev_tick = self.tick_count;
@@ -828,6 +829,7 @@ fn project_event(dst: &mut EventState, e: &Event) {
         sprite_frames: u16c(e.sprite_frames),
         dir: u16c(e.direction),
         current_frame: u16c(e.current_frame),
+        script_idle_auto: u16c(e.idle_auto),
     };
 }
 

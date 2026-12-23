@@ -277,17 +277,18 @@ impl Game {
                     }
                     let max = ins.arg_nz(0, 1).max(1);
                     let next = ScriptPos::new(cur.label, cur.idx + 1);
-                    if max <= 1 {
-                        self.update_caller(caller, next);
-                    } else {
-                        let key = CounterKey { wait: true, event_id: ev_id, pos: cur };
-                        let c = self.counter_bump(key);
-                        if c >= max {
-                            self.world.script_counters.remove(&key);
+                    // Authentic SDLPAL 0x0009 (`script.c:3599-3606`): uses per-event
+                    // `wScriptIdleFrameCountAuto` (persisted in `.rpg` saves).
+                    if let Some(ev) = self.world.event_mut(ev_id) {
+                        ev.idle_auto += 1;
+                        if ev.idle_auto >= max {
+                            ev.idle_auto = 0;
                             self.update_caller(caller, next);
                         } else {
                             self.update_caller(caller, cur);
                         }
+                    } else {
+                        self.update_caller(caller, next);
                     }
                     return Flow::End(true);
                 }

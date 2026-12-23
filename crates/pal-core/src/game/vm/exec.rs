@@ -410,12 +410,6 @@ impl Game {
         }
     }
 
-    pub(super) fn counter_bump(&mut self, key: CounterKey) -> i32 {
-        let c = self.world.script_counters.entry(key).or_insert(0);
-        *c += 1;
-        *c
-    }
-
     // =====================================================================================
 
     /// SDLPAL `0x004C` (`PAL_MonsterChasePlayer`): a[0]=chase range (0 -> default 8),

@@ -332,6 +332,8 @@ pub struct Event {
     pub current_frame: i32,
     /// Frame count discovered from the sprite atlas metadata (`mgo_XXX.json`).
     pub sprite_frames_auto: i32,
+    /// Persistent per-event auto-script idle counter (`wScriptIdleFrameCountAuto`).
+    pub idle_auto: i32,
     pub interact_anchor: Vec<i32>,
     /// Spawn position remembered by the monster chase AI.
     pub spawn: Option<(i32, i32)>,
@@ -581,6 +583,7 @@ impl World {
                     direction: e.direction,
                     current_frame: e.current_frame,
                     sprite_frames_auto: 0,
+                    idle_auto: 0,
                     interact_anchor: e.interact_anchor.clone(),
                     spawn: None,
                 },
