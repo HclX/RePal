@@ -366,6 +366,7 @@ fn draw_borderless_dialog_pane(
     } else {
         text_x
     };
+    let mut last_line_end = (body_x, cur_y);
     for line in page_lines.iter().take(MAX_LINES_PER_PAGE) {
         let trimmed = line.trim();
         let line_color = if is_system_notice_text(trimmed, is_unnamed) {
@@ -382,17 +383,24 @@ fn draw_borderless_dialog_pane(
             line_color,
             Color::BLACK,
         );
+        let lw = fonts.measure_text(line, font_px) / s.max(1);
+        last_line_end = (body_x + lw + 3, cur_y + 1);
         cur_y += line_h;
     }
 
     if let Some(hint) = cursor_hint {
+        // Authentic SDLPAL `text.c` inline cursor: place `▼` immediately after the last glyph.
         let hint_px = (8 * s) as u16;
         let hint_w = fonts.measure_text(hint, hint_px) / s.max(1);
-        let hint_y = cur_y.min(by + bh - 10);
+        let (hx, hy) = if last_line_end.0 + hint_w <= text_right {
+            (last_line_end.0, last_line_end.1)
+        } else {
+            ((text_right - hint_w - 2).max(body_x), cur_y.min(by + bh - 10))
+        };
         fonts.draw_text_outlined(
             fb,
-            (text_right - hint_w - 2).max(text_x) * s,
-            hint_y * s,
+            hx * s,
+            hy * s,
             hint,
             hint_px,
             Color::GOLD_HI,

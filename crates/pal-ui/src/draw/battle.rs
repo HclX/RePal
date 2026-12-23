@@ -273,36 +273,8 @@ pub(super) fn draw_battle_hud(
         | BattleSubPhase::SelectEnemyForCoop
         | BattleSubPhase::SelectEnemyForMagic(_)
         | BattleSubPhase::SelectEnemyForItem(_) => {
-            if let Some(sel_idx) = b.selected_enemy {
-                if let Some(enemy) = b.enemies.get(sel_idx) {
-                    let prefix = match phase {
-                        BattleSubPhase::SelectEnemyForMagic(mid) => {
-                            format!("{} → ", ui.catalog.magic_name(mid))
-                        }
-                        BattleSubPhase::SelectEnemyForItem(iid) => {
-                            format!("{} → ", ui.catalog.item_name(iid))
-                        }
-                        BattleSubPhase::SelectEnemyForCoop => {
-                            format!("{} → ", tr(ui, "合體技", "合体技", "Co-op"))
-                        }
-                        _ => tr(ui, "目標：", "目标：", "Target: ").to_string(),
-                    };
-                    let label = format!("{}{}", prefix, enemy.name);
-                    let n_len = ((label.chars().count() as i32 * 10 + 18) / 16).clamp(5, 15);
-                    let box_w = 16 + n_len * 16;
-                    let bx = (320 - box_w) / 2;
-                    draw_pal_single_line_box(fb, cache, bx, 6, n_len, s, hd);
-                    fonts.draw_text_centered(
-                        fb,
-                        160 * s,
-                        17 * s,
-                        &label,
-                        (10 * s) as u16,
-                        Color::GOLD_HI,
-                        Some(Color::BLACK),
-                    );
-                }
-            }
+            // Authentic SDLPAL `PAL_CLASSIC` (#119): target selection flashes the enemy sprite
+            // directly (`target_blink`) with no top-center target banner box.
         }
         BattleSubPhase::SelectAllyForMagic(id) | BattleSubPhase::SelectAllyForItem(id) => {
             if let Some(sel_idx) = b.selected_ally {

@@ -303,60 +303,39 @@ fn draw_player_info_box(
         }
     }
 
-    // ATB bar border + fill (exact SDLPAL uibattle.c:168-204, 908-923)
-    let border_c = Color::rgba(196, 172, 126, 255);
-    fb.fill_rect((x + 31) * s, (y + 4) * s, s, 6 * s, border_c);
-    fb.fill_rect((x + 70) * s, (y + 4) * s, s, 6 * s, border_c);
-    fb.fill_rect((x + 32) * s, (y + 3) * s, 38 * s, s, border_c);
-    fb.fill_rect((x + 32) * s, (y + 10) * s, 38 * s, s, border_c);
-    let atb_frozen = statuses.iter().any(|&st| matches!(st, 0 | 2 | 4));
-    if hp > 0 && !atb_frozen {
-        if active || atb_pct >= 100 {
-            fb.fill_rect((x + 33) * s, (y + 6) * s, 36 * s, 2 * s, Color::GOLD_HI);
-        } else if atb_pct > 0 {
-            let fill_c = if statuses.contains(&7) {
-                Color::rgba(248, 212, 76, 255) // TIMEMETER_COLOR_HASTE
-            } else if statuses.contains(&1) {
-                Color::rgba(148, 128, 236, 255) // TIMEMETER_COLOR_SLOW
-            } else {
-                Color::rgba(220, 108, 92, 255) // TIMEMETER_COLOR_DEFAULT
-            };
-            let fill_w = ((atb_pct.clamp(0, 100) * 36) / 100).max(1);
-            fb.fill_rect((x + 33) * s, (y + 5) * s, fill_w * s, 4 * s, fill_c);
-        }
-    }
-
-    // Compact outlined numbers for 4-digit HP/MP so digits never collide with portrait or slash (#161).
+    let _ = (atb_pct, active);
+    // Authentic 1995 DOS / SDLPAL `PAL_CLASSIC` (`uibattle.c:210-223`):
+    // no ATB Time Meter bar inside PLAYERINFOBOX; HP/MP sit vertically centered (#119).
     if hp >= 1000 || max_hp >= 1000 {
         fonts.draw_text_centered(
             fb,
             (x + 51) * s,
-            (y + 13) * s,
+            (y + 5) * s,
             &format!("{hp}/{max_hp}"),
             (7 * s) as u16,
             Color::GOLD_HI,
             Some(Color::BLACK),
         );
     } else {
-        blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, (x + 49) * s, (y + 14) * s, s, hd);
-        draw_pal_number(fb, cache, max_hp as u32, 4, x + 47, y + 16, NumColor::Yellow, true, s, hd);
-        draw_pal_number(fb, cache, hp as u32, 4, x + 26, y + 13, NumColor::Yellow, true, s, hd);
+        blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, (x + 49) * s, (y + 6) * s, s, hd);
+        draw_pal_number(fb, cache, max_hp as u32, 4, x + 47, y + 8, NumColor::Yellow, true, s, hd);
+        draw_pal_number(fb, cache, hp as u32, 4, x + 26, y + 5, NumColor::Yellow, true, s, hd);
     }
 
     if mp >= 1000 || max_mp >= 1000 {
         fonts.draw_text_centered(
             fb,
             (x + 51) * s,
-            (y + 23) * s,
+            (y + 21) * s,
             &format!("{mp}/{max_mp}"),
             (7 * s) as u16,
             Color::CYAN_SPEAKER,
             Some(Color::BLACK),
         );
     } else {
-        blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, (x + 49) * s, (y + 24) * s, s, hd);
-        draw_pal_number(fb, cache, max_mp as u32, 4, x + 47, y + 26, NumColor::Cyan, true, s, hd);
-        draw_pal_number(fb, cache, mp as u32, 4, x + 26, y + 23, NumColor::Cyan, true, s, hd);
+        blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, (x + 49) * s, (y + 22) * s, s, hd);
+        draw_pal_number(fb, cache, max_mp as u32, 4, x + 47, y + 24, NumColor::Cyan, true, s, hd);
+        draw_pal_number(fb, cache, mp as u32, 4, x + 26, y + 21, NumColor::Cyan, true, s, hd);
     }
 
     // Authentic SDLPAL in-box status glyphs (uibattle.c:66-103, 243-255):
