@@ -233,6 +233,7 @@ fn main() {
     let mut script_path: Option<PathBuf> = None;
     let mut out_dir = PathBuf::from("repal_oracle_out");
     let mut hd_mode = false;
+    let mut fade_ms: u32 = 0;
 
     let mut i = 1;
     while i < args.len() {
@@ -251,6 +252,10 @@ fn main() {
             }
             "--out" if i + 1 < args.len() => {
                 out_dir = PathBuf::from(&args[i + 1]);
+                i += 1;
+            }
+            "--fade-ms" if i + 1 < args.len() => {
+                fade_ms = args[i + 1].parse().unwrap_or(0);
                 i += 1;
             }
             "--hd" => hd_mode = true,
@@ -345,14 +350,16 @@ fn main() {
             }
         }
 
-        app.tick(TickInput {
-            held_dir,
-            interact,
-            click: None,
-            steer: None,
-        });
+        if virtual_ms >= fade_ms {
+            app.tick(TickInput {
+                held_dir,
+                interact,
+                click: None,
+                steer: None,
+            });
+            tick_idx += 1;
+        }
         virtual_ms = virtual_ms.saturating_add(20);
-        tick_idx += 1;
     }
 
     eprintln!("[repal-oracle] reached max_ms={}, exiting cleanly.", script.max_ms);
