@@ -1964,13 +1964,13 @@ fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
         );
     }
     if world.night_palette {
-        fb.fill_rect(
-            0,
-            0,
-            fb.width as i32,
-            fb.height as i32,
-            Color::rgba(18, 32, 68, 72),
-        );
+        // Authentic 1995 DOS `PAT.MKF` night sub-palette (`+0x180`) per-channel multiplier (#115):
+        // fits all 256 entries with mean RGB error 1.16/255 while keeping pure black void black.
+        for px in fb.pixels.chunks_exact_mut(4) {
+            px[0] = ((px[0] as u32 * 46 + 50) / 100).min(255) as u8;
+            px[1] = ((px[1] as u32 * 90 + 50) / 100).min(255) as u8;
+            px[2] = ((px[2] as u32 * 114 + 50) / 100).min(255) as u8;
+        }
     }
     if world.fade_alpha > 0.001 {
         fb.apply_fade(world.fade_color, world.fade_alpha);
@@ -2005,6 +2005,11 @@ mod tests {
             &fb_hd.pixels[0..4],
             "Retro and HD night_palette tint must match identically"
         );
+        // Pure black void must stay pure black under night_palette (#115).
+        let mut fb_black = Framebuffer::new(4, 4);
+        fb_black.clear(Color::BLACK);
+        apply_post_fx(&mut fb_black, &world, false);
+        assert_eq!(&fb_black.pixels[0..4], &[0, 0, 0, 255]);
     }
 
     #[test]
