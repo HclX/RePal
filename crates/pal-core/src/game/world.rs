@@ -695,6 +695,18 @@ impl World {
 
     /// Move the leader one step and let followers trail behind (SDLPAL `scene.c:669-749, 829-836`).
     pub fn step_party_to(&mut self, nx: i32, ny: i32, dir: u8) {
+        self.step_party_to_checked(nx, ny, dir, |_, _| false);
+    }
+
+    /// Move the leader one step with authentic SDLPAL `PAL_UpdatePartyGestures` (`scene.c:696-723`)
+    /// follower offset & obstacle fallback check (`PAL_CheckObstacleWithRange(..., TRUE, 0, TRUE)`).
+    pub fn step_party_to_checked<F: Fn(i32, i32) -> bool>(
+        &mut self,
+        nx: i32,
+        ny: i32,
+        dir: u8,
+        is_blocked: F,
+    ) {
         let lead = self.party[0].clone();
         // Authentic SDLPAL `viewport + partyoffset` invariant (#75):
         // When `0x007F` (`camera_pan`) has offset the camera, `0x006E` (`party_walk_step`)
@@ -728,13 +740,14 @@ impl World {
         l.dir = new_dir;
         l.frame = leader_frame;
 
-        let use_v_formation = self.party.len() >= 3
+        let use_formation = self.party.len() >= 2
             && self.trail.len() >= 2
             && (self.trail[0].0 != self.trail[1].0 || self.trail[0].1 != self.trail[1].1);
 
-        if use_v_formation {
-            // Classic SDLPAL 3-hero V-formation (`scene.c:696-735`):
-            // position members 1 & 2 at symmetric offsets from `rgTrail[1]`, facing `rgTrail[2]`.
+        if use_formation {
+            // Classic SDLPAL party formation (`scene.c:696-723`, applies to ALL party.len() >= 2):
+            // position members 1 & 2 at offsets from `rgTrail[1]`, facing `rgTrail[2]`,
+            // falling back to `rgTrail[1]` if the offset tile is blocked.
             let (base_x, base_y, t1_dir) = self.trail[1];
             let face_dir = self.trail.get(2).map(|t| t.2).unwrap_or(t1_dir);
             for i in 1..self.party.len() {
@@ -746,9 +759,14 @@ impl World {
                     let oy = if t1_dir == 1 || t1_dir == 2 { 8 } else { -8 };
                     (ox, oy)
                 };
+                let (tx, ty) = if is_blocked(base_x + dx, base_y + dy) {
+                    (base_x, base_y)
+                } else {
+                    (base_x + dx, base_y + dy)
+                };
                 let m = &mut self.party[i];
-                m.x = base_x + dx;
-                m.y = base_y + dy;
+                m.x = tx;
+                m.y = ty;
                 m.dir = face_dir;
                 m.frame = leader_frame;
             }
@@ -1002,6 +1020,24 @@ mod tests {
         assert_eq!(w.party[2].dir, 2);
         assert_eq!(w.party[1].frame, w.party[0].frame);
         assert_eq!(w.party[2].frame, w.party[0].frame);
+    }
+
+    #[test]
+    fn issue113_2_hero_formation_offset_and_obstacle_fallback() {
+        let mut w = World::empty();
+        w.party = vec![
+            PartyMember { role_id: 0, x: 320, y: 200, dir: 3, frame: 0 },
+            PartyMember { role_id: 1, x: 304, y: 192, dir: 3, frame: 0 },
+        ];
+        w.trail.push_front((304, 192, 3));
+        // Step East (dir=3, +16, +8): trail[0]=(320,200,3), trail[1]=(304,192,3).
+        // Member 1 offset for dir=3 is (-16, -8) -> (288, 184).
+        w.step_party_to_checked(336, 208, 3, |_, _| false);
+        assert_eq!((w.party[1].x, w.party[1].y), (288, 184));
+
+        // When the offset tile is blocked, SDLPAL falls back to trail[1].
+        w.step_party_to_checked(352, 216, 3, |x, y| x == 304 && y == 192);
+        assert_eq!((w.party[1].x, w.party[1].y), (320, 200));
     }
 
     #[test]

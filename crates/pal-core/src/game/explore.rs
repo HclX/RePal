@@ -71,7 +71,11 @@ impl Game {
             } else if let Some((x, y)) = self.auto_walk.pop_front() {
                 let lead = self.world.leader().clone();
                 let dir = direction_between(lead.x, lead.y, x, y);
-                self.world.step_party_to(x, y, dir);
+                let grid = &self.grid;
+                self.world.step_party_to_checked(x, y, dir, |fx, fy| {
+                    let (tx, ty, th) = world_to_half_tile(fx, fy);
+                    grid.is_party_blocked(tx, ty, th)
+                });
                 self.move_cd = MOVE_TICKS;
                 self.check_proximity_triggers();
                 if self.auto_walk.is_empty() && self.pending_click_event > 0 && self.fg.is_none() {
@@ -233,7 +237,11 @@ impl Game {
             self.reset_party_frames();
             return false;
         }
-        self.world.step_party_to(wx, wy, dir);
+        let grid = &self.grid;
+        self.world.step_party_to_checked(wx, wy, dir, |fx, fy| {
+            let (tx, ty, th) = world_to_half_tile(fx, fy);
+            grid.is_party_blocked(tx, ty, th)
+        });
         self.check_proximity_triggers();
         true
     }
