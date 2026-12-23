@@ -96,6 +96,9 @@ pub struct Instr {
     pub has: u8,
     /// Index into [`Program::says`] for `say` steps.
     pub text: u32,
+    /// Number of original 1995 DOS `SCRIPTENTRY` slots this YAML step represents
+    /// (`> 1` for `say` steps that collapse multiple `msg_ids`, #120).
+    pub dos_span: u16,
 }
 
 impl Instr {
@@ -305,12 +308,19 @@ impl Program {
             return None;
         }
         let (base, id) = self.addr_index[pos - 1];
-        let len = self.block(id).map(|b| b.len()).unwrap_or(0) as u32;
-        if addr - base < len {
-            Some(ScriptPos::new(id, addr - base))
-        } else {
-            None
+        let target_off = addr - base;
+        let block = self.block(id)?;
+        let mut dos_off: u32 = 0;
+        for (idx, ins) in block.iter().enumerate() {
+            if dos_off == target_off {
+                return Some(ScriptPos::new(id, idx as u32));
+            }
+            dos_off += ins.dos_span.max(1) as u32;
+            if dos_off > target_off {
+                break;
+            }
         }
+        None
     }
 
     fn rebuild_addr_index(&mut self) {
@@ -353,6 +363,7 @@ impl Program {
         let code = opcode_by_name(name).ok_or_else(|| AsmError(format!("unknown op `{name}`")))?;
         let mut ins = Instr {
             op: code,
+            dos_span: 1,
             ..Default::default()
         };
 
@@ -455,9 +466,9 @@ impl Program {
             }
             op::SAY => {
                 let s = |k: &str| step.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-                let msg_id = step
-                    .get("msg_ids")
-                    .and_then(Value::as_array)
+                let msg_ids = step.get("msg_ids").and_then(Value::as_array);
+                ins.dos_span = msg_ids.map(|arr| arr.len().max(1)).unwrap_or(1) as u16;
+                let msg_id = msg_ids
                     .and_then(|arr| arr.first())
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32;
@@ -542,5 +553,28 @@ mod tests {
         assert_eq!((p.label_name(pos.label), pos.idx), ("s_0010", 2));
         assert!(p.resolve_entry("s_0013").is_none());
         assert_eq!(Program::chapter_for_label("s_3a10"), Some(3));
+    }
+
+    #[test]
+    fn issue120_resolve_entry_accounts_for_collapsed_say_msg_ids() {
+        let mut p = Program::new();
+        p.load_block(
+            "s_7f00",
+            &json!([
+                {"op": "dialogue_pos_lower"},
+                {"op": "say", "text": "line 1", "msg_ids": [10559, 10560, 10561, 10562]},
+                {"op": "pause_yield"},
+                {"op": "dialogue_pos_lower"},
+                {"op": "say", "text": "line 2", "msg_ids": [10563, 10564, 10565, 10566, 10567]},
+                {"op": "pause_yield"},
+                {"op": "dialogue_pos_lower"},
+                {"op": "say", "text": "line 3", "msg_ids": [10568, 10569, 10570, 10571, 10572]},
+                {"op": "pause_yield"},
+                {"op": "dialogue_pos_lower"}
+            ]),
+        )
+        .unwrap();
+        let pos = p.resolve_entry("s_7f14").unwrap();
+        assert_eq!((p.label_name(pos.label), pos.idx), ("s_7f00", 9));
     }
 }

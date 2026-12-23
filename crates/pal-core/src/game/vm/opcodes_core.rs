@@ -804,11 +804,11 @@ mod batch_d2_core_tests {
         let mut fr = Frame::new(ScriptPos::new(lbl, 0), 0, Caller::None, false);
 
         // a[0] = 0 -> immediate Flow::Next (0 ms)
-        let ins0 = Instr { op: 0x0085, a: [0, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0 };
+        let ins0 = Instr { op: 0x0085, a: [0, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0, dos_span: 1 };
         assert!(matches!(g.step(&mut fr, &ins0), Flow::Next));
 
         // a[0] = 5 -> 5 * 80 = 400 ms
-        let ins5 = Instr { op: 0x0085, a: [5, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0 };
+        let ins5 = Instr { op: 0x0085, a: [5, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0, dos_span: 1 };
         match g.step(&mut fr, &ins5) {
             Flow::Wait(Wait::Timeline(q)) => {
                 assert_eq!(q.len(), 1);
@@ -818,7 +818,7 @@ mod batch_d2_core_tests {
         }
 
         // a[0] = 1000 -> capped at 30_000 ms
-        let ins_big = Instr { op: 0x0085, a: [1000, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0 };
+        let ins_big = Instr { op: 0x0085, a: [1000, 0, 0, 0], lbl: [NO_LABEL; 3], has: 1, argc: 1, text: 0, dos_span: 1 };
         match g.step(&mut fr, &ins_big) {
             Flow::Wait(Wait::Timeline(q)) => {
                 assert!(matches!(q[0], Tl::Sleep(t) if t == ms_to_ticks(30_000)));
@@ -835,25 +835,25 @@ mod batch_d2_core_tests {
         let mut fr = Frame::new(ScriptPos::new(lbl, 0), 0, Caller::None, false);
 
         // a[0] = 0 (or omitted): RandomLong(1, 100) >= 0 is always true -> always jumps.
-        let ins_zero = Instr { op: 0x0006, a: [0, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 0, argc: 2, text: 0 };
+        let ins_zero = Instr { op: 0x0006, a: [0, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 0, argc: 2, text: 0, dos_span: 1 };
         for _ in 0..50 {
             assert!(matches!(g.step(&mut fr, &ins_zero), Flow::Goto(p) if p.label == tgt));
         }
 
         // a[0] = 1: RandomLong(1, 100) >= 1 is always true -> always jumps.
-        let ins_one = Instr { op: 0x0006, a: [1, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0 };
+        let ins_one = Instr { op: 0x0006, a: [1, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0, dos_span: 1 };
         for _ in 0..50 {
             assert!(matches!(g.step(&mut fr, &ins_one), Flow::Goto(p) if p.label == tgt));
         }
 
         // a[0] = 101: RandomLong(1, 100) >= 101 is always false -> never jumps.
-        let ins_101 = Instr { op: 0x0006, a: [101, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0 };
+        let ins_101 = Instr { op: 0x0006, a: [101, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0, dos_span: 1 };
         for _ in 0..50 {
             assert!(matches!(g.step(&mut fr, &ins_101), Flow::Next));
         }
 
         // a[0] = 100: RandomLong(1, 100) >= 100 jumps ~1% of the time (exact boundary).
-        let ins_100 = Instr { op: 0x0006, a: [100, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0 };
+        let ins_100 = Instr { op: 0x0006, a: [100, 0, 0, 0], lbl: [NO_LABEL, tgt, NO_LABEL], has: 1, argc: 2, text: 0, dos_span: 1 };
         let mut jumps = 0;
         for _ in 0..2000 {
             if matches!(g.step(&mut fr, &ins_100), Flow::Goto(p) if p.label == tgt) {
