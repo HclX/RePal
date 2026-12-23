@@ -697,6 +697,7 @@ enum DepthItem {
         screen_x: i32,
         screen_y: i32,
         cast_shadow: bool,
+        #[allow(dead_code)]
         layer: i32,
         is_party: bool,
     },
@@ -1869,16 +1870,8 @@ pub fn render_battle(
         }
         blit_atlas_frame_ex(fb, cache, "f", &base, hero.frame, dx, dy, scale, hd, hero.flash);
 
-        // Subtle golden underline under active hero during command prompt
-        if battle.prompting && idx == battle.active_hero {
-            fb.fill_rect(
-                hero.x * scale - 16 * scale + sh_x,
-                boot_y + 2 * scale,
-                32 * scale,
-                2 * scale,
-                Color::GOLD_HI,
-            );
-        }
+        // Authentic SDLPAL shows only the overhead triangle cursor (no golden bar under feet, #119).
+        let _ = (idx, boot_y);
 
         // Selected ally target indicator is drawn in pal-ui (`SPR_CURSOR_UP` / `SPR_CURSOR_YELLOW_UP`).
     }

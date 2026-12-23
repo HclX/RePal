@@ -217,11 +217,11 @@ impl Game {
                                 b.shake_level = 2;
                             }
                             let (ex, ey) = (e.x, e.y);
-                            let color = if is_crit { GOLD } else { RED };
+                            let color = if is_crit { GOLD } else { BLUE };
                             b.cur_actor = format!("hero#{h}");
                             b.cur_action = "attack".to_string();
                             b.cur_skill.clear();
-                            b.float(ex, ey - 30 - hit_i * 12, format!("-{dmg}"), color);
+                            b.float(ex, ey - 30 - hit_i * 12, format!("{dmg}"), color);
                             division *= 2;
                         }
                     }
@@ -269,11 +269,11 @@ impl Game {
                                 b.shake_level = 2;
                             }
                             let (ex, ey) = (e.x, e.y);
-                            let color = if is_crit { GOLD } else { RED };
+                            let color = if is_crit { GOLD } else { BLUE };
                             b.cur_actor = format!("hero#{h}");
                             b.cur_action = "attack".to_string();
                             b.cur_skill.clear();
-                            b.float(ex, ey - 30 - hit_i * 12, format!("-{dmg}"), color);
+                            b.float(ex, ey - 30 - hit_i * 12, format!("{dmg}"), color);
                         }
                     }
                 }

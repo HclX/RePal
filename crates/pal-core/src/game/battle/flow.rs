@@ -878,7 +878,7 @@ impl Game {
                                 b.cur_actor = format!("enemy#{i}:{actor_name}");
                                 b.cur_action = "attack".to_string();
                                 b.cur_skill.clear();
-                                b.float(tx, ty - 30, format!("-{dmg}"), RED);
+                                b.float(tx, ty - 30, format!("{dmg}"), BLUE);
                             }
                             self.emit(HostCmd::PlaySfx(if sfx_atk > 0 { sfx_atk } else { 9 }));
                             if death_sfx > 0 {
