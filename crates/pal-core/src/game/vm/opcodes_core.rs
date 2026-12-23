@@ -293,9 +293,10 @@ impl Game {
                 }
                 let ticks = ins.arg_nz(0, 1).clamp(1, 60);
                 let mut q = VecDeque::from([Tl::FadeInIfNeeded]);
+                // Match SDLPAL `case 0x0009` (`script.c:3345-3373`): sleep FRAME_TIME before PAL_GameUpdate.
                 for _ in 0..ticks {
-                    q.push_back(Tl::AutoTick);
                     q.push_back(Tl::Sleep(FRAME_TICKS));
+                    q.push_back(Tl::AutoTick);
                 }
                 Flow::Wait(Wait::Timeline(q))
             }

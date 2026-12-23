@@ -128,6 +128,15 @@ fn ui_key_for_name(key: &str) -> Option<UiKey> {
         "right" => Some(UiKey::Right),
         "space" | "return" | "enter" => Some(UiKey::Confirm),
         "escape" | "esc" => Some(UiKey::Cancel),
+        "menu" | "alt" => Some(UiKey::MenuToggle),
+        "e" => Some(UiKey::BattleUseItem),
+        "w" => Some(UiKey::BattleThrowItem),
+        "s" => Some(UiKey::BattleStatus),
+        "a" => Some(UiKey::BattleAuto),
+        "d" => Some(UiKey::BattleDefend),
+        "f" => Some(UiKey::BattleForce),
+        "r" => Some(UiKey::BattleRepeat),
+        "q" => Some(UiKey::BattleFlee),
         _ => None,
     }
 }
@@ -312,16 +321,19 @@ fn main() {
                 ev.fired = true;
                 match &ev.kind {
                     ScriptEventKind::KeyDown(k) => {
-                        if let Some(d) = dir_for_key(k) {
-                            dir_order[d] = order_seq;
-                            order_seq += 1;
-                        }
-                        if k == "space" || k == "return" || k == "enter" {
-                            interact = true;
-                        }
-                        if let Some(uk) = ui_key_for_name(k) {
-                            if app.rt.ui.is_modal_open() {
+                        let modal_open = app.rt.ui.is_modal_open();
+                        let is_menu_or_cancel = matches!(k.as_str(), "menu" | "alt" | "escape" | "esc");
+                        if modal_open || is_menu_or_cancel || app.rt.world.battle.active {
+                            if let Some(uk) = ui_key_for_name(k) {
                                 let _ = app.press_key(uk);
+                            }
+                        } else {
+                            if let Some(d) = dir_for_key(k) {
+                                dir_order[d] = order_seq;
+                                order_seq += 1;
+                            }
+                            if k == "space" || k == "return" || k == "enter" {
+                                interact = true;
                             }
                         }
                     }
@@ -342,11 +354,13 @@ fn main() {
         }
 
         let mut held_dir: i8 = -1;
-        let mut best_ord: u64 = 0;
-        for (d, &ord) in dir_order.iter().enumerate() {
-            if ord > best_ord {
-                best_ord = ord;
-                held_dir = d as i8;
+        if !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
+            let mut best_ord: u64 = 0;
+            for (d, &ord) in dir_order.iter().enumerate() {
+                if ord > best_ord {
+                    best_ord = ord;
+                    held_dir = d as i8;
+                }
             }
         }
 

@@ -77,7 +77,8 @@ impl Game {
                     grid.is_party_blocked(tx, ty, th)
                 });
                 self.move_cd = MOVE_TICKS;
-                self.check_proximity_triggers();
+                // Touch triggers fire on the next 10 Hz `auto_cd == 0` tick, matching SDLPAL
+                // `PAL_StartFrame()` ordering (`play.c:534` before `543`, #114).
                 if self.auto_walk.is_empty() && self.pending_click_event > 0 && self.fg.is_none() {
                     let id = std::mem::take(&mut self.pending_click_event);
                     self.talk_if_close(id, 56.0);
@@ -242,7 +243,7 @@ impl Game {
             let (tx, ty, th) = world_to_half_tile(fx, fy);
             grid.is_party_blocked(tx, ty, th)
         });
-        self.check_proximity_triggers();
+        // Defer proximity trigger check to the next 10 Hz `auto_cd == 0` tick (SDLPAL `play.c:534,543`, #114).
         true
     }
 

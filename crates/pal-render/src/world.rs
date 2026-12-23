@@ -1953,7 +1953,9 @@ pub fn render_battle(
 fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
     if world.screen_wave > 0 && world.screen_wave < 256 {
         let scale = if hd { 4 } else { 1 };
-        let phase_index = (world.frame_count / 5) as usize % 32;
+        // SDLPAL `PAL_ApplyWave` (`scene.c:385,455`) uses `index` then post-increments once per
+        // 100 ms frame (so Frame 6 renders with `index = 6`, not `7`, #114/#116).
+        let phase_index = (world.frame_count.saturating_sub(1) / 5) as usize % 32;
         fb.apply_sdlpal_wave(world.screen_wave, phase_index, scale);
     } else if world.wave_amplitude > 0.01 {
         let scale = if hd { 4.0 } else { 1.0 };
