@@ -194,7 +194,7 @@ fn dump_snapshot(app: &mut HeadlessApp, out_dir: &Path, label: &str, virtual_ms:
     let ev_end = app.rt.world.ev_end;
     for ev in &st.events {
         let eid = ev.id;
-        if ev_end == 0 || (eid >= ev_start && eid < ev_end) {
+        if ev_end == 0 || (eid >= ev_start && eid <= ev_end) {
             events_json.push(json!({
                 "id": ev.id,
                 "x": ev.x,

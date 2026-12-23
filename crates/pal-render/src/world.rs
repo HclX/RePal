@@ -1290,6 +1290,19 @@ pub(crate) fn render_world_with_scratch(
         DepthItem::Sprite { sort_y, .. } => (*sort_y, 1),
     });
 
+    // Authentic SDLPAL `PAL_MakeScene` (`scene.c:492` before `497`): when waving, draw all
+    // map tiles first, apply `PAL_ApplyWave` to the entire map surface, THEN draw all sprites.
+    let wave_active = (world.screen_wave > 0 && world.screen_wave < 256)
+        || world.wave_amplitude > 0.01;
+    if wave_active {
+        let (tiles, sprites): (Vec<_>, Vec<_>) = depth_queue
+            .into_iter()
+            .partition(|item| !matches!(item, DepthItem::Sprite { .. }));
+        depth_queue = tiles;
+        depth_queue.extend(sprites);
+    }
+    let mut wave_applied = false;
+
     let fb_w_i32 = fb.width as i32;
     let fb_h_i32 = fb.height as i32;
     let mut drawn_sprite_rects: Vec<[i32; 4]> = Vec::with_capacity(16);
@@ -1380,6 +1393,10 @@ pub(crate) fn render_world_with_scratch(
                 is_party,
                 ..
             } => {
+                if wave_active && !wave_applied {
+                    apply_wave_fx(fb, world, hd);
+                    wave_applied = true;
+                }
                 let mgo_base = format!("mgo_{:03}", sprite_id);
                 let meta_key = atlas_meta_key("mgo", &mgo_base);
                 let (fw, fh, draw_shadow) = cache
@@ -1438,7 +1455,10 @@ pub(crate) fn render_world_with_scratch(
         }
     }
 
-    apply_post_fx(fb, world, hd);
+    if wave_active && !wave_applied {
+        apply_wave_fx(fb, world, hd);
+    }
+    apply_tint_and_fade_fx(fb, world);
 }
 
 /// Check whether any GOP tile intersecting the viewport not opaquely covered by `ready_room_indices`
@@ -1943,7 +1963,7 @@ pub fn render_battle(
     }
 }
 
-fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
+fn apply_wave_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
     if world.screen_wave > 0 && world.screen_wave < 256 {
         let scale = if hd { 4 } else { 1 };
         // SDLPAL `PAL_ApplyWave` (`scene.c:385,455`) uses `index` then post-increments once per
@@ -1958,6 +1978,9 @@ fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
             0.08 / scale,
         );
     }
+}
+
+fn apply_tint_and_fade_fx(fb: &mut Framebuffer, world: &WorldRenderState) {
     if world.night_palette {
         // Authentic 1995 DOS `PAT.MKF` night sub-palette (`+0x180`) per-channel multiplier (#115):
         // fits all 256 entries with mean RGB error 1.16/255 while keeping pure black void black.
@@ -1970,6 +1993,11 @@ fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
     if world.fade_alpha > 0.001 {
         fb.apply_fade(world.fade_color, world.fade_alpha);
     }
+}
+
+fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
+    apply_wave_fx(fb, world, hd);
+    apply_tint_and_fade_fx(fb, world);
 }
 
 #[cfg(test)]
