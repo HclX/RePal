@@ -698,6 +698,7 @@ enum DepthItem {
         screen_y: i32,
         cast_shadow: bool,
         layer: i32,
+        is_party: bool,
     },
 }
 
@@ -1248,6 +1249,7 @@ pub(crate) fn render_world_with_scratch(
             screen_y: (sp.world_y - view_y) * scale,
             cast_shadow,
             layer: sp.layer,
+            is_party: is_party_like,
         });
     }
 
@@ -1373,7 +1375,8 @@ pub(crate) fn render_world_with_scratch(
                 screen_x,
                 screen_y,
                 cast_shadow,
-                layer,
+                layer: _,
+                is_party,
                 ..
             } => {
                 let mgo_base = format!("mgo_{:03}", sprite_id);
@@ -1400,7 +1403,10 @@ pub(crate) fn render_world_with_scratch(
                         bounds = Some([screen_x - rx, cy - ry, screen_x + rx + 1, cy + ry + 1]);
                     }
                 }
-                let anchor_pad = if layer < 0 { 5 } else { 6 };
+                // Match SDLPAL `PAL_SceneDrawSprites` (`scene.c:225, 302, 316, 358`):
+                // - Party: pos.y = y + wLayer + 10, iLayer = wLayer + 6 -> draw_y = y - fh + 4
+                // - NPC:   pos.y = y + sLayer*8 + 9, iLayer = sLayer*8 + 2 -> draw_y = y - fh + 7
+                let anchor_pad = if is_party { 4 } else { 7 };
                 let dx = screen_x - (fw * scale) / 2;
                 let dy = screen_y - (fh - anchor_pad) * scale;
                 if let Some((_, rect)) = blit_atlas_frame_alpha_rect(
