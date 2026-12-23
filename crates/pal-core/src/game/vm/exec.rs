@@ -445,8 +445,30 @@ impl Game {
         } else {
             lead.y
         };
-        let res = npc_monster_step(
-            &self.grid,
+        let base_grid = &self.base_grid;
+        let scene_events = &self.world.events;
+        let ev_range = self.world.scene_event_range(self.world.scene_id);
+        let probe_blocked = |px: i32, py: i32| -> bool {
+            if crate::npc_ai::is_world_blocked(base_grid, px, py) {
+                return true;
+            }
+            // Exact SDLPAL `scene.c:625-630`: strict Manhattan diamond distance `< 16`.
+            for eid in ev_range.clone() {
+                if eid == id {
+                    continue;
+                }
+                if let Some(ev) = scene_events.get(eid as usize - 1) {
+                    if ev.state >= 2 && (ev.x - px).abs() + (ev.y - py).abs() * 2 < 16 {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        let nudge_blocked = |px: i32, py: i32| crate::npc_ai::is_world_blocked(base_grid, px, py);
+        let res = crate::npc_ai::npc_monster_step_with(
+            probe_blocked,
+            nudge_blocked,
             ex,
             ey,
             ed as u8,

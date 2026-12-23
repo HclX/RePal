@@ -455,8 +455,49 @@ pub fn npc_monster_step(
     chase_disabled: bool,
     floating: bool,
     auto_frame_num: u32,
-    mut rng_seed: u32,
+    rng_seed: u32,
 ) -> MonsterStepOutcome {
+    npc_monster_step_with(
+        |px, py| is_world_blocked(grid, px, py),
+        |px, py| is_world_blocked(grid, px, py),
+        ev_x,
+        ev_y,
+        ev_dir,
+        has_leader,
+        lead_x,
+        lead_y,
+        alert_dist,
+        speed,
+        chase_disabled,
+        floating,
+        auto_frame_num,
+        rng_seed,
+    )
+}
+
+/// Like [`npc_monster_step`], with separate probe (`fCheckEventObjects = TRUE`) and
+/// nudge (`fCheckEventObjects = FALSE`) obstacle predicates matching SDLPAL `script.c:442,477`.
+#[allow(clippy::too_many_arguments)]
+pub fn npc_monster_step_with<FP, FN>(
+    probe_blocked: FP,
+    nudge_blocked: FN,
+    ev_x: i32,
+    ev_y: i32,
+    ev_dir: u8,
+    has_leader: bool,
+    lead_x: i32,
+    lead_y: i32,
+    alert_dist: i32,
+    speed: i32,
+    chase_disabled: bool,
+    floating: bool,
+    auto_frame_num: u32,
+    mut rng_seed: u32,
+) -> MonsterStepOutcome
+where
+    FP: Fn(i32, i32) -> bool,
+    FN: Fn(i32, i32) -> bool,
+{
     let mut dir = ev_dir & 3;
     let mut cur_x = ev_x;
     let mut cur_y = ev_y;
@@ -494,7 +535,7 @@ pub fn npc_monster_step(
             if floating {
                 monster_speed = speed.max(1);
             } else {
-                if !is_world_blocked(grid, probe_x, probe_y) {
+                if !probe_blocked(probe_x, probe_y) {
                     monster_speed = speed.max(1);
                 } else {
                     cur_x = prev_x;
@@ -505,7 +546,7 @@ pub fn npc_monster_step(
                 for (ox, oy) in [(-4, 2), (-4, -2), (4, -2), (4, 2)] {
                     cur_x += ox;
                     cur_y += oy;
-                    if is_world_blocked(grid, cur_x, cur_y) {
+                    if nudge_blocked(cur_x, cur_y) {
                         cur_x = prev_x;
                         cur_y = prev_y;
                     }

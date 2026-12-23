@@ -12,7 +12,7 @@ mod opcodes_rpg;
 use super::world::{CounterKey, DialogueStyle};
 use super::{ms_to_ticks, BattleOutcome, Game, HostCmd, HostReply, FRAME_TICKS};
 use crate::isometric::direction_between;
-use crate::npc_ai::{is_world_blocked, npc_monster_step, npc_walk_dir, npc_walk_to_step, NpcWalkOutcome};
+use crate::npc_ai::{is_world_blocked, npc_walk_dir, npc_walk_to_step, NpcWalkOutcome};
 use crate::script::{opcode_name, Instr, LabelId, Program, ScriptPos, NO_LABEL};
 use std::collections::VecDeque;
 
