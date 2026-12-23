@@ -433,12 +433,17 @@ impl Game {
             let Some(e) = self.world.event(id) else { return };
             (e.x, e.y, e.direction)
         };
-        // SDLPAL `script.c:346-354`: `PAL_MonsterChasePlayer` only draws RNG when `dx == 0` or `dy == 0`.
-        let seed = if lead.x == ex || lead.y == ey {
-            ((self.world.rng.next_f64() * 2_147_483_647.0) as i32 as u32)
-                ^ (id as u32).wrapping_mul(2_654_435_761)
+        // SDLPAL `script.c:346-354`: `PAL_MonsterChasePlayer` draws `RandomLong(0, 1) ? -1 : 1`
+        // strictly when `dx == 0` or `dy == 0`.
+        let lead_x = if lead.x == ex {
+            ex + if self.world.rng.random_long(0, 1) != 0 { -1 } else { 1 }
         } else {
-            0
+            lead.x
+        };
+        let lead_y = if lead.y == ey {
+            ey + if self.world.rng.random_long(0, 1) != 0 { -1 } else { 1 }
+        } else {
+            lead.y
         };
         let res = npc_monster_step(
             &self.grid,
@@ -446,14 +451,14 @@ impl Game {
             ey,
             ed as u8,
             true,
-            lead.x,
-            lead.y,
+            lead_x,
+            lead_y,
             eff * 32,
             speed,
             disabled,
             floating,
             frame_num,
-            seed,
+            0,
         );
         if let Some(e) = self.world.event_mut(id) {
             e.direction = res.dir as i32;
