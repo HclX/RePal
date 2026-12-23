@@ -888,6 +888,8 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
         elif op == 0x0046:
             step["x"] = p1
             step["y"] = p2
+            if p3:
+                step["h"] = p3
             return step
         elif op == 0x0049:
             step["event_id"] = -1 if p1 == 0xFFFF else p1
