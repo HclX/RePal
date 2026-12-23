@@ -688,21 +688,17 @@ impl Game {
                 };
                 let key_str = format!("{}:{}:{gx},{gy}", self.prog.label_name(cur.label), cur.idx);
                 let leg_key = fnv_leg_key(&key_str);
-                let e = self.world.event(id).unwrap();
-                let initial = ((gx - e.x) as f64).hypot((gy - e.y) as f64);
                 if auto {
-                    if half_rate && initial > 0.0 && (((id as u32) & 1) ^ (self.auto_frame_num & 1)) == 0 {
+                    if half_rate && (((id as u32) & 1) ^ (self.auto_frame_num & 1)) == 0 {
                         self.update_caller(caller, cur);
                         return Flow::End(true);
                     }
                     let r = self.npc_walk_step(id, gx, gy, spd);
                     if r == 1 {
                         self.clear_walk_state(id);
-                        if initial > 0.0 {
-                            self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
-                            return Flow::End(true);
-                        }
-                        return Flow::Next;
+                        // SDLPAL `script.c:677-704, 3645-3653`: always yields 1 tick even when already at target.
+                        self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                        return Flow::End(true);
                     }
                     self.update_caller(caller, cur);
                     return Flow::End(true);
