@@ -67,24 +67,27 @@ pub fn half_tile_to_world(x: i32, y: i32, h: i32) -> (i32, i32) {
 /// Convert logical world pixel `(px, py)` to nearest staggered half-tile `(x, y, h)`.
 #[inline]
 pub fn world_to_half_tile(px: i32, py: i32) -> (i32, i32, i32) {
-    // Compare distance to nearest h=0 center vs nearest h=1 center
-    let x0 = (px + 16).div_euclid(32);
-    let y0 = (py + 8).div_euclid(16);
-    let dx0 = px - x0 * 32;
-    let dy0 = py - y0 * 16;
-    let d0 = dx0.abs() + dy0.abs() * 2;
+    // Exact SDLPAL `PAL_CheckObstacleWithRange` (`scene.c:562-597`) diamond mapping,
+    // ensuring exact tie-breaking along the upper edges of h=1 tiles.
+    let mut x = px.div_euclid(32);
+    let mut y = py.div_euclid(16);
+    let mut h = 0;
+    let xr = px.rem_euclid(32);
+    let yr = py.rem_euclid(16);
 
-    let x1 = px.div_euclid(32);
-    let y1 = py.div_euclid(16);
-    let dx1 = px - (x1 * 32 + 16);
-    let dy1 = py - (y1 * 16 + 8);
-    let d1 = dx1.abs() + dy1.abs() * 2;
-
-    if d1 < d0 {
-        (x1, y1, 1)
-    } else {
-        (x0, y0, 0)
+    if xr + yr * 2 >= 16 {
+        if xr + yr * 2 >= 48 {
+            x += 1;
+            y += 1;
+        } else if 32 - xr + yr * 2 < 16 {
+            x += 1;
+        } else if 32 - xr + yr * 2 < 48 {
+            h = 1;
+        } else {
+            y += 1;
+        }
     }
+    (x, y, h)
 }
 
 /// Step one half-tile in DOS PAL direction `dir` (`0=SW, 1=NW, 2=NE, 3=SE`).
