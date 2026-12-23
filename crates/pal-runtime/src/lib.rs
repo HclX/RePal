@@ -622,7 +622,9 @@ impl PalRuntime {
                     portrait,
                 } => {
                     let p = if portrait > 0 { Some(portrait as u16) } else { None };
-                    self.ui.open_dialog(speaker, text, p, side == 1);
+                    // SDLPAL `text.c:888,1320`: both `kDialogUpper` (`1`) and `kDialogCenter` (`0`)
+                    // render in the upper portion of the screen; only `kDialogLower` (`2`) is bottom (#120).
+                    self.ui.open_dialog(speaker, text, p, side != 2);
                     self.ui.sync_dialog_layout(&mut self.compositor.fonts, self.ui.hd_mode);
                     ui_changed = true;
                 }
