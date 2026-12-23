@@ -250,10 +250,11 @@ impl Game {
                 if auto {
                     return Flow::Next;
                 }
-                let s = ms_to_ticks(35);
+                // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160`): 600 ms total.
+                let s = ms_to_ticks(60);
                 let mut q = VecDeque::new();
-                for a in [0.25, 0.5, 0.75, 1.0] {
-                    q.push_back(Tl::Alpha(a));
+                for i in 1..=10 {
+                    q.push_back(Tl::Alpha(i as f32 / 10.0));
                     q.push_back(Tl::Sleep(s));
                 }
                 q.push_back(Tl::NeedFadeIn(true));
@@ -296,10 +297,11 @@ impl Game {
                     return Flow::Next;
                 }
                 if ins.s16(0) < 0 {
-                    let s = ms_to_ticks(35);
+                    // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160`): 600 ms total.
+                    let s = ms_to_ticks(60);
                     let mut q = VecDeque::new();
-                    for a in [0.25, 0.5, 0.75, 1.0] {
-                        q.push_back(Tl::Alpha(a));
+                    for i in 1..=10 {
+                        q.push_back(Tl::Alpha(i as f32 / 10.0));
                         q.push_back(Tl::Sleep(s));
                     }
                     q.push_back(Tl::NeedFadeIn(true));

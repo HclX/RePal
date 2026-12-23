@@ -535,9 +535,16 @@ impl Game {
     }
 
     fn finish_foreground(&mut self) {
-        let Some(t) = self.fg.take() else { return };
-        if self.vmc.need_fade_in || self.world.view.fade_alpha > 0.0 {
+        if self.vmc.need_fade_in {
             self.vmc.need_fade_in = false;
+            if let Some(t) = self.fg.as_mut() {
+                // SDLPAL `scene.c:509-514`: run deferred PAL_FadeIn (600 ms) before returning control.
+                t.wait = Wait::Timeline(fade_in_steps().into_iter().collect());
+                return;
+            }
+        }
+        let Some(t) = self.fg.take() else { return };
+        if self.world.view.fade_alpha > 0.0 {
             self.world.view.fade_alpha = 0.0;
         }
         self.world.view.crossfade_alpha = 0.0;
@@ -686,10 +693,11 @@ impl Game {
 }
 
 fn fade_in_steps() -> Vec<Tl> {
-    let s = ms_to_ticks(35);
+    // SDLPAL `PAL_FadeIn(..., iDelay=1)` (`palette.c:232`): 600 ms total.
+    let s = ms_to_ticks(60);
     let mut v = Vec::new();
-    for a in [0.75, 0.5, 0.25, 0.0] {
-        v.push(Tl::Alpha(a));
+    for i in (0..10).rev() {
+        v.push(Tl::Alpha(i as f32 / 10.0));
         v.push(Tl::Sleep(s));
     }
     v.push(Tl::Alpha(0.0));
