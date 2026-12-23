@@ -92,14 +92,21 @@ impl Game {
                 Flow::Call(Frame::new(ScriptPos::new(ins.lbl[0], 0), sub_ev, Caller::None, auto))
             }
             "branch_random" => {
-                // SDLPAL 0x0006 (`script.c:3298-3306`): jump if `RandomLong(1, 100) >= rgwOperand[0]`.
+                // SDLPAL 0x0006 (`script.c:3298-3306, 3577-3593`): jump if `RandomLong(1, 100) >= rgwOperand[0]`.
+                // In auto scripts, `else` does `wScriptEntry++; break;` (yields 1 tick instead of chaining).
                 let threshold = ins.arg_or(0, 0);
                 if self.world.rng.random_long(1, 100) >= threshold {
                     if ins.lbl[1] != NO_LABEL {
                         goto(ins.lbl[1])
                     } else {
+                        if auto {
+                            self.update_caller(caller, cur);
+                        }
                         Flow::End(true)
                     }
+                } else if auto {
+                    self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                    Flow::End(true)
                 } else {
                     Flow::Next
                 }
