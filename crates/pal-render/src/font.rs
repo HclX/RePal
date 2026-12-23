@@ -505,6 +505,9 @@ impl FontEngine {
         // Leaves HD (fb.width > 320) ab_glyph rendering completely untouched.
         if px_size == 16 && fb.width <= 320 && self.wor16_bitmap.is_some() {
             if outline.0[3] > 0 {
+                // SDLPAL `text.c:1152-1154`: 3-pass shadow at (x+1,y), (x,y+1), (x+1,y+1).
+                self.draw_text_clipped(fb, x + 1, y, text, px_size, outline, clip);
+                self.draw_text_clipped(fb, x, y + 1, text, px_size, outline, clip);
                 self.draw_text_clipped(fb, x + 1, y + 1, text, px_size, outline, clip);
             }
             if color.0[3] > 0 {

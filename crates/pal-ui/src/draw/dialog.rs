@@ -98,7 +98,16 @@ pub fn layout_dialog_pages(dialog: &crate::DialogModel, fonts: &mut FontEngine, 
     let has_speaker = !dialog.speaker.is_empty();
     let has_portrait = dialog.portrait_rgm.is_some();
     let is_unnamed = !has_speaker && !has_portrait;
-    let reflowed = reflow_dialog_text(&dialog.text);
+    let portrait_on_left = has_portrait && dialog.at_top;
+    let portrait_on_right = has_portrait && !dialog.at_top;
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    // Classic 1995 WOR16.FON mode uses authentic pre-broken script line breaks directly;
+    // HD mode reflows prose for proportional ab_glyph typography.
+    let reflowed = if classic_wor16 {
+        dialog.text.clone()
+    } else {
+        reflow_dialog_text(&dialog.text)
+    };
     let trimmed_all = reflowed.trim();
 
     if is_unnamed
@@ -109,10 +118,6 @@ pub fn layout_dialog_pages(dialog: &crate::DialogModel, fonts: &mut FontEngine, 
     {
         return vec![vec![trimmed_all.to_string()]];
     }
-
-    let portrait_on_left = has_portrait && dialog.at_top;
-    let portrait_on_right = has_portrait && !dialog.at_top;
-    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
     let text_x = if classic_wor16 {
         if portrait_on_left { 96 } else if portrait_on_right { 20 } else { 44 }
     } else if portrait_on_left {
@@ -344,8 +349,13 @@ fn draw_borderless_dialog_pane(
             .and_then(|m| m.resolve_frame(rgm_id as usize).map(|(_, f, _)| (f[2], f[3])))
             .unwrap_or((80, 80));
         let (cx, cy) = if portrait_on_left { (48, 55) } else { (270, 144) };
-        let px = (cx - pw / 2).clamp(0, (320 - pw).max(0));
-        let py = (cy - ph / 2).clamp(0, (200 - ph).max(0));
+        let (px, py) = if portrait_on_left {
+            // SDLPAL `text.c:1289-1300`: upper portrait clamps top-left >= 0 only.
+            ((cx - pw / 2).max(0), (cy - ph / 2).max(0))
+        } else {
+            // SDLPAL `text.c:1332-1335`: lower portrait is NOT clamped to screen bottom (clips cleanly).
+            (cx - pw / 2, cy - ph / 2)
+        };
         blit_atlas_frame(
             fb,
             cache,
@@ -377,13 +387,18 @@ fn draw_borderless_dialog_pane(
         } else {
             12
         };
+        let speaker_color = if classic_wor16 {
+            Color([104, 200, 180, 255])
+        } else {
+            Color::CYAN_SPEAKER
+        };
         fonts.draw_text_outlined(
             fb,
             title_x * s,
             cur_y * s,
             &header,
             font_px,
-            Color::CYAN_SPEAKER,
+            speaker_color,
             Color::BLACK,
         );
         cur_y += if classic_wor16 { 18 } else { speaker_h };
@@ -405,6 +420,8 @@ fn draw_borderless_dialog_pane(
         let trimmed = line.trim();
         let line_color = if is_system_notice_text(trimmed, is_unnamed) {
             Color::GOLD_HI
+        } else if classic_wor16 {
+            Color([196, 184, 172, 255])
         } else {
             Color::PAPER_TEXT
         };
@@ -423,23 +440,40 @@ fn draw_borderless_dialog_pane(
     }
 
     if let Some(hint) = cursor_hint {
-        // Authentic SDLPAL `text.c` inline cursor: place `▼` immediately after the last glyph.
-        let hint_px = (8 * s) as u16;
-        let hint_w = fonts.measure_text(hint, hint_px) / s.max(1);
-        let (hx, hy) = if last_line_end.0 + hint_w <= text_right {
-            (last_line_end.0, last_line_end.1)
+        if classic_wor16 {
+            // Classic 320x200 SDLPAL dialog wait icon: symmetric 13x7 downward triangle
+            // anchored at the bottom-right of the last glyph (`line_y + 9`, `end_x + 3`).
+            let hx = (last_line_end.0).min(text_right - 13).max(body_x);
+            let hy = (last_line_end.1 + 8).min(by + bh - 7);
+            let border = Color([40, 48, 48, 255]);
+            let fill = Color([232, 208, 96, 255]);
+            for r in 0..7i32 {
+                let left = r;
+                let right = 12 - r;
+                for dx in left..=right {
+                    let c = if dx == left || dx == right { border } else { fill };
+                    fb.blend_pixel(hx + dx, hy + r, c);
+                }
+            }
         } else {
-            ((text_right - hint_w - 2).max(body_x), cur_y.min(by + bh - 10))
-        };
-        fonts.draw_text_outlined(
-            fb,
-            hx * s,
-            hy * s,
-            hint,
-            hint_px,
-            Color::GOLD_HI,
-            Color::BLACK,
-        );
+            // Authentic SDLPAL `text.c` inline cursor: place `▼` immediately after the last glyph.
+            let hint_px = (8 * s) as u16;
+            let hint_w = fonts.measure_text(hint, hint_px) / s.max(1);
+            let (hx, hy) = if last_line_end.0 + hint_w <= text_right {
+                (last_line_end.0, last_line_end.1)
+            } else {
+                ((text_right - hint_w - 2).max(body_x), cur_y.min(by + bh - 10))
+            };
+            fonts.draw_text_outlined(
+                fb,
+                hx * s,
+                hy * s,
+                hint,
+                hint_px,
+                Color::GOLD_HI,
+                Color::BLACK,
+            );
+        }
     }
 
     (by, bh)
