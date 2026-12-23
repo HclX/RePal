@@ -243,6 +243,8 @@ fn main() {
     let mut out_dir = PathBuf::from("repal_oracle_out");
     let mut hd_mode = false;
     let mut fade_ms: u32 = 0;
+    let mut wor16_map: Option<PathBuf> = None;
+    let mut wor16_fon: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -267,6 +269,14 @@ fn main() {
                 fade_ms = args[i + 1].parse().unwrap_or(0);
                 i += 1;
             }
+            "--wor16-map" if i + 1 < args.len() => {
+                wor16_map = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--wor16-fon" if i + 1 < args.len() => {
+                wor16_fon = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
             "--hd" => hd_mode = true,
             _ => {}
         }
@@ -288,6 +298,14 @@ fn main() {
     let _ = fs::create_dir_all(&out_dir);
 
     let mut app = HeadlessApp::new(&assets_dir, hd_mode);
+    if !hd_mode {
+        if let (Some(map_p), Some(fon_p)) = (&wor16_map, &wor16_fon) {
+            if let (Ok(map_s), Ok(fon_b)) = (fs::read_to_string(map_p), fs::read(fon_p)) {
+                let n = app.rt.compositor.fonts.load_wor16_fon(&map_s, &fon_b);
+                eprintln!("[repal-oracle] loaded WOR16.FON ({} glyphs)", n);
+            }
+        }
+    }
     if let Err(e) = app.ensure_chapters_loaded() {
         eprintln!("[repal-oracle] ERROR loading chapters: {}", e);
         std::process::exit(2);

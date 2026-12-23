@@ -320,6 +320,9 @@ impl FontEngine {
 
     fn char_advance(&mut self, ch: char, px_size: u16) -> f32 {
         let px_size = px_size.max(8);
+        if px_size == 16 && self.wor16_bitmap.as_ref().is_some_and(|m| m.contains_key(&ch)) {
+            return 16.0;
+        }
         if self.has_ttf() {
             if let Some(g) = self.rasterize_ttf(ch, px_size) {
                 return g.advance_x;
@@ -498,6 +501,17 @@ impl FontEngine {
             return;
         }
         let px_size = px_size.max(8);
+        // Classic 320x200 16x15 DOS bitmap font path with crisp 1px SDLPAL drop shadow.
+        // Leaves HD (fb.width > 320) ab_glyph rendering completely untouched.
+        if px_size == 16 && fb.width <= 320 && self.wor16_bitmap.is_some() {
+            if outline.0[3] > 0 {
+                self.draw_text_clipped(fb, x + 1, y + 1, text, px_size, outline, clip);
+            }
+            if color.0[3] > 0 {
+                self.draw_text_clipped(fb, x, y, text, px_size, color, clip);
+            }
+            return;
+        }
         if self.has_ttf() {
             let baseline = y + ((px_size as f32) * 0.82) as i32;
             // Pass 1: cached dilated outline alpha masks (all chars first so no outline overlaps a neighbor's fill)

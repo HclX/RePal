@@ -114,7 +114,8 @@ pub fn layout_dialog_pages(dialog: &crate::DialogModel, fonts: &mut FontEngine, 
     let portrait_on_right = has_portrait && !dialog.at_top;
     let text_x = if portrait_on_left { 66 } else { 14 };
     let text_right = if portrait_on_right { 250 } else { 306 };
-    let font_px = (10 * s) as u16;
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    let font_px = if classic_wor16 { 16 } else { (10 * s) as u16 };
     let max_w = (text_right - text_x) * s;
     let lines = fonts.wrap_text(&reflowed, font_px, max_w);
     if lines.is_empty() {
@@ -297,11 +298,12 @@ fn draw_borderless_dialog_pane(
 
     let text_x = if portrait_on_left { 66 } else { 14 };
     let text_right = if portrait_on_right { 250 } else { 306 };
-    let font_px = (10 * s) as u16;
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    let font_px = if classic_wor16 { 16 } else { (10 * s) as u16 };
 
     let shown_lines = page_lines.len().clamp(1, MAX_LINES_PER_PAGE) as i32;
-    let speaker_h = if has_speaker { 15 } else { 0 };
-    let line_h = 14;
+    let speaker_h = if has_speaker { if classic_wor16 { 16 } else { 15 } } else { 0 };
+    let line_h = if classic_wor16 { 16 } else { 14 };
     let cursor_h = if cursor_hint.is_some() { 8 } else { 0 };
     let min_h = if has_portrait { 92 } else { 46 };
     let bh = (10 + speaker_h + shown_lines * line_h + cursor_h)
