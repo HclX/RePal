@@ -429,10 +429,17 @@ impl Game {
         let eff = range.saturating_mul(mult).min(128);
         let disabled = self.world.chase_disabled_ticks > 0;
         let frame_num = self.auto_frame_num;
-        let seed = ((self.world.rng.next_f64() * 2_147_483_647.0) as i32 as u32)
-            ^ (id as u32).wrapping_mul(2_654_435_761);
-        let Some(e) = self.world.event_mut(id) else { return };
-        let (ex, ey, ed) = (e.x, e.y, e.direction);
+        let (ex, ey, ed) = {
+            let Some(e) = self.world.event(id) else { return };
+            (e.x, e.y, e.direction)
+        };
+        // SDLPAL `script.c:346-354`: `PAL_MonsterChasePlayer` only draws RNG when `dx == 0` or `dy == 0`.
+        let seed = if lead.x == ex || lead.y == ey {
+            ((self.world.rng.next_f64() * 2_147_483_647.0) as i32 as u32)
+                ^ (id as u32).wrapping_mul(2_654_435_761)
+        } else {
+            0
+        };
         let res = npc_monster_step(
             &self.grid,
             ex,
