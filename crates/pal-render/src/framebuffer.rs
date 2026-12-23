@@ -1067,11 +1067,64 @@ impl Framebuffer {
             }
         }
     }
+
+    /// Authentic SDLPAL `PAL_ApplyWave` (`scene.c:365-456`):
+    /// 32-row periodic integer parabolic lookup table wrapping horizontally modulo width.
+    pub fn apply_sdlpal_wave(&mut self, wave_level: u16, phase_index: usize, scale: usize) {
+        if wave_level == 0 || wave_level >= 256 || self.width == 0 || self.height == 0 {
+            return;
+        }
+        let scale = scale.max(1);
+        let base_w = 320usize;
+        let mut wave = [0usize; 32];
+        let mut a: i32 = 0;
+        let mut b: i32 = 60 + 8;
+        for i in 0..16 {
+            b -= 8;
+            a += b;
+            let shift = ((a * (wave_level as i32)) / 256).clamp(0, (base_w - 1) as i32) as usize;
+            wave[i] = shift;
+            wave[i + 16] = if shift > 0 { base_w - shift } else { 0 };
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let mut row_tmp = vec![0u8; w * 4];
+        let mut idx = phase_index % 32;
+        for y in 0..h {
+            let log_y = y / scale;
+            let row_idx = (idx + log_y) % 32;
+            let shift = (wave[row_idx] * scale) % w;
+            if shift > 0 {
+                let row_off = y * w * 4;
+                row_tmp.copy_from_slice(&self.pixels[row_off..row_off + w * 4]);
+                let split = shift * 4;
+                let tail = (w - shift) * 4;
+                self.pixels[row_off..row_off + tail].copy_from_slice(&row_tmp[split..split + tail]);
+                self.pixels[row_off + tail..row_off + w * 4].copy_from_slice(&row_tmp[0..split]);
+            }
+        }
+        let _ = &mut idx;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue116_sdlpal_wave_table_and_wrap() {
+        let mut fb = Framebuffer::new(320, 32);
+        fb.clear(Color::BLACK);
+        // Mark column x = 5 white on every row.
+        fb.fill_rect(5, 0, 1, 32, Color::WHITE);
+        fb.apply_sdlpal_wave(4, 0, 1);
+        // At row i=7, a=256 so shift = 256 * 4 / 256 = 4 -> x = 5 moves left to x = 1.
+        assert_eq!(fb.pixels[(7 * 320 + 1) * 4], 255);
+        // At row i=15, a=0 so shift = 0 -> stays at x = 5.
+        assert_eq!(fb.pixels[(15 * 320 + 5) * 4], 255);
+        // At row i=23 (16+7), shift = 320 - 4 = 316 -> x = 5 wraps right to x = 9.
+        assert_eq!(fb.pixels[(23 * 320 + 9) * 4], 255);
+    }
 
     #[test]
     fn test_framebuffer_blend_and_bevel() {

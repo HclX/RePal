@@ -114,6 +114,8 @@ pub struct WorldRenderState {
     pub click_ripple: Option<(i32, i32, f32)>,
     /// Horizontal wave amplitude (DOS PAL screen wave effect).
     pub wave_amplitude: f32,
+    /// Raw SDLPAL `wScreenWave` level (0..255) for exact `PAL_ApplyWave` parity (#116).
+    pub screen_wave: u16,
     /// Frame counter for wave animation & idle sprite bounce.
     pub frame_count: u64,
     /// Active scene event range `[ev_start, ev_end]` for `build_field_draw_list`.
@@ -138,6 +140,7 @@ impl Default for WorldRenderState {
             night_palette: false,
             click_ripple: None,
             wave_amplitude: 0.0,
+            screen_wave: 0,
             frame_count: 0,
             ev_start: 0,
             ev_end: 0,
@@ -1942,7 +1945,11 @@ pub fn render_battle(
 }
 
 fn apply_post_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
-    if world.wave_amplitude > 0.01 {
+    if world.screen_wave > 0 && world.screen_wave < 256 {
+        let scale = if hd { 4 } else { 1 };
+        let phase_index = (world.frame_count / 5) as usize % 32;
+        fb.apply_sdlpal_wave(world.screen_wave, phase_index, scale);
+    } else if world.wave_amplitude > 0.01 {
         let scale = if hd { 4.0 } else { 1.0 };
         fb.apply_horizontal_wave(
             world.wave_amplitude * scale,

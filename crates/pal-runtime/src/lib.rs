@@ -962,6 +962,7 @@ impl PalRuntime {
         wr.crossfade_alpha = v.crossfade_alpha.clamp(0.0, 1.0);
         wr.crossfade_seq = v.crossfade_seq;
         wr.night_palette = w.night_palette;
+        wr.screen_wave = w.screen_wave.clamp(0, 255) as u16;
         wr.wave_amplitude = if w.screen_wave > 0 {
             (w.screen_wave as f32 * 1.8).min(16.0)
         } else {
