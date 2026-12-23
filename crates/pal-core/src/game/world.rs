@@ -682,13 +682,17 @@ impl World {
             ));
         }
         let lead_dir = self.party.first().map(|m| m.dir).unwrap_or(0);
+        // Authentic SDLPAL 0x0046 (`script.c:1672-1700`): stagger `rgParty[i]` and `rgTrail[i]`
+        // backwards from the leader along `lead_dir`.
+        let ox = if lead_dir == 1 || lead_dir == 0 { 16 } else { -16 };
+        let oy = if lead_dir == 1 || lead_dir == 2 { 8 } else { -8 };
         self.trail.clear();
-        self.trail.push_front((px, py, lead_dir));
-        // Authentic SDLPAL `0x0013` (`PAL_SetPartyPos`): place all members on the guaranteed-walkable
-        // leader spawn tile so followers never clip into adjacent walls/cliffs on scene entry (#170).
-        for m in &mut self.party {
-            m.x = px;
-            m.y = py;
+        for i in 0..5 {
+            self.trail.push_back((px + i * ox, py + i * oy, lead_dir));
+        }
+        for (i, m) in self.party.iter_mut().enumerate() {
+            m.x = px + (i as i32) * ox;
+            m.y = py + (i as i32) * oy;
             m.frame = 0;
         }
     }
@@ -740,9 +744,7 @@ impl World {
         l.dir = new_dir;
         l.frame = leader_frame;
 
-        let use_formation = self.party.len() >= 2
-            && self.trail.len() >= 2
-            && (self.trail[0].0 != self.trail[1].0 || self.trail[0].1 != self.trail[1].1);
+        let use_formation = self.party.len() >= 2 && self.trail.len() >= 2;
 
         if use_formation {
             // Classic SDLPAL party formation (`scene.c:696-723`, applies to ALL party.len() >= 2):
