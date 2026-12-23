@@ -306,7 +306,7 @@ fn draw_player_info_box(
     let _ = (atb_pct, active);
     // Authentic 1995 DOS / SDLPAL `PAL_CLASSIC` (`uibattle.c:210-223`):
     // no ATB Time Meter bar inside PLAYERINFOBOX; HP/MP sit vertically centered (#119).
-    if hp >= 1000 || max_hp >= 1000 {
+    if hd && (hp >= 1000 || max_hp >= 1000) {
         fonts.draw_text_centered(
             fb,
             (x + 51) * s,
@@ -322,7 +322,7 @@ fn draw_player_info_box(
         draw_pal_number(fb, cache, hp as u32, 4, x + 26, y + 5, NumColor::Yellow, true, s, hd);
     }
 
-    if mp >= 1000 || max_mp >= 1000 {
+    if hd && (mp >= 1000 || max_mp >= 1000) {
         fonts.draw_text_centered(
             fb,
             (x + 51) * s,

@@ -71,19 +71,25 @@ pub(super) fn draw_root_menu(
     }
 
     // Top-left Cash single-line scroll box (`PAL_ShowCash`)
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
     let cash_len = if state.cash >= 1_000_000 { 7 } else { 5 };
     draw_pal_single_line_box(fb, cache, 0, 0, cash_len, s, hd);
+    let (cash_tx, cash_ty, cash_px, cash_color, cash_outline, cash_nx, cash_ny) = if classic_wor16 {
+        (10, 10, 16u16, Color::BLACK, Color::rgba(0, 0, 0, 0), 49, 14)
+    } else {
+        (10, 11, (10 * s) as u16, Color::PAPER_TEXT, Color::BLACK, 46, 13)
+    };
     fonts.draw_text_outlined(
         fb,
-        10 * s,
-        11 * s,
+        cash_tx * s,
+        cash_ty * s,
         tr(ui, "金錢", "金钱", "Wen"),
-        (10 * s) as u16,
-        Color::PAPER_TEXT,
-        Color::BLACK,
+        cash_px,
+        cash_color,
+        cash_outline,
     );
     let digits = if state.cash >= 1_000_000 { 8 } else { 6 };
-    draw_pal_number(fb, cache, state.cash, digits, 46, 13, NumColor::Yellow, true, s, hd);
+    draw_pal_number(fb, cache, state.cash, digits, cash_nx, cash_ny, NumColor::Yellow, true, s, hd);
 
     // Left 9-slice Style 0 scroll box at `(3, 37)` (`PAL_InGameMenu`)
     let bx = 3;
@@ -103,18 +109,25 @@ pub(super) fn draw_root_menu(
         let sel = ui.root_cursor == i;
         let color = if sel {
             if interactive { Color::GOLD_HI } else { CONFIRMED_GREEN }
+        } else if classic_wor16 {
+            Color([196, 184, 172, 255])
         } else {
             Color::PAPER_TEXT
         };
-        fonts.draw_text_centered(
-            fb,
-            (bx + bw / 2 - 4) * s,
-            ry * s,
-            label,
-            (11 * s) as u16,
-            color,
-            Some(Color::BLACK),
-        );
+        if classic_wor16 && !ui.lang.is_en() {
+            // SDLPAL `uigame.c:974`: PAL_XY(16, 50 + i * 18) with 16x15 WOR16.FON.
+            fonts.draw_text_outlined(fb, 16, 50 + (i as i32) * 18, label, 16, color, Color::BLACK);
+        } else {
+            fonts.draw_text_centered(
+                fb,
+                (bx + bw / 2 - 4) * s,
+                ry * s,
+                label,
+                (11 * s) as u16,
+                color,
+                Some(Color::BLACK),
+            );
+        }
         if interactive {
             ui.hit_rects.push(HitRect {
                 x: bx + 8,

@@ -19,9 +19,48 @@ impl UiState {
         }
         match self.view.clone() {
             UiView::None => {
-                if matches!(key, UiKey::MenuToggle | UiKey::Cancel) {
-                    // Authentic SDLPAL (`iCurMainMenuItem`): preserve last RootMenu cursor (#274).
-                    self.view = UiView::RootMenu;
+                match key {
+                    UiKey::MenuToggle | UiKey::Cancel => {
+                        // Authentic SDLPAL (`iCurMainMenuItem`): preserve last RootMenu cursor (#274).
+                        self.view = UiView::RootMenu;
+                    }
+                    // Authentic SDLPAL field hotkeys (`play.c:558-585`): E=UseItem, W=Equip, F=Magic, S=Status.
+                    UiKey::BattleUseItem => {
+                        self.grid_cursor = 0;
+                        self.item_sub_cursor = 0;
+                        self.view = UiView::ItemGrid;
+                    }
+                    UiKey::BattleThrowItem => {
+                        self.equip_slot_cursor = 0;
+                        if state.party.len() > 1 {
+                            self.role_cursor = 0;
+                            self.view = UiView::RoleSelect(RoleSelectTarget::Equip);
+                        } else {
+                            self.active_role_idx = 0;
+                            self.view = UiView::EquipFbp001;
+                        }
+                    }
+                    UiKey::BattleForce => {
+                        if state.party.len() > 1 {
+                            self.role_cursor = 0;
+                            self.view = UiView::RoleSelect(RoleSelectTarget::Magic);
+                        } else {
+                            self.active_role_idx = 0;
+                            self.restore_field_magic_cursor(state);
+                            self.view = UiView::MagicGrid;
+                        }
+                    }
+                    UiKey::BattleStatus => {
+                        self.status_from_battle = false;
+                        if state.party.len() > 1 {
+                            self.role_cursor = 0;
+                            self.view = UiView::RoleSelect(RoleSelectTarget::Status);
+                        } else {
+                            self.active_role_idx = 0;
+                            self.view = UiView::StatusFbp000;
+                        }
+                    }
+                    _ => {}
                 }
                 UiAction::None
             }

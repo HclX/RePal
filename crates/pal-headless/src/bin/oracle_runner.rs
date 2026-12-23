@@ -344,7 +344,10 @@ fn main() {
                 match &ev.kind {
                     ScriptEventKind::KeyDown(k) => {
                         let modal_open = app.rt.ui.is_modal_open();
-                        let is_menu_or_cancel = matches!(k.as_str(), "menu" | "alt" | "escape" | "esc");
+                        let is_menu_or_cancel = matches!(
+                            k.as_str(),
+                            "menu" | "alt" | "escape" | "esc" | "e" | "w" | "f" | "s"
+                        );
                         if modal_open || is_menu_or_cancel || app.rt.world.battle.active {
                             if let Some(uk) = ui_key_for_name(k) {
                                 let _ = app.press_key(uk);
