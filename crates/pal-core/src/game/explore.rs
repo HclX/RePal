@@ -48,6 +48,24 @@ impl Game {
             return;
         }
 
+        // Authentic SDLPAL `PAL_StartFrame()` order (`play.c:534` before `543`, #114):
+        // check proximity triggers and tick auto scripts BEFORE processing party movement,
+        // so stepping onto a trigger tile fires on the NEXT 10 Hz frame instead of the same tick.
+        if self.auto_cd > 0 {
+            self.auto_cd -= 1;
+        }
+        if self.auto_cd == 0 {
+            self.auto_cd = AUTO_TICKS;
+            self.check_proximity_triggers();
+            if self.fg.is_some() {
+                return;
+            }
+            self.tick_auto_scripts();
+            if self.fg.is_some() {
+                return;
+            }
+        }
+
         if self.move_cd > 0 {
             self.move_cd -= 1;
         }
@@ -77,8 +95,6 @@ impl Game {
                     grid.is_party_blocked(tx, ty, th)
                 });
                 self.move_cd = MOVE_TICKS;
-                // Touch triggers fire on the next 10 Hz `auto_cd == 0` tick, matching SDLPAL
-                // `PAL_StartFrame()` ordering (`play.c:534` before `543`, #114).
                 if self.auto_walk.is_empty() && self.pending_click_event > 0 && self.fg.is_none() {
                     let id = std::mem::take(&mut self.pending_click_event);
                     self.talk_if_close(id, 56.0);
@@ -86,23 +102,6 @@ impl Game {
             } else {
                 self.reset_party_frames();
             }
-        }
-        if self.fg.is_some() {
-            return;
-        }
-
-        if self.auto_cd > 0 {
-            self.auto_cd -= 1;
-        }
-        if self.auto_cd == 0 {
-            self.auto_cd = AUTO_TICKS;
-            // Authentic SDLPAL `play.c:107-166`: check standing touch triggers at 10 Hz even
-            // when the player is not moving.
-            self.check_proximity_triggers();
-            if self.fg.is_some() {
-                return;
-            }
-            self.tick_auto_scripts();
         }
     }
 
