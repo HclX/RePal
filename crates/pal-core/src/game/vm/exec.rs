@@ -515,7 +515,6 @@ impl Game {
 
     /// Run every current-scene auto script once (SDLPAL `PAL_GameUpdate`, 10 Hz / `100 ms`).
     pub(crate) fn tick_auto_scripts(&mut self) {
-        self.auto_frame_num = self.auto_frame_num.wrapping_add(1);
         if self.world.chase_disabled_ticks > 0 {
             self.world.chase_disabled_ticks -= 1;
         }
@@ -622,6 +621,7 @@ impl Game {
                 }
             }
         }
+        self.auto_frame_num = self.auto_frame_num.wrapping_add(1);
         self.sync_obstacles(0);
     }
 }
