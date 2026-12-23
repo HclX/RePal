@@ -23,6 +23,9 @@ pub struct FontEngine {
     fallback_ttf: Option<FontVec>,
     prefer_latin: bool,
     asc_bitmap: Option<Vec<u8>>, // 1995 WOR16.ASC (8x16 per ASCII char)
+    /// Optional 1995 DOS `WOR16.FON` 16x15 1-bit CJK glyphs keyed by Unicode char.
+    /// Used exclusively for Classic `320x200` rendering at `px_size == 16`; HD mode always uses `ab_glyph`.
+    wor16_bitmap: Option<HashMap<char, [u8; 30]>>,
     glyph_cache: HashMap<(char, u16), CachedGlyph>,
     outline_cache: HashMap<(char, u16), CachedGlyph>,
     max_cached_glyphs: usize,
@@ -41,6 +44,7 @@ impl FontEngine {
             fallback_ttf: None,
             prefer_latin: false,
             asc_bitmap: None,
+            wor16_bitmap: None,
             glyph_cache: HashMap::new(),
             outline_cache: HashMap::new(),
             max_cached_glyphs: 4096,
@@ -63,6 +67,37 @@ impl FontEngine {
 
     pub fn has_ttf(&self) -> bool {
         self.primary_ttf.is_some() || self.fallback_ttf.is_some()
+    }
+
+    pub fn has_wor16_bitmap(&self) -> bool {
+        self.wor16_bitmap.is_some()
+    }
+
+    /// Load 1995 DOS `WOR16.FON` 16x15 1-bit glyphs indexed by a UTF-8 `char_table`
+    /// (decoded from `WOR16.ASC` Big5), matching SDLPAL `font.c:178-193`.
+    /// Only used in Classic (`fb.width <= 320`) mode at `px_size == 16`; HD `ab_glyph` fonts are unaffected.
+    pub fn load_wor16_fon(&mut self, char_table: &str, fon_bytes: &[u8]) -> usize {
+        const GLYPH_OFFSET: usize = 0x682;
+        const GLYPH_BYTES: usize = 30;
+        if fon_bytes.len() < GLYPH_OFFSET + GLYPH_BYTES {
+            return 0;
+        }
+        let mut map = HashMap::new();
+        for (i, ch) in char_table.chars().enumerate() {
+            let off = GLYPH_OFFSET + i * GLYPH_BYTES;
+            if off + GLYPH_BYTES > fon_bytes.len() {
+                break;
+            }
+            if ch == '\u{FFFD}' {
+                continue;
+            }
+            let mut g = [0u8; 30];
+            g.copy_from_slice(&fon_bytes[off..off + GLYPH_BYTES]);
+            map.entry(ch).or_insert(g);
+        }
+        let count = map.len();
+        self.wor16_bitmap = if count > 0 { Some(map) } else { None };
+        count
     }
 
     pub fn load_primary_ttf(&mut self, bytes: &[u8]) -> bool {
@@ -340,6 +375,37 @@ impl FontEngine {
         clip: [i32; 4],
     ) {
         let px_size = px_size.max(8);
+        // Classic 320x200 16x15 DOS bitmap font path (leaves HD ab_glyph rendering untouched).
+        if px_size == 16 && fb.width <= 320 && self.wor16_bitmap.is_some() {
+            let mut pen_x = x as f32;
+            for ch in text.chars() {
+                if let Some(glyph) = self.wor16_bitmap.as_ref().and_then(|m| m.get(&ch).copied()) {
+                    let gx0 = pen_x.round() as i32;
+                    for row in 0..15 {
+                        let bits = ((glyph[row * 2] as u16) << 8) | (glyph[row * 2 + 1] as u16);
+                        for col in 0..16 {
+                            if (bits & (0x8000 >> col)) != 0 {
+                                fill_rect_clipped(fb, gx0 + col, y + row as i32, 1, 1, color, clip);
+                            }
+                        }
+                    }
+                    pen_x += 16.0;
+                } else if self.has_ttf() {
+                    let baseline = y + ((px_size as f32) * 0.82) as i32;
+                    if let Some(g) = self.rasterize_ttf(ch, px_size) {
+                        let gx0 = pen_x.round() as i32 + g.xmin;
+                        let gy0 = baseline - g.height as i32 - g.ymin;
+                        blit_glyph_bitmap_clipped(fb, g, gx0, gy0, color, clip);
+                        pen_x += g.advance_x;
+                    } else {
+                        pen_x += (px_size as f32) * 0.6;
+                    }
+                } else {
+                    pen_x += 16.0;
+                }
+            }
+            return;
+        }
         if self.has_ttf() {
             let baseline = y + ((px_size as f32) * 0.82) as i32;
             let mut pen_x = x as f32;
@@ -924,5 +990,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wor16_fon_applies_only_to_classic_16px_mode() {
+        let mut fonts = FontEngine::new();
+        let mut fon = vec![0u8; 0x682 + 30];
+        // Solid top row (0xFFFF) for glyph '經'.
+        fon[0x682] = 0xFF;
+        fon[0x683] = 0xFF;
+        assert_eq!(fonts.load_wor16_fon("經", &fon), 1);
+        assert!(fonts.has_wor16_bitmap());
+
+        let mut fb_classic = Framebuffer::new(320, 200);
+        fonts.draw_text(&mut fb_classic, 10, 20, "經", 16, Color([255, 255, 255, 255]));
+        let p0 = (20 * 320 + 10) * 4;
+        let p1 = (20 * 320 + 25) * 4;
+        assert_eq!(&fb_classic.pixels[p0..p0 + 3], &[255, 255, 255]);
+        assert_eq!(&fb_classic.pixels[p1..p1 + 3], &[255, 255, 255]);
+        let p_row1 = (21 * 320 + 10) * 4;
+        assert_eq!(&fb_classic.pixels[p_row1..p_row1 + 3], &[0, 0, 0]);
     }
 }
