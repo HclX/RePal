@@ -47,7 +47,17 @@ pub(crate) fn enemy_slot_pos(count: usize, slot: usize) -> (i32, i32) {
     ENEMY_POS[slot.min(4)][count.clamp(1, 5) - 1]
 }
 
-const HERO_SLOTS: [(i32, i32); 3] = [(236, 146), (268, 124), (204, 168)];
+/// Authentic SDLPAL `g_rgPlayerPos[3][3][2]` (`battle.c:27-31`):
+/// indexed by `[count - 1][slot]`.
+const HERO_POS: [[(i32, i32); 3]; 3] = [
+    [(240, 170), (240, 170), (240, 170)], // 1 player
+    [(200, 176), (256, 152), (256, 152)], // 2 players
+    [(180, 180), (234, 170), (270, 146)], // 3 players
+];
+
+pub(crate) fn hero_slot_pos(count: usize, slot: usize) -> (i32, i32) {
+    HERO_POS[count.clamp(1, 3) - 1][slot.min(2)]
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EnemyPose {
@@ -691,6 +701,7 @@ impl Game {
                 ctx.enemies.push(e);
             }
         }
+        let party_count = self.world.party.len().clamp(1, 3);
         for (idx, m) in self.world.party.iter().take(3).enumerate() {
             let rid = m.role_id as usize;
             // Authentic SDLPAL `PAL_StartBattle` (`battle.c:1553-1561`):
@@ -701,7 +712,7 @@ impl Game {
                     r.statuses.remove(&STATUS_PUPPET);
                 }
             }
-            let (x, y) = HERO_SLOTS[idx % HERO_SLOTS.len()];
+            let (x, y) = hero_slot_pos(party_count, idx);
             ctx.heroes.push(BattleHero { role: rid, x, y, ..Default::default() });
         }
         let track = if self.world.battle_music_track != 0 { self.world.battle_music_track } else { 4 };
