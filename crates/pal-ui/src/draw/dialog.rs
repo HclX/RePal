@@ -300,19 +300,27 @@ fn draw_borderless_dialog_pane(
     let font_px = (10 * s) as u16;
 
     let shown_lines = page_lines.len().clamp(1, MAX_LINES_PER_PAGE) as i32;
-    let speaker_h = if has_speaker { 13 } else { 0 };
-    let line_h = 13;
+    let speaker_h = if has_speaker { 15 } else { 0 };
+    let line_h = 14;
     let cursor_h = if cursor_hint.is_some() { 8 } else { 0 };
-    let min_h = if has_portrait { 60 } else { 46 };
+    let min_h = if has_portrait { 92 } else { 46 };
     let bh = (10 + speaker_h + shown_lines * line_h + cursor_h)
         .max(min_h)
         .min(92);
     let by = if at_top { 0 } else { 200 - bh };
 
     if let Some(rgm_id) = portrait_rgm {
-        let px = if portrait_on_left { 8 } else { 256 };
-        let py = if at_top { 5 } else { (196 - 56).max(by + 2) };
-        blit_atlas_frame_fit(
+        // Authentic SDLPAL `text.c:1290-1335`: draw RGM portrait at full native size
+        // centered at (48, 55) for upper dialogue and (270, 144) for lower dialogue (#120).
+        let meta_key = pal_render::world::atlas_meta_key("ui", "rgm");
+        let (pw, ph) = cache
+            .get_atlas(&meta_key)
+            .and_then(|m| m.resolve_frame(rgm_id as usize).map(|(_, f, _)| (f[2], f[3])))
+            .unwrap_or((80, 80));
+        let (cx, cy) = if portrait_on_left { (48, 55) } else { (270, 144) };
+        let px = (cx - pw / 2).clamp(0, (320 - pw).max(0));
+        let py = (cy - ph / 2).clamp(0, (200 - ph).max(0));
+        blit_atlas_frame(
             fb,
             cache,
             "ui",
@@ -320,22 +328,28 @@ fn draw_borderless_dialog_pane(
             rgm_id as usize,
             px * s,
             py * s,
-            56 * s,
-            56 * s,
+            s,
             hd,
         );
     }
 
-    let mut cur_y = by + 6;
+    let mut cur_y = by + if has_portrait { 4 } else { 6 };
     if has_speaker {
         let header = if lang.is_en() {
             format!("{speaker}:")
         } else {
             format!("{speaker}：")
         };
+        let title_x = if portrait_on_left {
+            80
+        } else if portrait_on_right {
+            4
+        } else {
+            12
+        };
         fonts.draw_text_outlined(
             fb,
-            (text_x - 4).max(6) * s,
+            title_x * s,
             cur_y * s,
             &header,
             font_px,
@@ -345,6 +359,13 @@ fn draw_borderless_dialog_pane(
         cur_y += speaker_h;
     }
 
+    let body_x = if portrait_on_left {
+        96
+    } else if portrait_on_right {
+        20
+    } else {
+        text_x
+    };
     for line in page_lines.iter().take(MAX_LINES_PER_PAGE) {
         let trimmed = line.trim();
         let line_color = if is_system_notice_text(trimmed, is_unnamed) {
@@ -354,7 +375,7 @@ fn draw_borderless_dialog_pane(
         };
         fonts.draw_text_outlined(
             fb,
-            text_x * s,
+            body_x * s,
             cur_y * s,
             line,
             font_px,
