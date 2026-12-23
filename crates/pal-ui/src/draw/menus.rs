@@ -518,6 +518,79 @@ pub(super) fn draw_status_fbp000(
         .min(5);
     let role = &state.roles[role_id];
     let name = ui.catalog.role_name(role.role_id).to_string();
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+
+    if classic_wor16 {
+        // Exact SDLPAL `PAL_PlayerStatus` layout (`palcfg.c:336-372`, `uigame.c:1120-1240`).
+        let text_col = Color([196, 184, 172, 255]);
+        let eq_col = Color([228, 220, 192, 255]);
+        let name_col = Color([252, 200, 112, 255]);
+
+        // 1. Portrait & equipment icons blitted 1:1 (no fit scaling).
+        blit_atlas_frame(fb, cache, "ui", "rgm", role.avatar_rgm as usize, 110, 30, 1, false);
+        const EQ_BOXES: [(i32, i32); 6] = [
+            (189, -1),
+            (247, 39),
+            (251, 101),
+            (201, 133),
+            (141, 141),
+            (81, 125),
+        ];
+        const EQ_NAMES: [(i32, i32); 6] = [
+            (195, 38),
+            (253, 78),
+            (257, 140),
+            (207, 172),
+            (147, 180),
+            (87, 164),
+        ];
+        for slot in 0..6 {
+            let item_id = role.equipment[slot];
+            if item_id == 0 {
+                continue;
+            }
+            let (bx, by) = EQ_BOXES[slot];
+            blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), bx + 1, by + 1, 1, false);
+            let item_name = ui.catalog.item_name(item_id);
+            let (nx, ny) = EQ_NAMES[slot];
+            let nw = (item_name.chars().count() as i32) * 16;
+            let draw_x = if nx + nw > 320 { 320 - nw } else { nx };
+            fonts.draw_text_outlined(fb, draw_x, ny, &item_name, 16, eq_col, Color::BLACK);
+        }
+
+        // 2. Role name & stat labels.
+        fonts.draw_text_outlined(fb, 110, 8, &name, 16, name_col, Color::BLACK);
+        fonts.draw_text_outlined(fb, 6, 6, tr(ui, "經驗值", "经验值", "EXP"), 16, text_col, Color::BLACK);
+        fonts.draw_text_outlined(fb, 6, 32, tr(ui, "修行", "修行", "LV"), 16, text_col, Color::BLACK);
+        fonts.draw_text_outlined(fb, 6, 54, tr(ui, "體力", "体力", "HP"), 16, text_col, Color::BLACK);
+        fonts.draw_text_outlined(fb, 6, 76, tr(ui, "真氣", "真气", "MP"), 16, text_col, Color::BLACK);
+        let status_labels = [
+            tr(ui, "武術", "武术", "ATK"),
+            tr(ui, "靈力", "灵力", "MAG"),
+            tr(ui, "防禦", "防御", "DEF"),
+            tr(ui, "身法", "身法", "AGI"),
+            tr(ui, "吉運", "吉运", "LUK"),
+        ];
+        let status_label_y = [98, 118, 138, 158, 178];
+        for (i, label) in status_labels.iter().enumerate() {
+            fonts.draw_text_outlined(fb, 6, status_label_y[i], label, 16, text_col, Color::BLACK);
+        }
+
+        // 3. Bitmap numbers & slashes.
+        draw_pal_number(fb, cache, role.exp as u32, 5, 58, 6, NumColor::Yellow, true, 1, false);
+        draw_pal_number(fb, cache, role.level as u32, 2, 54, 35, NumColor::Yellow, true, 1, false);
+        blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, 65, 58, 1, false);
+        draw_pal_number(fb, cache, role.hp as u32, 4, 42, 56, NumColor::Yellow, true, 1, false);
+        draw_pal_number(fb, cache, role.max_hp as u32, 4, 63, 61, NumColor::Blue, true, 1, false);
+        blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, 65, 80, 1, false);
+        draw_pal_number(fb, cache, role.mp as u32, 4, 42, 78, NumColor::Yellow, true, 1, false);
+        draw_pal_number(fb, cache, role.max_mp as u32, 4, 63, 83, NumColor::Blue, true, 1, false);
+        let status_val_y = [102, 122, 142, 162, 182];
+        for i in 0..5 {
+            draw_pal_number(fb, cache, role.stats[i] as u32, 4, 42, status_val_y[i], NumColor::Yellow, true, 1, false);
+        }
+        return;
+    }
 
     fonts.draw_text_centered(
         fb,
