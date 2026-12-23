@@ -1,0 +1,359 @@
+//! Scripted headless oracle runner for RePal.
+//!
+//! Consumes the exact same plain-text script format as `sdlpal-oracle`,
+//! runs `HeadlessApp` in classic 320x200 mode at 20 ms ticks (matching
+//! `FRAME_TIME = 100 ms` = 5 ticks), and emits matching `frame_<label>.png`
+//! and `state_<label>.json` files for automated side-by-side diffing.
+
+use pal_core::game::TickInput;
+use pal_headless::HeadlessApp;
+use pal_ui::UiKey;
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+enum ScriptEventKind {
+    KeyDown(String),
+    KeyUp(String),
+    Capture(String),
+}
+
+#[derive(Clone, Debug)]
+struct ScriptEvent {
+    at_ms: u32,
+    kind: ScriptEventKind,
+    fired: bool,
+}
+
+#[derive(Default)]
+struct OracleScript {
+    save: i32,
+    seed: u32,
+    max_ms: u32,
+    events: Vec<ScriptEvent>,
+}
+
+fn parse_script(path: &Path) -> Result<OracleScript, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read script: {}", e))?;
+    let mut s = OracleScript {
+        save: 0,
+        seed: 1,
+        max_ms: 30000,
+        events: Vec::new(),
+    };
+    for (lineno, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        match parts[0].to_ascii_lowercase().as_str() {
+            "save" if parts.len() >= 2 => {
+                s.save = parts[1].parse().unwrap_or(0);
+            }
+            "seed" if parts.len() >= 2 => {
+                s.seed = parts[1].parse().unwrap_or(1);
+            }
+            "max_ms" if parts.len() >= 2 => {
+                s.max_ms = parts[1].parse().unwrap_or(30000);
+            }
+            "key_down" if parts.len() >= 3 => {
+                let at_ms = parts[1].parse().unwrap_or(0);
+                s.events.push(ScriptEvent {
+                    at_ms,
+                    kind: ScriptEventKind::KeyDown(parts[2].to_ascii_lowercase()),
+                    fired: false,
+                });
+            }
+            "key_up" if parts.len() >= 3 => {
+                let at_ms = parts[1].parse().unwrap_or(0);
+                s.events.push(ScriptEvent {
+                    at_ms,
+                    kind: ScriptEventKind::KeyUp(parts[2].to_ascii_lowercase()),
+                    fired: false,
+                });
+            }
+            "key_tap" if parts.len() >= 3 => {
+                let at_ms: u32 = parts[1].parse().unwrap_or(0);
+                let hold: u32 = parts.get(3).and_then(|v| v.parse().ok()).unwrap_or(120);
+                let k = parts[2].to_ascii_lowercase();
+                s.events.push(ScriptEvent {
+                    at_ms,
+                    kind: ScriptEventKind::KeyDown(k.clone()),
+                    fired: false,
+                });
+                s.events.push(ScriptEvent {
+                    at_ms: at_ms.saturating_add(hold),
+                    kind: ScriptEventKind::KeyUp(k),
+                    fired: false,
+                });
+            }
+            "capture" if parts.len() >= 2 => {
+                let at_ms = parts[1].parse().unwrap_or(0);
+                let label = parts
+                    .get(2)
+                    .map(|v| (*v).to_string())
+                    .unwrap_or_else(|| format!("ms_{}", at_ms));
+                s.events.push(ScriptEvent {
+                    at_ms,
+                    kind: ScriptEventKind::Capture(label),
+                    fired: false,
+                });
+            }
+            other => {
+                eprintln!("[repal-oracle] WARN line {}: unknown directive '{}'", lineno + 1, other);
+            }
+        }
+    }
+    Ok(s)
+}
+
+fn dir_for_key(key: &str) -> Option<usize> {
+    // SDLPAL 1995 diagonal mapping: down=0(SW), left=1(NW), up=2(NE), right=3(SE)
+    match key {
+        "down" => Some(0),
+        "left" => Some(1),
+        "up" => Some(2),
+        "right" => Some(3),
+        _ => None,
+    }
+}
+
+fn ui_key_for_name(key: &str) -> Option<UiKey> {
+    match key {
+        "up" => Some(UiKey::Up),
+        "down" => Some(UiKey::Down),
+        "left" => Some(UiKey::Left),
+        "right" => Some(UiKey::Right),
+        "space" | "return" | "enter" => Some(UiKey::Confirm),
+        "escape" | "esc" => Some(UiKey::Cancel),
+        _ => None,
+    }
+}
+
+fn dump_snapshot(app: &mut HeadlessApp, out_dir: &Path, label: &str, virtual_ms: u32, tick_idx: u32) {
+    app.render_settled_frame();
+    let png_path = out_dir.join(format!("frame_{}.png", label));
+    if let Err(e) = app.export_png(&png_path) {
+        eprintln!("[repal-oracle] ERROR saving {}: {}", png_path.display(), e);
+    }
+
+    let st = &app.rt.state;
+    let vp_x = st.party.first().map(|p| p.x - 160).unwrap_or(0);
+    let vp_y = st.party.first().map(|p| p.y - 112).unwrap_or(0);
+    let party_dir = st.party.first().map(|p| p.dir).unwrap_or(0);
+
+    let party_json: Vec<_> = st
+        .party
+        .iter()
+        .map(|pm| {
+            let role = &st.roles[(pm.role_id as usize).min(st.roles.len().saturating_sub(1))];
+            let sx = pm.x - vp_x;
+            let sy = pm.y - vp_y;
+            json!({
+                "role_id": pm.role_id,
+                "x": sx,
+                "y": sy,
+                "world_x": pm.x,
+                "world_y": pm.y,
+                "frame": pm.frame,
+                "hp": role.hp,
+                "max_hp": role.max_hp,
+                "mp": role.mp,
+                "max_mp": role.max_mp,
+                "level": role.level,
+                "exp": role.exp,
+                "attack": role.stats[0],
+                "magic": role.stats[1],
+                "defense": role.stats[2],
+                "dexterity": role.stats[3],
+                "flee": role.stats[4],
+            })
+        })
+        .collect();
+
+    let inv_json: Vec<_> = st
+        .inventory
+        .iter()
+        .filter(|(&id, &qty)| id != 0 && qty > 0)
+        .map(|(&id, &qty)| json!({"id": id, "qty": qty}))
+        .collect();
+
+    let mut events_json = Vec::new();
+    let ev_start = app.rt.world.ev_start;
+    let ev_end = app.rt.world.ev_end;
+    for ev in &st.events {
+        let eid = ev.id;
+        if ev_end == 0 || (eid >= ev_start && eid < ev_end) {
+            events_json.push(json!({
+                "id": ev.id,
+                "x": ev.x,
+                "y": ev.y,
+                "state": ev.state,
+                "vanish_time": ev.vanish_time,
+                "sprite_id": ev.sprite_id,
+                "dir": ev.dir,
+                "frame": ev.current_frame,
+                "trigger_mode": ev.trigger_mode,
+            }));
+        }
+    }
+
+    let doc = json!({
+        "label": label,
+        "virtual_ms": virtual_ms,
+        "tick": tick_idx,
+        "frame_num": tick_idx / 5,
+        "scene_id": st.scene_id,
+        "viewport_x": vp_x,
+        "viewport_y": vp_y,
+        "party_dir": party_dir,
+        "n_party": st.party.len(),
+        "cash": st.cash,
+        "collect_value": st.collect_value,
+        "in_battle": app.rt.world.battle.active,
+        "party": party_json,
+        "inventory": inv_json,
+        "events": events_json,
+    });
+
+    let json_path = out_dir.join(format!("state_{}.json", label));
+    let _ = fs::write(&json_path, serde_json::to_string_pretty(&doc).unwrap_or_default());
+    eprintln!(
+        "[repal-oracle] captured label={} ms={} tick={} scene={} vp=({},{}) dir={}",
+        label, virtual_ms, tick_idx, st.scene_id, vp_x, vp_y, party_dir
+    );
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut assets_dir = PathBuf::from("../RePal_Assets/assets");
+    let mut saves_dir: Option<PathBuf> = None;
+    let mut script_path: Option<PathBuf> = None;
+    let mut out_dir = PathBuf::from("repal_oracle_out");
+    let mut hd_mode = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--assets" if i + 1 < args.len() => {
+                assets_dir = PathBuf::from(&args[i + 1]);
+                i += 1;
+            }
+            "--saves" if i + 1 < args.len() => {
+                saves_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--script" if i + 1 < args.len() => {
+                script_path = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--out" if i + 1 < args.len() => {
+                out_dir = PathBuf::from(&args[i + 1]);
+                i += 1;
+            }
+            "--hd" => hd_mode = true,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let Some(script_path) = script_path else {
+        eprintln!("Usage: oracle_runner --assets <dir> --saves <dir> --script <file> --out <dir> [--hd]");
+        std::process::exit(2);
+    };
+
+    let mut script = match parse_script(&script_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[repal-oracle] ERROR: {}", e);
+            std::process::exit(2);
+        }
+    };
+    let _ = fs::create_dir_all(&out_dir);
+
+    let mut app = HeadlessApp::new(&assets_dir, hd_mode);
+    if let Err(e) = app.ensure_chapters_loaded() {
+        eprintln!("[repal-oracle] ERROR loading chapters: {}", e);
+        std::process::exit(2);
+    }
+
+    if script.save > 0 {
+        let base = saves_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("DoSPal"));
+        let rpg_path = base.join(format!("{}.rpg", script.save));
+        if let Err(e) = app.load_rpg_file(&rpg_path) {
+            eprintln!("[repal-oracle] ERROR loading {}: {}", rpg_path.display(), e);
+            std::process::exit(2);
+        }
+        eprintln!("[repal-oracle] loaded save {} ({})", script.save, rpg_path.display());
+    } else if let Err(e) = app.new_game(script.seed) {
+        eprintln!("[repal-oracle] ERROR starting new game: {}", e);
+        std::process::exit(2);
+    }
+
+    let mut dir_order = [0u64; 4];
+    let mut order_seq = 1u64;
+    let mut virtual_ms: u32 = 0;
+    let mut tick_idx: u32 = 0;
+
+    while virtual_ms <= script.max_ms {
+        let mut interact = false;
+        let mut pending_captures = Vec::new();
+        for ev in &mut script.events {
+            if !ev.fired && virtual_ms >= ev.at_ms {
+                ev.fired = true;
+                match &ev.kind {
+                    ScriptEventKind::KeyDown(k) => {
+                        if let Some(d) = dir_for_key(k) {
+                            dir_order[d] = order_seq;
+                            order_seq += 1;
+                        }
+                        if k == "space" || k == "return" || k == "enter" {
+                            interact = true;
+                        }
+                        if let Some(uk) = ui_key_for_name(k) {
+                            if app.rt.ui.is_modal_open() {
+                                let _ = app.press_key(uk);
+                            }
+                        }
+                    }
+                    ScriptEventKind::KeyUp(k) => {
+                        if let Some(d) = dir_for_key(k) {
+                            dir_order[d] = 0;
+                        }
+                    }
+                    ScriptEventKind::Capture(label) => {
+                        pending_captures.push(label.clone());
+                    }
+                }
+            }
+        }
+
+        for label in pending_captures {
+            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx);
+        }
+
+        let mut held_dir: i8 = -1;
+        let mut best_ord: u64 = 0;
+        for (d, &ord) in dir_order.iter().enumerate() {
+            if ord > best_ord {
+                best_ord = ord;
+                held_dir = d as i8;
+            }
+        }
+
+        app.tick(TickInput {
+            held_dir,
+            interact,
+            click: None,
+            steer: None,
+        });
+        virtual_ms = virtual_ms.saturating_add(20);
+        tick_idx += 1;
+    }
+
+    eprintln!("[repal-oracle] reached max_ms={}, exiting cleanly.", script.max_ms);
+}
