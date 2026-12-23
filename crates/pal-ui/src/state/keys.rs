@@ -26,11 +26,13 @@ impl UiState {
                     }
                     // Authentic SDLPAL field hotkeys (`play.c:558-585`): E=UseItem, W=Equip, F=Magic, S=Status.
                     UiKey::BattleUseItem => {
+                        self.opened_via_hotkey = true;
                         self.grid_cursor = 0;
                         self.item_sub_cursor = 0;
                         self.view = UiView::ItemGrid;
                     }
                     UiKey::BattleThrowItem => {
+                        self.opened_via_hotkey = true;
                         self.equip_slot_cursor = 0;
                         if state.party.len() > 1 {
                             self.role_cursor = 0;
@@ -41,6 +43,7 @@ impl UiState {
                         }
                     }
                     UiKey::BattleForce => {
+                        self.opened_via_hotkey = true;
                         if state.party.len() > 1 {
                             self.role_cursor = 0;
                             self.view = UiView::RoleSelect(RoleSelectTarget::Magic);
@@ -51,6 +54,7 @@ impl UiState {
                         }
                     }
                     UiKey::BattleStatus => {
+                        self.opened_via_hotkey = true;
                         self.status_from_battle = false;
                         if state.party.len() > 1 {
                             self.role_cursor = 0;
@@ -284,6 +288,9 @@ impl UiState {
                         if self.status_from_battle {
                             self.status_from_battle = false;
                             self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                        } else if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
                         } else {
                             self.view = UiView::RootMenu;
                         }
@@ -303,7 +310,12 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::ItemSubmenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::ItemSubmenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -401,7 +413,12 @@ impl UiState {
                 let page_jump = cols * 7; // Authentic SDLPAL 7-row PgUp/PgDn paging (#274)
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::ItemSubmenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::ItemSubmenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Left => {
@@ -520,7 +537,12 @@ impl UiState {
                 let page_jump = cols * 7;
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::RootMenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Left => {
@@ -1029,6 +1051,7 @@ impl UiState {
     }
 
     fn enter_root_selection(&mut self, state: &GameState) -> UiAction {
+        self.opened_via_hotkey = false;
         if self.replay_mode {
             match self.root_cursor {
                 0 => {

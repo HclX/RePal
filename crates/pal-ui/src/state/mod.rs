@@ -292,6 +292,9 @@ pub struct UiState {
     pub battle_item_filter: BattleItemFilter,
     /// True when `UiView::StatusFbp000` was opened from battle (`S` shortcut, #274) so Cancel returns to BattleHud.
     pub status_from_battle: bool,
+    /// True when a field menu (`ItemGrid`, `EquipFbp001`, `MagicGrid`, `StatusFbp000`) was opened directly
+    /// via an SDLPAL field hotkey (`E`/`W`/`F`/`S`, `play.c:558-585`) so Cancel returns straight to the field.
+    pub opened_via_hotkey: bool,
     pub battle_victory: BattleVictoryInfo,
     pub battle_memory: [RoleBattleMemory; 6],
     pub field_magic_memory: [u16; 6],
@@ -415,6 +418,7 @@ impl UiState {
             battle_ally_cursor: 0,
             battle_item_filter: BattleItemFilter::All,
             status_from_battle: false,
+            opened_via_hotkey: false,
             battle_victory: BattleVictoryInfo::default(),
             battle_memory: [RoleBattleMemory::default(); 6],
             field_magic_memory: [0; 6],
@@ -661,6 +665,7 @@ impl UiState {
         self.battle_enemy_cursor = mem.enemy_cursor;
         self.battle_item_filter = BattleItemFilter::All;
         self.status_from_battle = false;
+        self.opened_via_hotkey = false;
         self.set_view(UiView::BattleHud(BattleSubPhase::CommandWheel));
     }
 

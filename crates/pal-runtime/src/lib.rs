@@ -1428,6 +1428,15 @@ impl PalRuntime {
             .render_frame(state, world, |fb, cache, fonts, hd| {
                 draw_ui(fb, cache, fonts, ui, state, battle_ref, hd);
             });
+        // Classic 320x200 WOR16 mode: quantize RGB channels to exact 6-bit VGA (`v << 2`, `& 0xFC`),
+        // reversibly recovering SDLPAL's exact palette bytes from RePal's `(v<<2)|(v>>4)` assets.
+        if !self.compositor.hd_mode && self.compositor.fonts.has_wor16_bitmap() {
+            for px in self.compositor.fb.pixels.chunks_exact_mut(4) {
+                px[0] &= 0xFC;
+                px[1] &= 0xFC;
+                px[2] &= 0xFC;
+            }
+        }
         self.last_battle_hud_key = if self.in_battle_hud() {
             Some(self.compute_battle_hud_key())
         } else {
