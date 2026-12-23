@@ -570,6 +570,10 @@ impl Game {
                         e.current_frame = f;
                     }
                 }
+                if auto {
+                    self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                    return Flow::End(true);
+                }
                 Flow::Next
             }
             "npc_set_frame" => {
