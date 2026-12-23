@@ -302,7 +302,11 @@ fn main() {
             eprintln!("[repal-oracle] ERROR loading {}: {}", rpg_path.display(), e);
             std::process::exit(2);
         }
-        eprintln!("[repal-oracle] loaded save {} ({})", script.save, rpg_path.display());
+        // Align RNG seed with the oracle script so SDLPAL LCG draws match 1:1.
+        if let Some(g) = app.rt.game.as_mut() {
+            g.world.rng = pal_core::rng::GameRng::new(script.seed);
+        }
+        eprintln!("[repal-oracle] loaded save {} ({}) seed={}", script.save, rpg_path.display(), script.seed);
     } else if let Err(e) = app.new_game(script.seed) {
         eprintln!("[repal-oracle] ERROR starting new game: {}", e);
         std::process::exit(2);

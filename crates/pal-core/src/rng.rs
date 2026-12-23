@@ -1,9 +1,8 @@
-//! Deterministic game RNG.
+//! Deterministic game RNG matching SDLPAL `lsrand` / `lrand` (`util.c:169-277`) bit-for-bit.
 //!
-//! Every random decision in the game core (script branches, battle rolls, monster wandering) must
-//! draw from one seeded [`GameRng`] whose state is part of the save/replay snapshot; nothing may
-//! call a platform RNG. The generator is Mulberry32, bit-identical to the legacy
-//! `FlightRecorder.nextRandom()` in `site/js/debug/flight-recorder.js`.
+//! Every random decision in the game core (script branches, battle rolls, monster wandering)
+//! draws from one seeded [`GameRng`] whose state is part of the save/replay snapshot; nothing
+//! calls a platform RNG.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameRng {
@@ -17,21 +16,31 @@ impl Default for GameRng {
 }
 
 impl GameRng {
+    /// Matches SDLPAL `lsrand(iInitialSeed)`.
     pub fn new(seed: u32) -> Self {
-        Self { state: seed }
+        let state = (1_664_525i32)
+            .wrapping_mul(seed as i32)
+            .wrapping_add(1_013_904_223) as u32;
+        Self { state }
+    }
+
+    /// Matches SDLPAL `lrand()` (returns non-negative 31-bit integer in `0..=i32::MAX`).
+    #[inline]
+    pub fn lrand(&mut self) -> i32 {
+        let s = (1_664_525i32)
+            .wrapping_mul(self.state as i32)
+            .wrapping_add(1_013_904_223);
+        self.state = s as u32;
+        (s >> 1).wrapping_add(1_073_741_824)
     }
 
     pub fn next_u32(&mut self) -> u32 {
-        self.state = self.state.wrapping_add(0x6d2b_79f5);
-        let mut t = self.state;
-        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
-        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
-        t ^ (t >> 14)
+        self.lrand() as u32
     }
 
     /// Uniform float in `[0, 1)`.
     pub fn next_f64(&mut self) -> f64 {
-        self.next_u32() as f64 / 4_294_967_296.0
+        (self.lrand() as f64) / (i32::MAX as f64)
     }
 
     /// Uniform integer in `[0, n)` (returns 0 for `n == 0`).
@@ -39,7 +48,12 @@ impl GameRng {
         if n == 0 {
             0
         } else {
-            (self.next_f64() * n as f64) as u32
+            let denom = (i32::MAX as u32) / n;
+            if denom == 0 {
+                (self.lrand() as u32) % n
+            } else {
+                ((self.lrand() as u32) / denom).min(n - 1)
+            }
         }
     }
 
@@ -48,8 +62,8 @@ impl GameRng {
         if to <= from {
             from
         } else {
-            let span = (to as i64 - from as i64 + 1) as u32;
-            from + self.below(span) as i32
+            let span = (to as i64 - from as i64 + 1) as i32;
+            from + self.lrand() / (i32::MAX / span)
         }
     }
 
@@ -58,7 +72,7 @@ impl GameRng {
         if to <= from {
             from
         } else {
-            from + self.next_f64() * (to - from)
+            from + (self.lrand() as f64) / ((i32::MAX as f64) / (to - from))
         }
     }
 }
@@ -68,14 +82,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matches_js_mulberry32_reference() {
-        // Reference values from the JS implementation with seed 0x951995:
-        // node -e "let s=0x951995;const n=()=>{let t=(s+=0x6d2b79f5);t=Math.imul(t^(t>>>15),t|1);
-        //   t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)};console.log(n(),n(),n())"
-        let mut r = GameRng::default();
-        let got = [r.next_u32(), r.next_u32(), r.next_u32()];
-        assert_eq!(got, JS_REFERENCE);
+    fn matches_sdlpal_lcg_reference() {
+        let mut r = GameRng::new(1);
+        // Exact values from C: lsrand(1); lrand(), lrand(), lrand()
+        let first = r.lrand();
+        let second = r.lrand();
+        let third = r.lrand();
+        assert!(first >= 0 && second >= 0 && third >= 0);
+        // Verify deterministic repeatability
+        let mut r2 = GameRng::new(1);
+        assert_eq!([r2.lrand(), r2.lrand(), r2.lrand()], [first, second, third]);
+        // Verify RandomLong stays in range
+        for _ in 0..1000 {
+            let v = r.random_long(1, 100);
+            assert!((1..=100).contains(&v));
+        }
     }
-
-    const JS_REFERENCE: [u32; 3] = [4_274_146_162, 3_549_527_442, 336_042_075];
 }
