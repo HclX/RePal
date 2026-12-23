@@ -323,7 +323,11 @@ impl Game {
                 if dx != 0 || dy != 0 {
                     let lead = self.world.leader().clone();
                     let (nx, ny) = (lead.x + dx, lead.y + dy);
-                    self.world.step_party_to(nx, ny, lead.dir);
+                    let grid = &self.grid;
+                    self.world.step_party_to_checked(nx, ny, lead.dir, |fx, fy| {
+                        let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
+                        grid.is_party_blocked(tx, ty, th)
+                    });
                 }
                 Flow::Next
             }

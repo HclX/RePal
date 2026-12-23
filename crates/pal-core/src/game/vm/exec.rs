@@ -46,7 +46,11 @@ impl Game {
                     e.y += step_dy;
                 }
             } else {
-                self.world.step_party_to(gx, gy, lead.dir);
+                let grid = &self.grid;
+                self.world.step_party_to_checked(gx, gy, lead.dir, |fx, fy| {
+                    let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
+                    grid.is_party_blocked(tx, ty, th)
+                });
             }
             for m in &mut self.world.party {
                 m.frame = 0;
@@ -74,7 +78,11 @@ impl Game {
                 e.y += step_dy;
             }
         } else {
-            self.world.step_party_to(sx, sy, dir);
+            let grid = &self.grid;
+            self.world.step_party_to_checked(sx, sy, dir, |fx, fy| {
+                let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
+                grid.is_party_blocked(tx, ty, th)
+            });
         }
         false
     }
