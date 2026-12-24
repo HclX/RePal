@@ -771,8 +771,10 @@ pub(super) fn draw_equip_fbp001(
         Some(Color::BLACK),
     );
 
-    // Always draw crisp gold labels in both HD & Retro so localized/1x FBP_001 never looks black (#169).
-    let draw_dynamic_labels = true;
+    // FBP_001 already contains authentic baked brush-calligraphy labels in Classic CJK mode.
+    // Keep dynamic gold labels for HD & English so localized/1x FBP_001 never looks black (#169).
+    let classic_wor16 = !hd && fonts.has_wor16_bitmap();
+    let draw_dynamic_labels = !(classic_wor16 && !ui.lang.is_en());
     let equip_labels = [
         tr(ui, "頭戴", "头戴", "Head"),
         tr(ui, "披掛", "披挂", "Cloak"),
