@@ -89,8 +89,13 @@ pub(super) fn draw_root_menu(
         cash_outline,
     );
     let digits = if !ui.classic_strict && state.cash >= 1_000_000 { 8 } else { 6 };
-    let cash_val = if ui.classic_strict { state.cash % 1_000_000 } else { state.cash };
-    draw_pal_number(fb, cache, cash_val, digits, cash_nx, cash_ny, NumColor::Yellow, true, s, hd);
+    if ui.classic_strict && state.cash >= 1_000_000 {
+        // Authentic SDLPAL `PAL_DrawNumber(dwCash, 6, ...)` truncates to 6 digits WITH leading zeros (`ui.c:696-699`).
+        let cash_text = format!("{:06}", state.cash % 1_000_000);
+        super::draw_pal_number_str(fb, cache, &cash_text, digits, cash_nx, cash_ny, NumColor::Yellow, true, s, hd);
+    } else {
+        draw_pal_number(fb, cache, state.cash, digits, cash_nx, cash_ny, NumColor::Yellow, true, s, hd);
+    }
 
     // Left 9-slice Style 0 scroll box at `(3, 37)` (`PAL_InGameMenu`)
     let bx = 3;

@@ -221,10 +221,11 @@ fn draw_pal_single_line_box(
 
 /// Draw authentic 1995 DOS `6x8` bitmap digits (`PAL_DrawNumber`).
 #[allow(clippy::too_many_arguments)]
-fn draw_pal_number(
+#[allow(clippy::too_many_arguments)]
+fn draw_pal_number_str(
     fb: &mut Framebuffer,
     cache: &mut AssetCache,
-    num: u32,
+    text: &str,
     width_digits: i32,
     x: i32,
     y: i32,
@@ -238,7 +239,6 @@ fn draw_pal_number(
         NumColor::Blue => SPR_NUM_BLUE_0,
         NumColor::Cyan => SPR_NUM_CYAN_0,
     };
-    let text = num.to_string();
     let n = text.len() as i32;
     let mut dx = if right_align {
         x + 6 * (width_digits - n)
@@ -252,6 +252,23 @@ fn draw_pal_number(
         }
         dx += 6;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pal_number(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    num: u32,
+    width_digits: i32,
+    x: i32,
+    y: i32,
+    color: NumColor,
+    right_align: bool,
+    s: i32,
+    hd: bool,
+) {
+    let text = num.to_string();
+    draw_pal_number_str(fb, cache, &text, width_digits, x, y, color, right_align, s, hd);
 }
 
 /// Draw authentic SDLPAL `PAL_PlayerInfoBox` (`75x35` card + mini portrait + ATB bar + bitmap HP/MP).
