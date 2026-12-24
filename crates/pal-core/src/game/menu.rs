@@ -536,8 +536,12 @@ impl Game {
                 }
                 let r = &mut self.world.roles[id];
                 let prev = r.hp;
+                let prev_mp = r.mp;
                 r.hp = (r.hp + heal).min(r.max_hp);
-                if r.hp != prev {
+                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1314-1319`): always clamp MP to
+                // `[0, max_mp]` even when `sMP == 0` (fixes 1000/999 -> 999 before cost deduction).
+                r.mp = r.mp.clamp(0, r.max_mp);
+                if r.hp != prev || r.mp != prev_mp {
                     if was_dead && is_revive {
                         r.clear_status(0xFFFF);
                         self.world.cure_role_poisons_by_level(&self.data, id, 3);
