@@ -1272,21 +1272,37 @@ pub(crate) fn render_world_with_scratch(
                 .get_atlas(&meta_key)
                 .and_then(|m| m.resolve_frame(frame_idx).map(|(_, [_, _, w, h], _)| (w, h)))
                 .unwrap_or((24, 40));
-            let map_key = map_bin_key(map_id);
-            if let Some(map_bytes) = cache.get_map(&map_key) {
-                queue_sdlpal_cover_tiles(
-                    map_bytes,
-                    view_x,
-                    view_y,
-                    sp.world_x,
-                    sp.world_y,
-                    sp.layer,
-                    is_party_like,
-                    fw,
-                    fh,
-                    scale,
-                    &mut depth_queue,
-                );
+            // Match SDLPAL `PAL_SceneDrawSprites` (`scene.c:290-311`): skip `PAL_CalcCoverTiles`
+            // for sprites culled outside the 320x200 viewport so off-screen sprites never redraw
+            // un-waved cover tiles near the screen edge (fixes `s14_seed967/s03`!).
+            let pos_x = sp.world_x - view_x - fw / 2;
+            let pos_y = if is_party_like {
+                sp.world_y - view_y + sp.layer + 10
+            } else {
+                sp.world_y - view_y + sp.layer * 8 + 9
+            };
+            let vy = if is_party_like {
+                pos_y - fh - sp.layer
+            } else {
+                pos_y - fh - sp.layer * 8 + 2
+            };
+            if pos_x < 320 && pos_x >= -fw && vy < 200 && vy >= -fh {
+                let map_key = map_bin_key(map_id);
+                if let Some(map_bytes) = cache.get_map(&map_key) {
+                    queue_sdlpal_cover_tiles(
+                        map_bytes,
+                        view_x,
+                        view_y,
+                        sp.world_x,
+                        sp.world_y,
+                        sp.layer,
+                        is_party_like,
+                        fw,
+                        fh,
+                        scale,
+                        &mut depth_queue,
+                    );
+                }
             }
         }
     }
