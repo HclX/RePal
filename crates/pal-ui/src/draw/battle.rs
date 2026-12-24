@@ -256,27 +256,55 @@ pub(super) fn draw_battle_hud(
     match phase {
         BattleSubPhase::CommandWheel => {}
         BattleSubPhase::MiscMenu => {
-            // Authentic SDLPAL Misc submenu at `(2, 20)` (物品 / 防禦 / 圍攻 / 逃跑)
             let n_cols = if ui.lang.is_en() { 3 } else { 1 };
-            let (bw, _) = draw_pal_box(fb, cache, 2, 20, 3, n_cols, 0, s, hd);
-            let misc_labels = [
-                tr(ui, "物品", "物品", "Item"),
-                tr(ui, "防禦", "防御", "Defend"),
-                tr(ui, "圍攻", "围攻", "Auto"),
-                tr(ui, "逃跑", "逃跑", "Flee"),
-            ];
+            let classic = ui.classic_strict;
+            // Authentic SDLPAL `uibattle.c:368-376` (`#ifdef PAL_CLASSIC`):
+            // 5 rows at `(2, 20)`: 圍攻 / 道具 / 防禦 / 逃跑 / 狀態.
+            let misc_labels: Vec<&str> = if classic {
+                vec![
+                    tr(ui, "圍攻", "围攻", "Auto"),
+                    tr(ui, "道具", "道具", "Item"),
+                    tr(ui, "防禦", "防御", "Defend"),
+                    tr(ui, "逃跑", "逃跑", "Flee"),
+                    tr(ui, "狀態", "状态", "Status"),
+                ]
+            } else {
+                vec![
+                    tr(ui, "物品", "物品", "Item"),
+                    tr(ui, "防禦", "防御", "Defend"),
+                    tr(ui, "圍攻", "围攻", "Auto"),
+                    tr(ui, "逃跑", "逃跑", "Flee"),
+                ]
+            };
+            let box_rows = if classic { 4 } else { 3 };
+            let (bw, _) = draw_pal_box(fb, cache, 2, 20, box_rows, n_cols, 0, s, hd);
+            let sel_col = if classic { ui.classic_selected_color() } else { Color::GOLD_HI };
+            let font_px = if classic { (16 * s) as u16 } else { (11 * s) as u16 };
             for (i, label) in misc_labels.iter().enumerate() {
-                let ry = 33 + (i as i32) * 18;
+                let ry = (if classic { 32 } else { 33 }) + (i as i32) * 18;
                 let sel = ui.battle_misc_cursor == i;
-                fonts.draw_text_centered(
-                    fb,
-                    (2 + bw / 2 - 4) * s,
-                    ry * s,
-                    label,
-                    (11 * s) as u16,
-                    if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
-                    Some(Color::BLACK),
-                );
+                if classic {
+                    // SDLPAL `uibattle.c:371-375`: `PAL_XY(16, 32 + i * 18)`.
+                    fonts.draw_text_outlined(
+                        fb,
+                        16 * s,
+                        ry * s,
+                        label,
+                        font_px,
+                        if sel { sel_col } else { Color::PAPER_TEXT },
+                        Color::BLACK,
+                    );
+                } else {
+                    fonts.draw_text_centered(
+                        fb,
+                        (2 + bw / 2 - 4) * s,
+                        ry * s,
+                        label,
+                        font_px,
+                        if sel { sel_col } else { Color::PAPER_TEXT },
+                        Some(Color::BLACK),
+                    );
+                }
                 ui.hit_rects.push(HitRect {
                     x: 10,
                     y: ry - 2,

@@ -106,7 +106,7 @@ impl UiState {
                         UiAction::None
                     }
                     _ => {
-                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
+                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
                         self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
                         UiAction::None
                     }
@@ -307,7 +307,7 @@ impl UiState {
                         // is a no-op (does not open the Misc submenu).
                         UiAction::None
                     } else {
-                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
+                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
                         self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
                         UiAction::None
                     }
@@ -318,59 +318,106 @@ impl UiState {
                         // does not open the Misc submenu.
                         UiAction::None
                     } else {
-                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
+                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
                         self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
                         UiAction::None
                     }
                 }
                 _ => UiAction::None,
             },
-            BattleSubPhase::MiscMenu => match key {
-                UiKey::Up | UiKey::Left => {
-                    self.battle_misc_cursor = (self.battle_misc_cursor + 3) % 4;
-                    UiAction::None
-                }
-                UiKey::Down | UiKey::Right => {
-                    self.battle_misc_cursor = (self.battle_misc_cursor + 1) % 4;
-                    UiAction::None
-                }
-                UiKey::Cancel | UiKey::MenuToggle => {
-                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                    UiAction::None
-                }
-                UiKey::Confirm => match self.battle_misc_cursor {
-                    0 => {
-                        self.battle_item_filter = BattleItemFilter::All;
-                        let items = self.battle_usable_items(state);
-                        let last_iid = self.battle_memory[role_id].last_item_id;
-                        self.grid_cursor = items
-                            .iter()
-                            .position(|&(id, _)| id == last_iid)
-                            .unwrap_or(0);
-                        self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+            BattleSubPhase::MiscMenu => {
+                let n_misc = if self.classic_strict { 5 } else { 4 };
+                match key {
+                    UiKey::Up | UiKey::Left => {
+                        self.battle_misc_cursor = (self.battle_misc_cursor + n_misc - 1) % n_misc;
                         UiAction::None
                     }
-                    1 => {
-                        self.battle_memory[role_id].cmd_cursor = 3;
-                        self.battle_memory[role_id].misc_cursor = 1;
-                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                        UiAction::BattleDefend
+                    UiKey::Down | UiKey::Right => {
+                        self.battle_misc_cursor = (self.battle_misc_cursor + 1) % n_misc;
+                        UiAction::None
                     }
-                    2 => {
-                        self.battle_memory[role_id].cmd_cursor = 3;
-                        self.battle_memory[role_id].misc_cursor = 2;
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                        UiAction::BattleAuto
+                        UiAction::None
                     }
-                    _ => {
-                        self.battle_memory[role_id].cmd_cursor = 3;
-                        self.battle_memory[role_id].misc_cursor = 3;
-                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                        UiAction::BattleFlee
+                    UiKey::Confirm => {
+                        if self.classic_strict {
+                            match self.battle_misc_cursor {
+                                0 => {
+                                    self.battle_memory[role_id].cmd_cursor = 3;
+                                    self.battle_memory[role_id].misc_cursor = 0;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    UiAction::BattleAuto
+                                }
+                                1 => {
+                                    self.battle_memory[role_id].misc_cursor = 1;
+                                    self.battle_item_filter = BattleItemFilter::All;
+                                    let items = self.battle_usable_items(state);
+                                    let last_iid = self.battle_memory[role_id].last_item_id;
+                                    self.grid_cursor = items
+                                        .iter()
+                                        .position(|&(id, _)| id == last_iid)
+                                        .unwrap_or(0);
+                                    self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+                                    UiAction::None
+                                }
+                                2 => {
+                                    self.battle_memory[role_id].cmd_cursor = 3;
+                                    self.battle_memory[role_id].misc_cursor = 2;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    UiAction::BattleDefend
+                                }
+                                3 => {
+                                    self.battle_memory[role_id].cmd_cursor = 3;
+                                    self.battle_memory[role_id].misc_cursor = 3;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    UiAction::BattleFlee
+                                }
+                                _ => {
+                                    self.battle_memory[role_id].misc_cursor = 4;
+                                    self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
+                                    self.status_from_battle = true;
+                                    self.view = UiView::StatusFbp000;
+                                    UiAction::None
+                                }
+                            }
+                        } else {
+                            match self.battle_misc_cursor {
+                                0 => {
+                                    self.battle_item_filter = BattleItemFilter::All;
+                                    let items = self.battle_usable_items(state);
+                                    let last_iid = self.battle_memory[role_id].last_item_id;
+                                    self.grid_cursor = items
+                                        .iter()
+                                        .position(|&(id, _)| id == last_iid)
+                                        .unwrap_or(0);
+                                    self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+                                    UiAction::None
+                                }
+                                1 => {
+                                    self.battle_memory[role_id].cmd_cursor = 3;
+                                    self.battle_memory[role_id].misc_cursor = 1;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    UiAction::BattleDefend
+                                }
+                                2 => {
+                                    self.battle_memory[role_id].cmd_cursor = 3;
+                                    self.battle_memory[role_id].misc_cursor = 2;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    UiAction::BattleAuto
+                                }
+                                _ => {
+                                    self.battle_memory[role_id].cmd_cursor = 3;
+                                    self.battle_memory[role_id].misc_cursor = 3;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    UiAction::BattleFlee
+                                }
+                            }
+                        }
                     }
-                },
-                _ => UiAction::None,
-            },
+                    _ => UiAction::None,
+                }
+            }
             BattleSubPhase::SelectEnemyForAttack | BattleSubPhase::SelectEnemyForCoop => {
                 let is_coop = matches!(phase, BattleSubPhase::SelectEnemyForCoop);
                 let alive_indices: Vec<usize> = battle
