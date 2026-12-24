@@ -348,14 +348,13 @@ fn main() {
     let mut order_seq = 1u64;
     let mut virtual_ms: u32 = 0;
     let mut tick_idx: u32 = 0;
+    // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
+    // are processed AFTER `PAL_GameUpdate(TRUE)` + `PAL_MakeScene()` on the 10 Hz frame boundary.
+    let mut pending_field_menu_keys: Vec<UiKey> = Vec::new();
 
     while virtual_ms <= script.max_ms {
         let mut interact = false;
         let mut pending_captures = Vec::new();
-        // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
-        // are processed AFTER `PAL_GameUpdate(TRUE)` (auto-scripts + proximity triggers) runs
-        // for the current frame, not before.
-        let mut pending_field_menu_keys = Vec::new();
         for ev in &mut script.events {
             if !ev.fired && virtual_ms >= ev.at_ms {
                 ev.fired = true;
@@ -420,6 +419,7 @@ fn main() {
         }
 
         if virtual_ms >= fade_ms {
+            let prev_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
             app.tick(TickInput {
                 held_dir,
                 interact,
@@ -427,15 +427,18 @@ fn main() {
                 steer: None,
             });
             tick_idx += 1;
+            let cur_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
             // Match SDLPAL `PAL_MakeScene()` 10 Hz rendering so Classic no-clear `fb` keeps
             // the exact previous 100 ms frame's pixels inside 1px GOP diamond corner seams.
             if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
                 app.rt.render_frame();
             }
-        }
-        for uk in pending_field_menu_keys {
-            if !app.rt.world.battle.active {
-                let _ = app.press_key(uk);
+            if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() {
+                for uk in pending_field_menu_keys.drain(..) {
+                    if !app.rt.world.battle.active {
+                        let _ = app.press_key(uk);
+                    }
+                }
             }
         }
         virtual_ms = virtual_ms.saturating_add(20);
