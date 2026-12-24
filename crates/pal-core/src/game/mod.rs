@@ -279,6 +279,14 @@ impl Game {
         self.fg.as_ref().map(|t| &t.wait)
     }
 
+    /// True while the foreground script is executing a fade-out timeline (`0x0050`/`0x0093`).
+    pub fn is_fading_out(&self) -> bool {
+        matches!(
+            self.waiting_on(),
+            Some(Wait::Timeline(q)) if q.iter().any(|t| matches!(t, vm::Tl::NeedFadeIn(true)))
+        )
+    }
+
     /// Ticks are no-ops while the host is loading assets or playing a cutscene.
     pub fn is_blocked_on_host(&self) -> bool {
         self.loading_scene || matches!(self.waiting_on(), Some(Wait::SceneAssets | Wait::Chapter(_) | Wait::Host))

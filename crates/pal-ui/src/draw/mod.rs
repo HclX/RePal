@@ -473,7 +473,12 @@ pub fn draw_ui(
     }
 
     match ui.view.clone() {
-        UiView::None => {}
+        UiView::None => {
+            if ui.classic_fade_dialog {
+                draw_dialog(fb, cache, fonts, ui, s, hd);
+                ui.hit_rects.clear();
+            }
+        }
         UiView::Title => draw_title(fb, cache, fonts, ui, s, hd),
         UiView::TitleOptions => {
             // Render options modal directly over FBP_060 without Title buttons bleeding through (#161).

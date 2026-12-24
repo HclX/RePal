@@ -336,6 +336,9 @@ pub struct UiState {
     pub lang: pal_core::Language,
     pub dialog: DialogModel,
     pub prev_dialog: Option<PrevDialogSnapshot>,
+    /// Authentic Classic `PAL_EndDialog()` leaves dismissed dialog pixels on `gpScreen`
+    /// while a following `0x0050 PAL_FadeOut` scales the palette down to black.
+    pub classic_fade_dialog: bool,
     pub shop_items: Vec<ShopEntry>,
     pub save_slots: Vec<SaveSlotSummary>,
     pub save_tab: SaveTab,
@@ -461,6 +464,7 @@ impl UiState {
             lang: pal_core::Language::ZhHant,
             dialog: DialogModel::default(),
             prev_dialog: None,
+            classic_fade_dialog: false,
             shop_items: Vec::new(),
             save_slots,
             save_tab: SaveTab::User,

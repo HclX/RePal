@@ -779,7 +779,7 @@ impl PalRuntime {
                     if self.ui.classic_strict {
                         // SDLPAL `battle.c:702,707`: `UTIL_Delay(200)` + `VIDEO_SwitchScreen(5)`
                         // (`6 * (5 + 1) * 10 = 360 ms`) = 560 ms (28 ticks) before command UI.
-                        self.battle_intro_ticks = 29;
+                        self.battle_intro_ticks = 28;
                     } else {
                         self.battle_intro_ticks = 0;
                         self.ui.open_battle();
@@ -928,7 +928,14 @@ impl PalRuntime {
                         if matches!(self.ui.view, UiView::Dialog) {
                             self.ui.set_view(UiView::None);
                         }
-                        self.ui.prev_dialog = None;
+                        let entering_fade_out = self.ui.classic_strict && g.is_fading_out();
+                        if entering_fade_out {
+                            self.ui.classic_fade_dialog = true;
+                            self.compositor.mark_ui_dirty();
+                        } else {
+                            self.ui.prev_dialog = None;
+                            self.ui.classic_fade_dialog = false;
+                        }
                     }
                 } else if matches!(self.ui.view, UiView::Dialog) {
                     self.ui.set_view(UiView::None);
@@ -1502,6 +1509,19 @@ impl PalRuntime {
     pub fn frame_unchanged(&mut self) -> bool {
         self.flush_projection();
         self.sync_battle_hud_dirty();
+        if self.ui.classic_fade_dialog {
+            let still_fading = self.ui.view == UiView::None
+                && self.world.fade_alpha < 0.999
+                && matches!(
+                    self.game.as_ref().and_then(|g| g.waiting_on()),
+                    Some(Wait::Timeline(_))
+                );
+            if !still_fading {
+                self.ui.classic_fade_dialog = false;
+                self.ui.prev_dialog = None;
+                self.compositor.mark_ui_dirty();
+            }
+        }
         if self.ui.dirty || self.compositor.ui_dirty {
             return false;
         }
@@ -1526,6 +1546,19 @@ impl PalRuntime {
     fn render_frame_inner(&mut self) {
         self.flush_projection();
         self.sync_battle_hud_dirty();
+        if self.ui.classic_fade_dialog {
+            let still_fading = self.ui.view == UiView::None
+                && self.world.fade_alpha < 0.999
+                && matches!(
+                    self.game.as_ref().and_then(|g| g.waiting_on()),
+                    Some(Wait::Timeline(_))
+                );
+            if !still_fading {
+                self.ui.classic_fade_dialog = false;
+                self.ui.prev_dialog = None;
+                self.compositor.mark_ui_dirty();
+            }
+        }
         // Animation clock for render-only effects (screen wave): follow the 50 Hz game tick so
         // effects keep their speed whatever the host's draw rate (desktop/web cap drawing at 15 fps).
         self.world.frame_count = match self.game.as_ref() {
@@ -1535,10 +1568,13 @@ impl PalRuntime {
         let use_exact_night = !self.compositor.hd_mode
             && self.world.night_palette
             && self.compositor.has_classic_night_lut();
+        let fade_after_ui = self.ui.classic_fade_dialog;
         let saved_night = self.world.night_palette;
         let saved_fade = self.world.fade_alpha;
         if use_exact_night {
             self.world.night_palette = false;
+            self.world.fade_alpha = 0.0;
+        } else if fade_after_ui {
             self.world.fade_alpha = 0.0;
         }
         let world_ref = &self.world;
@@ -1567,6 +1603,11 @@ impl PalRuntime {
             self.world.night_palette = saved_night;
             self.world.fade_alpha = saved_fade;
             self.compositor.apply_classic_night_lut();
+            if saved_fade > 0.001 {
+                self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
+            }
+        } else if fade_after_ui {
+            self.world.fade_alpha = saved_fade;
             if saved_fade > 0.001 {
                 self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
             }
