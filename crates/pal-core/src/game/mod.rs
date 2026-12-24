@@ -1061,6 +1061,10 @@ impl Game {
             return;
         }
         if self.in_title || self.menu_open {
+            // Returning from a blocking SDLPAL modal (`PAL_InGameMenu`, `PAL_PlayerStatus`, etc.)
+            // immediately enters the next `PAL_StartFrame()` -> `PAL_GameUpdate(TRUE)`, so don't
+            // carry a stale sub-100ms `auto_cd` remainder across menus.
+            self.auto_cd = 0;
             return;
         }
         self.explore_tick(input);
