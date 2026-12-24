@@ -56,13 +56,10 @@ impl UiState {
                     UiKey::BattleStatus => {
                         self.opened_via_hotkey = true;
                         self.status_from_battle = false;
-                        if state.party.len() > 1 {
-                            self.role_cursor = 0;
-                            self.view = UiView::RoleSelect(RoleSelectTarget::Status);
-                        } else {
-                            self.active_role_idx = 0;
-                            self.view = UiView::StatusFbp000;
-                        }
+                        // Authentic SDLPAL `PAL_PlayerStatus` (`uigame.c:1051`): open StatusFbp000
+                        // directly on party leader; Left/Right cycles members.
+                        self.active_role_idx = 0;
+                        self.view = UiView::StatusFbp000;
                     }
                     _ => {}
                 }
