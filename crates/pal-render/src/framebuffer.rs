@@ -686,6 +686,75 @@ impl Framebuffer {
         }
     }
 
+    /// Blit a region using authentic SDLPAL `PAL_RLEBlitWithColorShift` (`palcommon.c:406-425`):
+    /// shifts each pixel's palette index within its 16-color ramp, clamped to `0..=0x0F`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_region_pal_color_shift(
+        &mut self,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        color_shift: i32,
+    ) {
+        let Some(pal) = self.classic_palette.as_deref() else {
+            self.blit_region_flash(src, src_w, src_h, sx, sy, sw, sh, dx, dy, dw, dh);
+            return;
+        };
+        if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || src_w == 0 || src_h == 0 {
+            return;
+        }
+        let dst_x0 = dx.max(0).min(self.width as i32);
+        let dst_y0 = dy.max(0).min(self.height as i32);
+        let dst_x1 = (dx + dw).max(0).min(self.width as i32);
+        let dst_y1 = (dy + dh).max(0).min(self.height as i32);
+        if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
+            return;
+        }
+        let fb_w = self.width as usize;
+        let sw_u = src_w as usize;
+        for py in dst_y0..dst_y1 {
+            let v = sy + ((py - dy) as i64 * sh as i64 / dh as i64) as i32;
+            if v < 0 || v >= src_h as i32 {
+                continue;
+            }
+            let src_row = (v as usize) * sw_u;
+            let dst_row = (py as usize) * fb_w;
+            for px in dst_x0..dst_x1 {
+                let u = sx + ((px - dx) as i64 * sw as i64 / dw as i64) as i32;
+                if u < 0 || u >= src_w as i32 {
+                    continue;
+                }
+                let si = (src_row + u as usize) * 4;
+                if si + 3 >= src.len() || src[si + 3] < 64 {
+                    continue;
+                }
+                let key = (((src[si] & 0xFC) as u32) << 16)
+                    | (((src[si + 1] & 0xFC) as u32) << 8)
+                    | ((src[si + 2] & 0xFC) as u32);
+                let out_rgb = if let Some(&idx) = pal.rgb_to_idx.get(&key) {
+                    let b = ((idx & 0x0F) as i32 + color_shift).clamp(0, 0x0F) as u8;
+                    let shifted = (b | (idx & 0xF0)) as usize;
+                    pal.colors[shifted]
+                } else {
+                    key
+                };
+                let di = (dst_row + px as usize) * 4;
+                self.pixels[di] = (out_rgb >> 16) as u8;
+                self.pixels[di + 1] = ((out_rgb >> 8) & 0xFF) as u8;
+                self.pixels[di + 2] = (out_rgb & 0xFF) as u8;
+                self.pixels[di + 3] = 255;
+            }
+        }
+    }
+
     /// Blit a region with bright white hit-flash boost (for battle damage impact frames).
     #[allow(clippy::too_many_arguments)]
     pub fn blit_region_flash(

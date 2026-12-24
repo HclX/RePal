@@ -324,6 +324,69 @@ pub fn split_frame_tex_key(category: &str, base: &str, frame_idx: usize, hd: boo
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn blit_atlas_frame_pal_color_shift(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    category: &str,
+    base: &str,
+    frame_idx: usize,
+    dst_x: i32,
+    dst_y: i32,
+    scale: i32,
+    hd: bool,
+    color_shift: i32,
+) -> Option<(i32, i32)> {
+    let meta_key = atlas_meta_key(category, base);
+    let (meta_w, split, actual_idx, [fx, fy, fw, fh], trim) = {
+        let meta = cache.get_or_request_atlas(&meta_key)?;
+        let (idx, rect, trim) = meta.resolve_frame(frame_idx)?;
+        (meta.w, meta.split, idx, rect, trim)
+    };
+    if fw <= 0 || fh <= 0 {
+        return None;
+    }
+    let tex_key = if split {
+        split_frame_tex_key(category, base, actual_idx, hd)
+    } else {
+        atlas_tex_key(category, base, hd)
+    };
+    let tex = cache.get_or_request_texture(&tex_key)?;
+    let (sx, sy, sw, sh) = if split {
+        (0, 0, tex.width as i32, tex.height as i32)
+    } else {
+        let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
+            (tex.width / meta_w).max(1) as i32
+        } else {
+            1
+        };
+        (fx * tex_scale, fy * tex_scale, fw * tex_scale, fh * tex_scale)
+    };
+    let (ox, oy, orig_w, orig_h) = match trim {
+        Some([ox, oy, ow, oh]) if ow > 0 && oh > 0 => (ox, oy, ow, oh),
+        _ => (0, 0, fw, fh),
+    };
+    let dw = fw * scale;
+    let dh = fh * scale;
+    let bx = dst_x + ox * scale;
+    let by = dst_y + oy * scale;
+    fb.blit_region_pal_color_shift(
+        &tex.pixels,
+        tex.width,
+        tex.height,
+        sx,
+        sy,
+        sw,
+        sh,
+        bx,
+        by,
+        dw,
+        dh,
+        color_shift,
+    );
+    Some((orig_w * scale, orig_h * scale))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn blit_atlas_frame_alpha(
     fb: &mut Framebuffer,
     cache: &mut AssetCache,
@@ -2066,19 +2129,24 @@ fn render_battle_with_wave(
         let dy = enemy.y * scale - fh * scale + sh_y;
         let target_flash =
             enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
-        blit_atlas_frame_alpha(
-            fb,
-            cache,
-            "abc",
-            &base,
-            enemy.frame,
-            dx,
-            dy,
-            scale,
-            hd,
-            enemy.flash || target_flash,
-            alpha,
-        );
+        if target_flash && !enemy.flash && !hd && fb.classic_palette.is_some() {
+            // Authentic SDLPAL `uibattle.c:1508`: `PAL_RLEBlitWithColorShift(..., 7)`.
+            blit_atlas_frame_pal_color_shift(fb, cache, "abc", &base, enemy.frame, dx, dy, scale, hd, 7);
+        } else {
+            blit_atlas_frame_alpha(
+                fb,
+                cache,
+                "abc",
+                &base,
+                enemy.frame,
+                dx,
+                dy,
+                scale,
+                hd,
+                enemy.flash || target_flash,
+                alpha,
+            );
+        }
 
         // Compact status badges above alive enemies (poison / sleep / silence / etc.)
         if enemy.alive && !enemy.statuses.is_empty() {

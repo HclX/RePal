@@ -208,6 +208,11 @@ impl PalCompositor {
             self.crossfade_backup_dims = (self.fb.width, self.fb.height);
             self.last_crossfade_seq = world.crossfade_seq;
         }
+        self.fb.classic_palette = if !self.hd_mode {
+            self.classic_palettes.get(self.classic_shadow_palette).cloned()
+        } else {
+            None
+        };
         render_world_with_scratch(
             &mut self.fb,
             &mut self.cache,
