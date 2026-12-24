@@ -313,9 +313,15 @@ impl UiState {
                     }
                 }
                 UiKey::MenuToggle => {
-                    self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
-                    self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
-                    UiAction::None
+                    if self.classic_strict {
+                        // Authentic SDLPAL `uibattle.c`: `kKeyMenu` (Alt/Esc) on the command wheel
+                        // does not open the Misc submenu.
+                        UiAction::None
+                    } else {
+                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
+                        self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
+                        UiAction::None
+                    }
                 }
                 _ => UiAction::None,
             },
