@@ -560,6 +560,15 @@ impl PalRuntime {
             if cur_auto_frame > prev_auto_frame {
                 self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
                 self.wave_menu_sub_ticks = 0;
+            } else if self.world.battle.active && self.battle_intro_ticks == 0 {
+                // Authentic SDLPAL `battle.c:85,586,771`: `PAL_BattleMakeScene()` calls
+                // `PAL_ApplyWave(g_Battle.lpSceneBuf)` every `BATTLE_FRAME_TIME` (40 ms = 2 ticks).
+                self.wave_menu_sub_ticks += 1;
+                if self.wave_menu_sub_ticks >= 2 {
+                    self.wave_menu_sub_ticks = 0;
+                    self.wave_phase_ticks += 1;
+                    self.render_dirty = true;
+                }
             } else if matches!(self.ui.view, UiView::ItemGrid | UiView::MagicGrid) {
                 // Authentic SDLPAL `itemmenu.c:423` / `magicmenu.c:448`: these two menus call
                 // `PAL_MakeScene()` every 100 ms (`FRAME_TIME`), advancing `PAL_ApplyWave` while open.
