@@ -585,7 +585,13 @@ pub fn draw_ui(
         UiView::BattleVictory => draw_battle_victory(fb, cache, fonts, ui, s, hd),
     }
 
-    if let Some(toast) = ui.toast_text.clone() {
+    let hide_classic_menu_toast = ui.classic_strict
+        && matches!(
+            ui.view,
+            UiView::MagicGrid | UiView::ItemGrid | UiView::EquipFbp001
+        );
+    if !hide_classic_menu_toast {
+      if let Some(toast) = ui.toast_text.clone() {
         let chars = toast.chars().count() as i32;
         let n_len = ((chars * 10 + 20) / 16).clamp(5, 16);
         let box_w = 16 + n_len * 16;
@@ -609,6 +615,7 @@ pub fn draw_ui(
             Color::GOLD_HI,
             Some(Color::BLACK),
         );
+      }
     }
 
     if ui.paused {
