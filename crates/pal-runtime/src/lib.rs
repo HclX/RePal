@@ -1427,6 +1427,16 @@ impl PalRuntime {
         self.compositor
             .render_frame(state, world, |fb, cache, fonts, hd| {
                 draw_ui(fb, cache, fonts, ui, state, battle_ref, hd);
+                // Authentic SDLPAL hardware VGA 256-color palette: night tint applies to Classic UI too.
+                if !hd && world.night_palette && fonts.has_wor16_bitmap() {
+                    for px in fb.pixels.chunks_exact_mut(4) {
+                        if px[3] > 0 {
+                            px[0] = ((px[0] as u32 * 46 + 50) / 100).min(255) as u8;
+                            px[1] = ((px[1] as u32 * 90 + 50) / 100).min(255) as u8;
+                            px[2] = ((px[2] as u32 * 114 + 50) / 100).min(255) as u8;
+                        }
+                    }
+                }
             });
         // Classic 320x200 WOR16 mode: quantize RGB channels to exact 6-bit VGA (`v << 2`, `& 0xFC`),
         // reversibly recovering SDLPAL's exact palette bytes from RePal's `(v<<2)|(v>>4)` assets.
