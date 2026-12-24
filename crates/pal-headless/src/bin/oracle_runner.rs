@@ -332,7 +332,6 @@ fn main() {
     let mut wor16_map: Option<PathBuf> = None;
     let mut wor16_fon: Option<PathBuf> = None;
     let mut pat_mkf: Option<PathBuf> = None;
-    let mut msg_delays_path: Option<PathBuf> = None;
     let mut classic_strict = false;
 
     let mut i = 1;
@@ -364,10 +363,6 @@ fn main() {
             }
             "--wor16-fon" if i + 1 < args.len() => {
                 wor16_fon = Some(PathBuf::from(&args[i + 1]));
-                i += 1;
-            }
-            "--msg-delays" if i + 1 < args.len() => {
-                msg_delays_path = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
             "--pat-mkf" if i + 1 < args.len() => {
@@ -435,23 +430,6 @@ fn main() {
         std::process::exit(2);
     }
 
-    if let Some(ref p) = msg_delays_path {
-        if let Ok(content) = fs::read_to_string(p) {
-            let mut count = 0usize;
-            for line in content.lines() {
-                if let Some((ms_s, text)) = line.split_once('\t') {
-                    if let Ok(ms) = ms_s.trim().parse::<u32>() {
-                        let key = text.trim();
-                        if !key.is_empty() && ms > 0 {
-                            app.rt.ui.classic_typewriter_delays.insert(key.to_string(), ms);
-                            count += 1;
-                        }
-                    }
-                }
-            }
-            eprintln!("[repal-oracle] loaded {} M.MSG $NN typewriter delays from {}", count, p.display());
-        }
-    }
     let mut dir_order = [0u64; 4];
     let mut order_seq = 1u64;
     let mut virtual_ms: u32 = 0;
