@@ -1189,7 +1189,7 @@ pub(crate) fn render_world_with_scratch(
             scale,
             hd,
             &mut depth_queue,
-            true,
+            hd,
             None,
         );
     }
@@ -1241,9 +1241,17 @@ pub(crate) fn render_world_with_scratch(
         };
 
         let cast_shadow = is_party_like || (sp.layer >= 0 && total_frames >= 3);
-        // Symmetric Y-sort baseline matching DOS PAL PAL_AddSpriteToDrawList (#53):
-        // party (layer=0) and events share `world_y + layer * 8 + 8` without NPC +1 bias.
-        let sort_y = sp.world_y + sp.layer * 8 + 8;
+        // Classic mode matches SDLPAL `PAL_SceneDrawSprites` (`scene.c:225, 302`) verbatim.
+        // HD mode preserves symmetric `world_y + layer * 8 + 8` baseline (#53).
+        let sort_y = if !hd {
+            if is_party_like {
+                sp.world_y + sp.layer + 10
+            } else {
+                sp.world_y + sp.layer * 8 + 9
+            }
+        } else {
+            sp.world_y + sp.layer * 8 + 8
+        };
 
         depth_queue.push(DepthItem::Sprite {
             sort_y,
@@ -1255,6 +1263,28 @@ pub(crate) fn render_world_with_scratch(
             layer: sp.layer,
             is_party: is_party_like,
         });
+        if !hd && !hd_fully_covered && !hd_used && !hd_meta_pending {
+            let (fw, fh) = cache
+                .get_atlas(&meta_key)
+                .and_then(|m| m.resolve_frame(frame_idx).map(|(_, [_, _, w, h], _)| (w, h)))
+                .unwrap_or((24, 40));
+            let map_key = map_bin_key(map_id);
+            if let Some(map_bytes) = cache.get_map(&map_key) {
+                queue_sdlpal_cover_tiles(
+                    map_bytes,
+                    view_x,
+                    view_y,
+                    sp.world_x,
+                    sp.world_y,
+                    sp.layer,
+                    is_party_like,
+                    fw,
+                    fh,
+                    scale,
+                    &mut depth_queue,
+                );
+            }
+        }
     }
 
     // 5. Queue HD occluder strips and copy reusable `ground_backup` only when needed.
@@ -1293,16 +1323,18 @@ pub(crate) fn render_world_with_scratch(
         DepthItem::Sprite { sort_y, .. } => (*sort_y, 1),
     });
 
-    // Authentic SDLPAL `PAL_MakeScene` (`scene.c:492` before `497`): when waving, draw all
-    // map tiles first, apply `PAL_ApplyWave` to the entire map surface, THEN draw sprites
-    // interleaved with ONLY the elevated tiles that actually cover an already-drawn sprite.
+    // Authentic SDLPAL `PAL_MakeScene` (`scene.c:492` before `497`): when waving, apply
+    // `PAL_ApplyWave` to the entire base map surface BEFORE `PAL_SceneDrawSprites` draws
+    // sprites interleaved with `PAL_CalcCoverTiles` cover tiles.
     let wave_active = (world.screen_wave > 0 && world.screen_wave < 256)
         || world.wave_amplitude > 0.01;
     let mut wave_applied = false;
     if wave_active {
-        for item in &depth_queue {
-            if let DepthItem::Tile { sprite, dx, dy, .. } = *item {
-                blit_atlas_frame(fb, cache, "gop", &gop_base, sprite, dx, dy, scale, hd);
+        if hd {
+            for item in &depth_queue {
+                if let DepthItem::Tile { sprite, dx, dy, .. } = *item {
+                    blit_atlas_frame(fb, cache, "gop", &gop_base, sprite, dx, dy, scale, hd);
+                }
             }
         }
         apply_wave_fx(fb, world, hd);
@@ -1318,7 +1350,7 @@ pub(crate) fn render_world_with_scratch(
             DepthItem::Tile {
                 sprite, dx, dy, ..
             } => {
-                if wave_active {
+                if wave_active && hd {
                     let tw = 32 * scale;
                     let th = 16 * scale;
                     let overlaps_sprite = drawn_sprite_rects.iter().any(|&[rx0, ry0, rx1, ry1]| {
@@ -1598,6 +1630,91 @@ fn uncovered_viewport_needs_gop(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Verbatim port of SDLPAL `PAL_CalcCoverTiles` (`scene.c:77-178`).
+#[allow(clippy::too_many_arguments)]
+fn queue_sdlpal_cover_tiles(
+    map_bytes: &[u8],
+    view_x: i32,
+    view_y: i32,
+    world_x: i32,
+    world_y: i32,
+    layer: i32,
+    is_party: bool,
+    width: i32,
+    height: i32,
+    scale: i32,
+    depth_queue: &mut Vec<DepthItem>,
+) {
+    let i_layer = if is_party { layer + 6 } else { layer * 8 + 2 };
+    let pos_x = world_x - view_x - width / 2;
+    let pos_y = if is_party {
+        world_y - view_y + layer + 10
+    } else {
+        world_y - view_y + layer * 8 + 9
+    };
+    let sx = view_x + pos_x - i_layer / 2;
+    let sy = view_y + pos_y - i_layer;
+    let sh = if (sx % 32) != 0 { 1 } else { 0 };
+
+    let y0 = (sy - height - 15) / 16;
+    let y1 = sy / 16;
+    let x0 = (sx - width / 2) / 32;
+    let x1 = (sx + width / 2) / 32;
+
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let i_start = if x == x0 { 0 } else { 3 };
+            for i in i_start..5 {
+                let (dx, dy, dh) = match i {
+                    0 => (x, y, sh),
+                    1 => (x - 1, y, sh),
+                    2 => (
+                        if sh != 0 { x } else { x - 1 },
+                        if sh != 0 { y + 1 } else { y },
+                        1 - sh,
+                    ),
+                    3 => (x + 1, y, sh),
+                    _ => (
+                        if sh != 0 { x + 1 } else { x },
+                        if sh != 0 { y + 1 } else { y },
+                        1 - sh,
+                    ),
+                };
+                if !(0..64).contains(&dx) || !(0..128).contains(&dy) {
+                    continue;
+                }
+                let off = (((dy * 64 + dx) * 2 + dh) * 4) as usize;
+                if off + 3 >= map_bytes.len() {
+                    continue;
+                }
+                let b0 = map_bytes[off] as usize;
+                let b1 = map_bytes[off + 1] as usize;
+                let b2 = map_bytes[off + 2] as usize;
+                let b3 = map_bytes[off + 3] as usize;
+                for l in 0..2 {
+                    let (sprite, tile_h) = if l == 0 {
+                        (b0 | ((b1 & 0x10) << 4), (b1 & 0x0F) as i32)
+                    } else {
+                        let raw = b2 | ((b3 & 0x10) << 4);
+                        if raw == 0 {
+                            continue;
+                        }
+                        (raw - 1, (b3 & 0x0F) as i32)
+                    };
+                    if tile_h > 0 && (dy + tile_h) * 16 + dh * 8 >= sy {
+                        depth_queue.push(DepthItem::Tile {
+                            sort_y: dy * 16 + dh * 8 + 7 + l + tile_h * 8,
+                            sprite,
+                            dx: (dx * 32 + dh * 16 - 16 - view_x) * scale,
+                            dy: (dy * 16 + dh * 8 - 8 - view_y) * scale,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn render_gop_tiles(
     fb: &mut Framebuffer,
     cache: &mut AssetCache,
@@ -1709,9 +1826,9 @@ fn render_gop_tiles(
                     let dy = (world_ty - view_y) * scale;
 
                     let btm_elevated = btm_layer > 0;
-                    if !btm_elevated {
+                    if !btm_elevated || !queue_elevated {
                         blit_gop(fb, btm_sprite, dx, dy);
-                    } else if queue_elevated {
+                    } else {
                         depth_queue.push(DepthItem::Tile {
                             sort_y: ty * 16 + h * 8 + 7 + btm_layer * 8,
                             sprite: btm_sprite,
@@ -1722,9 +1839,9 @@ fn render_gop_tiles(
 
                     if raw_top > 0 {
                         let top_sprite = raw_top - 1;
-                        if top_layer == 0 && !btm_elevated {
+                        if (top_layer == 0 && !btm_elevated) || !queue_elevated {
                             blit_gop(fb, top_sprite, dx, dy);
-                        } else if queue_elevated {
+                        } else {
                             // Keep top tile ordered after bottom tile even when `btm_layer > top_layer`
                             // (including `btm_layer > 0 && top_layer == 0`), so bottom never draws over top.
                             let eff_layer = top_layer.max(btm_layer);
