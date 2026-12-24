@@ -242,6 +242,10 @@ impl PalRuntime {
                 .insert(m.obj_id, m.cost_mp.clamp(0, u16::MAX as i32) as u16);
             cat.magic_target_enemy.insert(m.obj_id, m.target_enemy);
             cat.magic_target_all.insert(m.obj_id, m.target_all);
+            cat.magic_usable_outside
+                .insert(m.obj_id, m.usable_outside_battle);
+            cat.magic_usable_in_battle
+                .insert(m.obj_id, m.usable_in_battle);
         }
         for p in g.data.poisons.values() {
             cat.poison_levels.insert(p.id, p.poison_level);

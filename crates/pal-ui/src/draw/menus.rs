@@ -255,8 +255,8 @@ pub(super) fn draw_role_select(
         );
     }
 
-    let bx = 38;
-    let by = 58;
+    let classic_wor16 = !hd && fonts.has_wor16_bitmap();
+    let (bx, by) = if classic_wor16 { (35, 62) } else { (38, 58) };
     let n = state.party.len().max(1) as i32;
     let n_cols = if ui.lang.is_en() { 4 } else { 2 };
     let (bw, _) = draw_pal_box(fb, cache, bx, by, (n - 1).max(1), n_cols, 0, s, hd);
@@ -265,13 +265,30 @@ pub(super) fn draw_role_select(
         let ry = by + 13 + (i as i32) * 18;
         let sel = ui.role_cursor == i;
         let name = ui.catalog.role_name(pm.role_id);
+        let (tx, px, color) = if classic_wor16 {
+            let role = &state.roles[(pm.role_id as usize).min(5)];
+            let c = if role.hp == 0 {
+                Color([164, 40, 32, 255])
+            } else if sel {
+                Color([252, 200, 112, 255])
+            } else {
+                Color([196, 184, 172, 255])
+            };
+            (48, 16u16, c)
+        } else {
+            (
+                bx + 15,
+                (11 * s) as u16,
+                if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
+            )
+        };
         fonts.draw_text_outlined(
             fb,
-            (bx + 15) * s,
+            tx * s,
             ry * s,
             name,
-            (11 * s) as u16,
-            if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
+            px,
+            color,
             Color::BLACK,
         );
         ui.hit_rects.push(HitRect {

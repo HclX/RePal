@@ -88,6 +88,22 @@ fn draw_pal_box(
     s: i32,
     hd: bool,
 ) -> (i32, i32) {
+    draw_pal_box_with_shadow(fb, cache, x, y, n_rows, n_cols, style, 6, s, hd)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pal_box_with_shadow(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    x: i32,
+    y: i32,
+    n_rows: i32,
+    n_cols: i32,
+    style: usize,
+    shadow_offset: i32,
+    s: i32,
+    hd: bool,
+) -> (i32, i32) {
     let base = style * 9;
     let mut sizes = [[(16, 18); 3]; 3];
     let mut ready = true;
@@ -109,29 +125,31 @@ fn draw_pal_box(
 
     let rows = n_rows + 2;
     let cols = n_cols + 2;
-    // Pass 1: 6px drop shadow
-    let mut cy = y;
-    for i in 0..rows {
-        let m = if i == 0 { 0 } else if i == rows - 1 { 2 } else { 1 };
-        let mut cx = x;
-        for j in 0..cols {
-            let n = if j == 0 { 0 } else if j == cols - 1 { 2 } else { 1 };
-            let fidx = base + m * 3 + n;
-            blit_atlas_frame_shadow(
-                fb,
-                cache,
-                "ui",
-                "spriteui",
-                fidx,
-                (cx + 6) * s,
-                (cy + 6) * s,
-                s,
-                hd,
-                SHADOW_ALPHA,
-            );
-            cx += sizes[m][n].0;
+    // Pass 1: drop shadow (skipped when shadow_offset == 0, matching PAL_CreateBoxWithShadow)
+    if shadow_offset > 0 {
+        let mut cy = y;
+        for i in 0..rows {
+            let m = if i == 0 { 0 } else if i == rows - 1 { 2 } else { 1 };
+            let mut cx = x;
+            for j in 0..cols {
+                let n = if j == 0 { 0 } else if j == cols - 1 { 2 } else { 1 };
+                let fidx = base + m * 3 + n;
+                blit_atlas_frame_shadow(
+                    fb,
+                    cache,
+                    "ui",
+                    "spriteui",
+                    fidx,
+                    (cx + shadow_offset) * s,
+                    (cy + shadow_offset) * s,
+                    s,
+                    hd,
+                    SHADOW_ALPHA,
+                );
+                cx += sizes[m][n].0;
+            }
+            cy += sizes[m][0].1;
         }
-        cy += sizes[m][0].1;
     }
     // Pass 2: ornate 9-slice foreground
     let mut cy = y;
@@ -437,7 +455,9 @@ pub fn draw_ui(
             draw_root_menu(fb, cache, fonts, ui, state, s, hd, true);
         }
         UiView::RoleSelect(_) => {
-            draw_root_menu(fb, cache, fonts, ui, state, s, hd, false);
+            if !ui.opened_via_hotkey {
+                draw_root_menu(fb, cache, fonts, ui, state, s, hd, false);
+            }
             draw_role_select(fb, cache, fonts, ui, state, s, hd);
         }
         UiView::ItemSubmenu => {

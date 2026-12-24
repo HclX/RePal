@@ -177,6 +177,8 @@ pub struct UiCatalog {
     pub magic_mp_cost: HashMap<u16, u16>,
     pub magic_target_enemy: HashMap<u16, bool>,
     pub magic_target_all: HashMap<u16, bool>,
+    pub magic_usable_outside: HashMap<u16, bool>,
+    pub magic_usable_in_battle: HashMap<u16, bool>,
     pub poison_levels: HashMap<u16, i32>,
 }
 
@@ -206,6 +208,8 @@ impl UiCatalog {
             magic_mp_cost: HashMap::new(),
             magic_target_enemy: HashMap::new(),
             magic_target_all: HashMap::new(),
+            magic_usable_outside: HashMap::new(),
+            magic_usable_in_battle: HashMap::new(),
             poison_levels: HashMap::new(),
         }
     }

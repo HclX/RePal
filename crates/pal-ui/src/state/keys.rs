@@ -249,7 +249,12 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::RootMenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -700,7 +705,12 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::RootMenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -758,7 +768,12 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::RootMenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -857,7 +872,12 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.view = UiView::RootMenu;
+                        if self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Confirm => {

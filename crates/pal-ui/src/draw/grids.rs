@@ -24,26 +24,37 @@ pub(super) fn draw_magic_grid(
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
 
     if classic_wor16 && !ui.lang.is_en() {
-        // Authentic SDLPAL `PAL_MagicSelectionMenu` (`magicmenu.c:121-245`, `palcfg.c:386-392`).
-        draw_pal_box(fb, cache, 10, 42, 4, 16, 1, 1, false);
+        // Authentic SDLPAL `PAL_MagicSelectionMenu` (`magicmenu.c:58,121-274,347-397`).
+        let mut magics: Vec<u16> = role.magics.iter().copied().filter(|&id| id != 0).collect();
+        magics.sort_unstable();
+        draw_pal_box_with_shadow(fb, cache, 10, 42, 4, 16, 1, 0, 1, false);
         let cols = 3usize;
         let per_page = cols * 5;
         let page_start = (ui.grid_cursor / per_page) * per_page;
         for slot in 0..per_page {
             let idx = page_start + slot;
-            let Some(&magic_id) = role.magics.get(idx) else {
+            let Some(&magic_id) = magics.get(idx) else {
                 break;
             };
             let col = (slot % cols) as i32;
             let row = (slot / cols) as i32;
-            let cx = 35 + col * 92;
+            let cx = 35 + col * 87;
             let cy = 54 + row * 18;
             let sel = idx == ui.grid_cursor;
             let mname = ui.catalog.magic_name(magic_id);
-            let color = if sel {
-                Color([232, 208, 96, 255])
-            } else {
-                Color([196, 184, 172, 255])
+            let cost = ui.catalog.magic_cost(magic_id);
+            let enabled = cost <= role.mp
+                && ui
+                    .catalog
+                    .magic_usable_outside
+                    .get(&magic_id)
+                    .copied()
+                    .unwrap_or(true);
+            let color = match (sel, enabled) {
+                (true, true) => Color([252, 200, 112, 255]),
+                (true, false) => Color([212, 160, 148, 255]),
+                (false, true) => Color([196, 184, 172, 255]),
+                (false, false) => Color([164, 40, 32, 255]),
             };
             fonts.draw_text_outlined(fb, cx, cy, &mname, 16, color, Color::BLACK);
             if sel {
@@ -52,12 +63,12 @@ pub(super) fn draw_magic_grid(
             ui.hit_rects.push(HitRect {
                 x: cx - 2,
                 y: cy - 2,
-                w: 90,
+                w: 85,
                 h: 18,
                 tag: HitTag::GridCell(idx),
             });
         }
-        let selected_magic = role.magics.get(ui.grid_cursor).copied().unwrap_or(0);
+        let selected_magic = magics.get(ui.grid_cursor).copied().unwrap_or(0);
         if selected_magic > 0 {
             if let Some(desc) = ui.catalog.magic_descs.get(&selected_magic) {
                 let clean = desc.replace('\r', "").replace('\n', "");
