@@ -185,8 +185,9 @@ impl UiState {
                     return UiAction::None;
                 }
                 // Multi-page dialogue pagination: advance through pages before showing choices or dismissing.
+                // Authentic SDLPAL `text.c:1433`: `PAL_DialogWaitForKey` breaks on any keypress (`dwKeyPress != 0`).
                 if self.dialog.page + 1 < self.dialog.total_pages {
-                    if matches!(key, UiKey::Confirm | UiKey::Cancel) {
+                    if matches!(key, UiKey::Confirm | UiKey::Cancel) || self.classic_strict {
                         self.dialog.page += 1;
                         if self.classic_strict {
                             self.dialog.classic_typewriter_chars = Some(0);
