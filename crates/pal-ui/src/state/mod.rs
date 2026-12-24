@@ -578,17 +578,18 @@ impl UiState {
             })
             .unwrap_or(24u32)
             .max(1);
+        let total_ms = (total_chars as u32) * delay_ms;
         if d.classic_typewriter_chars.is_some() {
             let shown = (d.classic_typewriter_ms / delay_ms) as usize;
             if shown < total_chars {
                 d.classic_typewriter_chars = Some(shown);
             } else {
                 d.classic_typewriter_chars = None;
-                let wait_ms = d.classic_typewriter_ms.saturating_sub((total_chars as u32) * delay_ms);
+                let wait_ms = d.classic_typewriter_ms.saturating_add(dt_ms).saturating_sub(total_ms);
                 d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
             }
         } else {
-            let wait_ms = d.classic_typewriter_ms.saturating_sub((total_chars as u32) * delay_ms);
+            let wait_ms = d.classic_typewriter_ms.saturating_add(dt_ms).saturating_sub(total_ms);
             d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
         }
         d.classic_typewriter_chars != prev_chars || d.classic_wait_phase != prev_phase
