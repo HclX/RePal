@@ -481,6 +481,47 @@ fn draw_borderless_dialog_pane(
         } else {
             Color::PAPER_TEXT
         };
+        if classic_wor16
+            && !is_system_notice_text(trimmed, is_unnamed)
+            && line.contains('『')
+            && line.contains('』')
+        {
+            // Authentic SDLPAL `text.c:1518-1532`: inline `『...』` highlights (encoded from
+            // `"` toggles in `M.MSG`) render in `FONT_COLOR_YELLOW` without literal brackets.
+            let yellow = Color([252, 220, 132, 255]);
+            let mut in_hl = false;
+            let mut seg = String::new();
+            let mut cx = body_x;
+            for ch in line.chars() {
+                if ch == '『' {
+                    if !seg.is_empty() {
+                        let col = if in_hl { yellow } else { line_color };
+                        fonts.draw_text_outlined(fb, cx, cur_y, &seg, font_px, col, Color::BLACK);
+                        cx += fonts.measure_text(&seg, font_px);
+                        seg.clear();
+                    }
+                    in_hl = true;
+                } else if ch == '』' {
+                    if !seg.is_empty() {
+                        let col = if in_hl { yellow } else { line_color };
+                        fonts.draw_text_outlined(fb, cx, cur_y, &seg, font_px, col, Color::BLACK);
+                        cx += fonts.measure_text(&seg, font_px);
+                        seg.clear();
+                    }
+                    in_hl = false;
+                } else {
+                    seg.push(ch);
+                }
+            }
+            if !seg.is_empty() {
+                let col = if in_hl { yellow } else { line_color };
+                fonts.draw_text_outlined(fb, cx, cur_y, &seg, font_px, col, Color::BLACK);
+                cx += fonts.measure_text(&seg, font_px);
+            }
+            last_line_end = (cx + 3, cur_y + 1);
+            cur_y += line_h;
+            continue;
+        }
         fonts.draw_text_outlined(
             fb,
             body_x * s,
