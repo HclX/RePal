@@ -1070,6 +1070,11 @@ impl Game {
         self.explore_tick(input);
     }
 
+    /// Monotonic 10 Hz overworld frame counter matching SDLPAL `gpGlobals->dwFrameNum`.
+    pub fn auto_frame_num(&self) -> u32 {
+        self.auto_frame_num
+    }
+
     /// Start a stand-alone battle outside any script (debug "quick battle").
     pub fn start_test_battle(&mut self, team: i32) -> bool {
         if self.fg.is_some() {

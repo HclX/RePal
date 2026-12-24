@@ -533,10 +533,14 @@ impl PalRuntime {
             self.compositor.mark_ui_dirty();
         }
         let Some(g) = self.game.as_mut() else { return };
+        let prev_auto_frame = g.auto_frame_num();
         g.menu_open = is_menu_view(&self.ui.view);
         g.tick(&input);
-        if g.world.screen_wave > 0 && g.world.screen_wave < 256 && !g.menu_open {
-            self.wave_phase_ticks += 1;
+        if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
+            let cur_auto_frame = g.auto_frame_num();
+            if cur_auto_frame > prev_auto_frame {
+                self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
+            }
         }
         self.route_cmds();
         self.render_dirty = true;
@@ -976,7 +980,7 @@ impl PalRuntime {
         wr.crossfade_seq = v.crossfade_seq;
         wr.night_palette = w.night_palette;
         wr.screen_wave = w.screen_wave.clamp(0, 255) as u16;
-        wr.wave_index = Some((self.wave_phase_ticks.saturating_sub(1) / 5) as usize % 32);
+        wr.wave_index = Some(self.wave_phase_ticks.saturating_sub(1) as usize % 32);
         wr.wave_amplitude = if w.screen_wave > 0 {
             (w.screen_wave as f32 * 1.8).min(16.0)
         } else {
