@@ -3,6 +3,47 @@
 use super::*;
 use crate::state::{SaveSlotMode, SaveTab};
 
+/// Wrap Classic WOR16 description text within `max_w` logical pixels (16px CJK / 8px ASCII).
+fn wrap_classic_desc_lines(desc: &str, max_w: i32, break_on_period: bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let segments: Vec<&str> = if break_on_period {
+        if let Some(pos) = desc.find('。') {
+            let split = pos + '。'.len_utf8();
+            let (first, rest) = desc.split_at(split);
+            let rest = rest.trim();
+            if rest.is_empty() { vec![first] } else { vec![first, rest] }
+        } else {
+            vec![desc]
+        }
+    } else {
+        vec![desc]
+    };
+    for seg in segments {
+        for raw in seg.split('\n') {
+            let raw = raw.trim_end_matches('\r');
+            if raw.is_empty() {
+                continue;
+            }
+            let mut cur = String::new();
+            let mut cur_w = 0i32;
+            for ch in raw.chars() {
+                let cw = if ch.is_ascii() { 8 } else { 16 };
+                if cur_w + cw > max_w && !cur.is_empty() {
+                    lines.push(cur);
+                    cur = String::new();
+                    cur_w = 0;
+                }
+                cur.push(ch);
+                cur_w += cw;
+            }
+            if !cur.is_empty() {
+                lines.push(cur);
+            }
+        }
+    }
+    lines
+}
+
 /// Authentic 1995 DOS 3-column Magic Grid using Style 1 crimson-gold ornate 9-slice box + bottom MP bar.
 pub(super) fn draw_magic_grid(
     fb: &mut Framebuffer,
@@ -71,8 +112,17 @@ pub(super) fn draw_magic_grid(
         let selected_magic = magics.get(ui.grid_cursor).copied().unwrap_or(0);
         if selected_magic > 0 {
             if let Some(desc) = ui.catalog.magic_descs.get(&selected_magic) {
-                let clean = desc.replace('\r', "").replace('\n', "");
-                fonts.draw_text_outlined(fb, 102, 3, &clean, 16, Color([240, 236, 92, 255]), Color::BLACK);
+                for (li, line) in wrap_classic_desc_lines(desc, 192, false).iter().take(2).enumerate() {
+                    fonts.draw_text_outlined(
+                        fb,
+                        102,
+                        3 + (li as i32) * 16,
+                        line,
+                        16,
+                        Color([240, 236, 92, 255]),
+                        Color::BLACK,
+                    );
+                }
             }
         }
         let mp_cost = if selected_magic > 0 { ui.catalog.magic_cost(selected_magic) } else { 0 };
@@ -234,8 +284,10 @@ pub(super) fn draw_item_grid(
             .collect()
     };
 
-    // Top crimson-gold brocade box: 3 columns for CJK, 2 columns for English so long item names never clip
-    draw_pal_box(fb, cache, 2, 0, 6, 17, 1, s, hd);
+    // Top crimson-gold brocade box: 3 columns for CJK, 2 columns for English so long item names never clip.
+    // SDLPAL `itemmenu.c:117` calls `PAL_CreateBoxWithShadow(..., 0)` (no outer shadow).
+    let shadow_off = if classic_wor16 { 0 } else { 6 };
+    draw_pal_box_with_shadow(fb, cache, 2, 0, 6, 17, 1, shadow_off, s, hd);
     if items.is_empty() {
         fonts.draw_text_centered(
             fb,
@@ -339,39 +391,7 @@ pub(super) fn draw_item_grid(
             blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), ibx + 8, iby + 7, 1, false);
             if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
                 // Classic SDLPAL wraps descriptions within x=75..315 (~240px) and breaks after '。'.
-                let mut lines: Vec<String> = Vec::new();
-                let segments: Vec<&str> = if let Some(pos) = desc.find('。') {
-                    let split = pos + '。'.len_utf8();
-                    let (first, rest) = desc.split_at(split);
-                    let rest = rest.trim();
-                    if rest.is_empty() { vec![first] } else { vec![first, rest] }
-                } else {
-                    vec![desc.as_str()]
-                };
-                for seg in segments {
-                    for raw in seg.split('\n') {
-                        let raw = raw.trim_end_matches('\r');
-                        if raw.is_empty() {
-                            continue;
-                        }
-                        let mut cur = String::new();
-                        let mut cur_w = 0i32;
-                        for ch in raw.chars() {
-                            let cw = if ch.is_ascii() { 8 } else { 16 };
-                            if cur_w + cw > 240 && !cur.is_empty() {
-                                lines.push(cur);
-                                cur = String::new();
-                                cur_w = 0;
-                            }
-                            cur.push(ch);
-                            cur_w += cw;
-                        }
-                        if !cur.is_empty() {
-                            lines.push(cur);
-                        }
-                    }
-                }
-                for (li, line) in lines.iter().take(3).enumerate() {
+                for (li, line) in wrap_classic_desc_lines(desc, 240, true).iter().take(3).enumerate() {
                     fonts.draw_text_outlined(
                         fb,
                         75,
