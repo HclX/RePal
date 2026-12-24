@@ -548,6 +548,14 @@ impl PalRuntime {
             if self.battle_intro_ticks == 0 && self.world.battle.active {
                 let role_id = self.pending_battle_role.take().unwrap_or(0);
                 self.ui.open_battle_for_role(role_id);
+                // SDLPAL `battle.c:746,766,776`: first `PAL_BattleStartFrame()` runs immediately
+                // after the intro transition without waiting another `BATTLE_FRAME_TIME` (40 ms).
+                if let Some(g) = self.game.as_ref() {
+                    if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
+                        self.wave_phase_ticks += 1;
+                        self.wave_menu_sub_ticks = 0;
+                    }
+                }
                 self.compositor.mark_ui_dirty();
             }
         }
@@ -777,6 +785,11 @@ impl PalRuntime {
                     self.ui.toast_text = None;
                     self.toast_ticks = 0;
                     if self.ui.classic_strict {
+                        // SDLPAL `battle.c:695`: `PAL_BattleMakeScene()` runs once before the intro delay.
+                        if self.world.screen_wave > 0 && self.world.screen_wave < 256 {
+                            self.wave_phase_ticks += 1;
+                            self.wave_menu_sub_ticks = 0;
+                        }
                         // SDLPAL `battle.c:702,707`: `UTIL_Delay(200)` + `VIDEO_SwitchScreen(5)`
                         // (`6 * (5 + 1) * 10 = 360 ms`) = 560 ms (28 ticks) before command UI.
                         self.battle_intro_ticks = 28;
