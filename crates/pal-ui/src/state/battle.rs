@@ -278,6 +278,10 @@ impl UiState {
                         .unwrap_or(0);
                     if hero_idx > first_active_hero {
                         UiAction::BattleCancelAuto
+                    } else if self.classic_strict {
+                        // Authentic SDLPAL `uibattle.c:1171-1265`: Cancel on the first active hero
+                        // is a no-op (does not open the Misc submenu).
+                        UiAction::None
                     } else {
                         self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 4;
                         self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);

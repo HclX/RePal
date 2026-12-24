@@ -375,7 +375,7 @@ fn main() {
                             k.as_str(),
                             "menu" | "alt" | "escape" | "esc" | "e" | "w" | "f" | "s"
                         );
-                        if modal_open || app.rt.world.battle.active {
+                        if modal_open {
                             let was_choiceless_dialog = matches!(app.rt.ui.view, pal_ui::UiView::Dialog)
                                 && app.rt.ui.dialog.choices.is_empty();
                             if let Some(uk) = ui_key_for_name(k) {
@@ -384,6 +384,9 @@ fn main() {
                             if was_choiceless_dialog && dir_for_key(k).is_some() {
                                 dialog_dismiss_cd = 5;
                             }
+                        } else if app.rt.world.battle.active {
+                            // SDLPAL `battle.c:748`: keys pressed during battle intro transition
+                            // before command UI opens are cleared by `PAL_ClearKeyState()`.
                         } else if is_menu_or_cancel {
                             if let Some(uk) = ui_key_for_name(k) {
                                 pending_field_menu_keys.push(uk);
