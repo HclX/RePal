@@ -250,6 +250,7 @@ impl PalRuntime {
         for p in g.data.poisons.values() {
             cat.poison_levels.insert(p.id, p.poison_level);
         }
+        cat.levelup_exp = g.data.levelup_exp.clone();
         for (i, _r) in w.roles.iter().take(6).enumerate() {
             cat.role_names[i] = g.role_display_name(i);
         }

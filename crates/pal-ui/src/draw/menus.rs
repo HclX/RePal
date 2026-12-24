@@ -112,7 +112,7 @@ pub(super) fn draw_root_menu(
         let sel = ui.root_cursor == i;
         let color = if sel {
             if ui.classic_strict {
-                Color([252, 200, 112, 255])
+                Color([240, 216, 104, 255])
             } else if interactive {
                 Color::GOLD_HI
             } else {
@@ -604,6 +604,14 @@ pub(super) fn draw_status_fbp000(
 
         // 3. Bitmap numbers & slashes.
         draw_pal_number(fb, cache, role.exp as u32, 5, 58, 6, NumColor::Yellow, true, 1, false);
+        let next_exp = ui
+            .catalog
+            .levelup_exp
+            .get(role.level.max(0) as usize)
+            .copied()
+            .unwrap_or(0)
+            .max(0) as u32;
+        draw_pal_number(fb, cache, next_exp, 5, 58, 15, NumColor::Cyan, true, 1, false);
         draw_pal_number(fb, cache, role.level as u32, 2, 54, 35, NumColor::Yellow, true, 1, false);
         blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, 65, 58, 1, false);
         draw_pal_number(fb, cache, role.hp as u32, 4, 42, 56, NumColor::Yellow, true, 1, false);

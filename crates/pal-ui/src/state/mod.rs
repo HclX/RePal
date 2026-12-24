@@ -180,6 +180,8 @@ pub struct UiCatalog {
     pub magic_usable_outside: HashMap<u16, bool>,
     pub magic_usable_in_battle: HashMap<u16, bool>,
     pub poison_levels: HashMap<u16, i32>,
+    /// SDLPAL `rgLevelUpExp` table indexed by level (for Classic `RoleNextExp` on `FBP_000`).
+    pub levelup_exp: Vec<i32>,
 }
 
 impl UiCatalog {
@@ -211,6 +213,7 @@ impl UiCatalog {
             magic_usable_outside: HashMap::new(),
             magic_usable_in_battle: HashMap::new(),
             poison_levels: HashMap::new(),
+            levelup_exp: Vec::new(),
         }
     }
 
