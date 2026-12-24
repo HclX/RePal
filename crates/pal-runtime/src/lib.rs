@@ -61,8 +61,10 @@ pub struct PalRuntime {
     pub render_dirty: bool,
     /// Inputs of the last rendered frame, for [`PalRuntime::frame_unchanged`].
     last_render_key: Option<Box<RenderKey>>,
-    /// 50 Hz ticks elapsed while `screen_wave` is active (models SDLPAL `static int index` in `scene.c:385`).
+    /// 10 Hz wave steps elapsed while `screen_wave` is active (models SDLPAL `static int index` in `scene.c:385`).
     wave_phase_ticks: u64,
+    /// Sub-frame 50 Hz tick accumulator for `PAL_MakeScene()` running at 10 Hz inside `ItemGrid` / `MagicGrid`.
+    wave_menu_sub_ticks: u8,
     /// Deterministic 64-bit key of the battle HUD last rasterized into `compositor.ui_layer`.
     last_battle_hud_key: Option<u64>,
     /// Scene ID when the current AI thought was set, so scene transitions clear only older thoughts.
@@ -113,6 +115,7 @@ impl PalRuntime {
             render_dirty: false,
             last_render_key: None,
             wave_phase_ticks: 0,
+            wave_menu_sub_ticks: 0,
             last_battle_hud_key: None,
             ai_thought_scene_id: None,
             ai_thought_gen: 0,
@@ -540,6 +543,16 @@ impl PalRuntime {
             let cur_auto_frame = g.auto_frame_num();
             if cur_auto_frame > prev_auto_frame {
                 self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
+                self.wave_menu_sub_ticks = 0;
+            } else if matches!(self.ui.view, UiView::ItemGrid | UiView::MagicGrid) {
+                // Authentic SDLPAL `itemmenu.c:423` / `magicmenu.c:448`: these two menus call
+                // `PAL_MakeScene()` every 100 ms (`FRAME_TIME`), advancing `PAL_ApplyWave` while open.
+                self.wave_menu_sub_ticks += 1;
+                if self.wave_menu_sub_ticks >= 5 {
+                    self.wave_menu_sub_ticks = 0;
+                    self.wave_phase_ticks += 1;
+                    self.render_dirty = true;
+                }
             }
         }
         self.route_cmds();
@@ -558,6 +571,7 @@ impl PalRuntime {
     /// `ToggleLanguage`, `ReturnToTitle`).
     pub fn on_key(&mut self, key: UiKey) -> Option<UiAction> {
         self.flush_projection();
+        let prev_view = self.ui.view.clone();
         let action = {
             let battle_opt = if self.world.battle.active {
                 Some(&mut self.world.battle)
@@ -566,6 +580,23 @@ impl PalRuntime {
             };
             self.ui.on_key(key, &self.state, battle_opt)
         };
+        // Authentic SDLPAL `itemmenu.c:417-442` / `magicmenu.c:444-480`:
+        // `dwTime = SDL_GetTicks()` before the loop causes entry to call `PAL_MakeScene()` twice
+        // immediately (+2), and any key press inside the menu breaks `SDL_Delay` (+1).
+        if self.world.screen_wave > 0 && self.world.screen_wave < 256 {
+            let is_wave_menu = |v: &UiView| matches!(v, UiView::ItemGrid | UiView::MagicGrid);
+            let entered = !is_wave_menu(&prev_view) && is_wave_menu(&self.ui.view);
+            let navigated = is_wave_menu(&prev_view)
+                && is_wave_menu(&self.ui.view)
+                && matches!(key, UiKey::Up | UiKey::Down | UiKey::Left | UiKey::Right);
+            if entered {
+                self.wave_phase_ticks += 2;
+                self.wave_menu_sub_ticks = 0;
+            } else if navigated {
+                self.wave_phase_ticks += 1;
+                self.wave_menu_sub_ticks = 0;
+            }
+        }
         self.apply_internal_ui_action(&action);
         self.compositor.mark_ui_dirty();
         if self.active() && self.consume_ui_action(&action) {
