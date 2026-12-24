@@ -680,13 +680,32 @@ impl UiState {
         self.set_view(UiView::BattleHud(BattleSubPhase::CommandWheel));
     }
 
+    pub(super) fn ordered_inventory_ids(state: &GameState) -> Vec<u16> {
+        if !state.inventory_order.is_empty() {
+            let mut out = Vec::with_capacity(state.inventory.len());
+            for &id in &state.inventory_order {
+                if state.inventory.get(&id).copied().unwrap_or(0) > 0 {
+                    out.push(id);
+                }
+            }
+            for (&id, &q) in &state.inventory {
+                if q > 0 && !state.inventory_order.contains(&id) {
+                    out.push(id);
+                }
+            }
+            out
+        } else {
+            state
+                .inventory
+                .iter()
+                .filter(|(_, &q)| q > 0)
+                .map(|(&id, _)| id)
+                .collect()
+        }
+    }
+
     fn restore_field_item_cursor(&mut self, state: &GameState) {
-        let items: Vec<u16> = state
-            .inventory
-            .iter()
-            .filter(|(_, &q)| q > 0)
-            .map(|(&id, _)| id)
-            .collect();
+        let items = Self::ordered_inventory_ids(state);
         self.grid_cursor = items
             .iter()
             .position(|&id| id == self.field_item_memory)

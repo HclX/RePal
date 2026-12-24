@@ -338,18 +338,49 @@ pub(super) fn draw_item_grid(
         if classic_wor16 {
             blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), ibx + 8, iby + 7, 1, false);
             if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
-                let mut dy = 150;
-                if let Some(pos) = desc.find('。') {
+                // Classic SDLPAL wraps descriptions within x=75..315 (~240px) and breaks after '。'.
+                let mut lines: Vec<String> = Vec::new();
+                let segments: Vec<&str> = if let Some(pos) = desc.find('。') {
                     let split = pos + '。'.len_utf8();
                     let (first, rest) = desc.split_at(split);
                     let rest = rest.trim();
-                    fonts.draw_text_outlined(fb, 75, dy, first, 16, Color([240, 236, 92, 255]), Color::BLACK);
-                    if !rest.is_empty() {
-                        dy += 16;
-                        fonts.draw_text_outlined(fb, 75, dy, rest, 16, Color([240, 236, 92, 255]), Color::BLACK);
-                    }
+                    if rest.is_empty() { vec![first] } else { vec![first, rest] }
                 } else {
-                    fonts.draw_text_outlined(fb, 75, dy, desc, 16, Color([240, 236, 92, 255]), Color::BLACK);
+                    vec![desc.as_str()]
+                };
+                for seg in segments {
+                    for raw in seg.split('\n') {
+                        let raw = raw.trim_end_matches('\r');
+                        if raw.is_empty() {
+                            continue;
+                        }
+                        let mut cur = String::new();
+                        let mut cur_w = 0i32;
+                        for ch in raw.chars() {
+                            let cw = if ch.is_ascii() { 8 } else { 16 };
+                            if cur_w + cw > 240 && !cur.is_empty() {
+                                lines.push(cur);
+                                cur = String::new();
+                                cur_w = 0;
+                            }
+                            cur.push(ch);
+                            cur_w += cw;
+                        }
+                        if !cur.is_empty() {
+                            lines.push(cur);
+                        }
+                    }
+                }
+                for (li, line) in lines.iter().take(3).enumerate() {
+                    fonts.draw_text_outlined(
+                        fb,
+                        75,
+                        150 + (li as i32) * 16,
+                        line,
+                        16,
+                        Color([240, 236, 92, 255]),
+                        Color::BLACK,
+                    );
                 }
             }
         } else {

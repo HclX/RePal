@@ -28,14 +28,14 @@ impl UiState {
                     UiKey::BattleUseItem => {
                         self.opened_via_hotkey = true;
                         self.item_grid_equip_mode = false;
-                        self.grid_cursor = 0;
+                        self.restore_field_item_cursor(state);
                         self.item_sub_cursor = 0;
                         self.view = UiView::ItemGrid;
                     }
                     UiKey::BattleThrowItem => {
                         self.opened_via_hotkey = true;
                         self.item_grid_equip_mode = true;
-                        self.grid_cursor = 0;
+                        self.restore_field_item_cursor(state);
                         self.item_sub_cursor = 1;
                         self.view = UiView::ItemGrid;
                     }
@@ -397,12 +397,7 @@ impl UiState {
                 _ => UiAction::None,
             },
             UiView::ItemGrid => {
-                let items: Vec<u16> = state
-                    .inventory
-                    .iter()
-                    .filter(|(_, &q)| q > 0)
-                    .map(|(&id, _)| id)
-                    .collect();
+                let items = Self::ordered_inventory_ids(state);
                 let count = items.len();
                 if count == 0 {
                     self.grid_cursor = 0;
@@ -413,6 +408,10 @@ impl UiState {
                 let page_jump = cols * 7; // Authentic SDLPAL 7-row PgUp/PgDn paging (#274)
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
+                        // Authentic SDLPAL `itemmenu.c:30` (`static int g_iCurItem`): persist last hovered item.
+                        if let Some(&item_id) = items.get(self.grid_cursor) {
+                            self.field_item_memory = item_id;
+                        }
                         self.item_grid_equip_mode = false;
                         if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
