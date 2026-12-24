@@ -1224,6 +1224,10 @@ pub(crate) fn render_world_with_scratch(
         let frame_idx = if is_party_like {
             if sp.frame >= 3 && total_frames > 0 {
                 (sp.frame as usize).min(total_frames - 1)
+            } else if total_frames >= 16 {
+                // 4-frame-per-direction party sprites (e.g. Zhao Linger snake-tail `mgo_534`,
+                // SDLPAL `scene.c:728-731, 756-771`: `dir * 4 + frame`).
+                ((sp.dir & 3) * 4 + (sp.frame % 4)) as usize
             } else if total_frames >= 12 {
                 ((sp.dir & 3) * 3 + (sp.frame % 3)) as usize
             } else if total_frames > 0 {
