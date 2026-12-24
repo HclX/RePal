@@ -260,14 +260,15 @@ pub(super) fn draw_item_grid(
             let cy = if classic_wor16 { 12 + row * 18 } else { 13 + row * 19 };
             let sel = idx == ui.grid_cursor;
             let name = ui.catalog.item_name(item_id);
+            let usable = ui.catalog.item_usable.get(&item_id).copied().unwrap_or(true);
             let item_color = if sel {
                 if classic_wor16 {
-                    Color([228, 192, 92, 255])
+                    if usable { Color([228, 192, 92, 255]) } else { Color([164, 40, 32, 255]) }
                 } else {
                     Color::GOLD_HI
                 }
             } else if classic_wor16 {
-                Color([196, 184, 172, 255])
+                if usable { Color([196, 184, 172, 255]) } else { Color([164, 40, 32, 255]) }
             } else {
                 Color::PAPER_TEXT
             };
