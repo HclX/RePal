@@ -29,7 +29,7 @@ use crate::state::{BattleSubPhase, UiState, UiView};
 use pal_core::state::GameState;
 use pal_render::cache::AssetCache;
 use pal_render::font::FontEngine;
-use pal_render::framebuffer::{Color, Framebuffer};
+use pal_render::framebuffer::{Color, Framebuffer, SHADOW_SENTINEL_ALPHA};
 use pal_render::world::{
     atlas_frame_size, blit_atlas_frame, blit_atlas_frame_fit, blit_atlas_frame_mono,
     blit_atlas_frame_shadow, BattleVisuals,
@@ -56,6 +56,15 @@ const SPR_ITEMBOX: usize = 70;
 
 const CONFIRMED_GREEN: Color = Color::rgba(116, 232, 148, 255);
 const SHADOW_ALPHA: u8 = 136;
+
+#[inline]
+fn box_shadow_alpha(hd: bool) -> u8 {
+    if !hd {
+        SHADOW_SENTINEL_ALPHA
+    } else {
+        SHADOW_ALPHA
+    }
+}
 
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
@@ -144,7 +153,7 @@ fn draw_pal_box_with_shadow(
                     (cy + shadow_offset) * s,
                     s,
                     hd,
-                    SHADOW_ALPHA,
+                    box_shadow_alpha(hd),
                 );
                 cx += sizes[m][n].0;
             }
@@ -190,13 +199,14 @@ fn draw_pal_single_line_box(
     let total_w = lw + mw * n_len.max(1) + rw;
     // Pass 1: 6px shadow
     let mut cx = x;
-    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, (cx + 6) * s, (y + 6) * s, s, hd, SHADOW_ALPHA);
+    let sa = box_shadow_alpha(hd);
+    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, (cx + 6) * s, (y + 6) * s, s, hd, sa);
     cx += lw;
     for _ in 0..n_len.max(1) {
-        blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_MID, (cx + 6) * s, (y + 6) * s, s, hd, SHADOW_ALPHA);
+        blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_MID, (cx + 6) * s, (y + 6) * s, s, hd, sa);
         cx += mw;
     }
-    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_RIGHT, (cx + 6) * s, (y + 6) * s, s, hd, SHADOW_ALPHA);
+    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_RIGHT, (cx + 6) * s, (y + 6) * s, s, hd, sa);
     // Pass 2: foreground
     let mut cx = x;
     blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, cx * s, y * s, s, hd);

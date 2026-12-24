@@ -34,6 +34,8 @@ pub struct PalCompositor {
     crossfade_backup: Vec<u8>,
     crossfade_backup_dims: (u32, u32),
     last_crossfade_seq: u32,
+    classic_shadow_luts: Vec<std::collections::HashMap<u32, u32>>,
+    pub classic_shadow_palette: usize,
 }
 
 impl Default for PalCompositor {
@@ -58,7 +60,56 @@ impl PalCompositor {
             crossfade_backup: Vec::new(),
             crossfade_backup_dims: (0, 0),
             last_crossfade_seq: 0,
+            classic_shadow_luts: Vec::new(),
+            classic_shadow_palette: 0,
         }
+    }
+
+    /// Parse `PAT.MKF` bytes into per-palette `PAL_CalcShadowColor` RGB lookup tables
+    /// (`(idx & 0xF0) | ((idx & 0x0F) >> 1)`) for bit-exact Classic UI box shadows.
+    pub fn load_pat_shadow_luts(&mut self, pat_bytes: &[u8]) -> usize {
+        self.classic_shadow_luts.clear();
+        if pat_bytes.len() < 8 {
+            return 0;
+        }
+        let first_off = u32::from_le_bytes([pat_bytes[0], pat_bytes[1], pat_bytes[2], pat_bytes[3]]) as usize;
+        if first_off < 8 || first_off % 4 != 0 || first_off > pat_bytes.len() {
+            return 0;
+        }
+        let n_chunks = first_off / 4 - 1;
+        for i in 0..n_chunks {
+            let o0 = u32::from_le_bytes([
+                pat_bytes[i * 4],
+                pat_bytes[i * 4 + 1],
+                pat_bytes[i * 4 + 2],
+                pat_bytes[i * 4 + 3],
+            ]) as usize;
+            let o1 = u32::from_le_bytes([
+                pat_bytes[(i + 1) * 4],
+                pat_bytes[(i + 1) * 4 + 1],
+                pat_bytes[(i + 1) * 4 + 2],
+                pat_bytes[(i + 1) * 4 + 3],
+            ]) as usize;
+            if o1 <= o0 || o1 > pat_bytes.len() || o1 - o0 < 768 {
+                self.classic_shadow_luts.push(std::collections::HashMap::new());
+                continue;
+            }
+            let chunk = &pat_bytes[o0..o0 + 768];
+            let mut pal = [0u32; 256];
+            for c in 0..256 {
+                let r = (chunk[c * 3] << 2) as u32;
+                let g = (chunk[c * 3 + 1] << 2) as u32;
+                let b = (chunk[c * 3 + 2] << 2) as u32;
+                pal[c] = (r << 16) | (g << 8) | b;
+            }
+            let mut lut = std::collections::HashMap::with_capacity(256);
+            for c in 0..256 {
+                let sh = (c & 0xF0) | ((c & 0x0F) >> 1);
+                lut.entry(pal[c]).or_insert(pal[sh]);
+            }
+            self.classic_shadow_luts.push(lut);
+        }
+        self.classic_shadow_luts.len()
     }
 
     pub fn new_with_cache_budget(hd_mode: bool, budget_bytes: usize) -> Self {
@@ -145,7 +196,12 @@ impl PalCompositor {
             self.ui_dirty = false;
         }
         if let Some(rect) = self.ui_bounds {
-            self.fb.composite_over_rect(&self.ui_layer, rect);
+            if !self.hd_mode {
+                let lut = self.classic_shadow_luts.get(self.classic_shadow_palette);
+                self.fb.composite_over_rect_with_shadow_lut(&self.ui_layer, rect, lut);
+            } else {
+                self.fb.composite_over_rect(&self.ui_layer, rect);
+            }
         }
     }
 }

@@ -245,6 +245,7 @@ fn main() {
     let mut fade_ms: u32 = 0;
     let mut wor16_map: Option<PathBuf> = None;
     let mut wor16_fon: Option<PathBuf> = None;
+    let mut pat_mkf: Option<PathBuf> = None;
     let mut classic_strict = false;
 
     let mut i = 1;
@@ -278,6 +279,10 @@ fn main() {
                 wor16_fon = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
+            "--pat-mkf" if i + 1 < args.len() => {
+                pat_mkf = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
             "--hd" => hd_mode = true,
             "--classic-strict" => classic_strict = true,
             _ => {}
@@ -306,6 +311,12 @@ fn main() {
             if let (Ok(map_s), Ok(fon_b)) = (fs::read_to_string(map_p), fs::read(fon_p)) {
                 let n = app.rt.compositor.fonts.load_wor16_fon(&map_s, &fon_b);
                 eprintln!("[repal-oracle] loaded WOR16.FON ({} glyphs)", n);
+            }
+        }
+        if let Some(pat_p) = &pat_mkf {
+            if let Ok(pat_b) = fs::read(pat_p) {
+                let n = app.rt.compositor.load_pat_shadow_luts(&pat_b);
+                eprintln!("[repal-oracle] loaded PAT.MKF ({} shadow LUTs)", n);
             }
         }
     }

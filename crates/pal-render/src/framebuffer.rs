@@ -1,5 +1,12 @@
 //! RGBA Software Framebuffer & 2D Compositing Primitives.
 
+/// Sentinel alpha written into Classic `ui_layer` for authentic SDLPAL `PAL_CalcShadowColor`
+/// box shadows. Writing it idempotently prevents overlapping 9-slice border tiles from
+/// double-darkening; the compositor resolves it against the active `PAT.MKF` shadow LUT
+/// (or falls back to `CLASSIC_SHADOW_FALLBACK_ALPHA` when no `PAT.MKF` is loaded).
+pub const SHADOW_SENTINEL_ALPHA: u8 = 1;
+pub const CLASSIC_SHADOW_FALLBACK_ALPHA: u8 = 136;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Color(pub [u8; 4]);
 
@@ -781,9 +788,18 @@ impl Framebuffer {
                 if si + 3 >= src.len() || src[si + 3] < 64 {
                     continue;
                 }
+                let di = (dst_row + px as usize) * 4;
+                if shadow_alpha == SHADOW_SENTINEL_ALPHA {
+                    if self.pixels[di + 3] == 0 || self.pixels[di + 3] == SHADOW_SENTINEL_ALPHA {
+                        self.pixels[di] = 0;
+                        self.pixels[di + 1] = 0;
+                        self.pixels[di + 2] = 0;
+                        self.pixels[di + 3] = SHADOW_SENTINEL_ALPHA;
+                    }
+                    continue;
+                }
                 let sa = (src[si + 3] as u32 * sa_mul) / 255;
                 let inv = 255 - sa;
-                let di = (dst_row + px as usize) * 4;
                 self.pixels[di] = ((self.pixels[di] as u32 * inv) / 255) as u8;
                 self.pixels[di + 1] = ((self.pixels[di + 1] as u32 * inv) / 255) as u8;
                 self.pixels[di + 2] = ((self.pixels[di + 2] as u32 * inv) / 255) as u8;
@@ -956,6 +972,69 @@ impl Framebuffer {
             let start = base + row_x0;
             let end = base + row_x1;
             blend_row_over(&mut self.pixels[start..end], &overlay.pixels[start..end]);
+        }
+    }
+
+    /// Composite a sub-rectangle of `overlay` over `self`, resolving Classic
+    /// `SHADOW_SENTINEL_ALPHA` pixels via `shadow_lut` (`PAL_CalcShadowColor` on `PAT.MKF`
+    /// palette indices) or falling back to `CLASSIC_SHADOW_FALLBACK_ALPHA` single-pass alpha.
+    pub fn composite_over_rect_with_shadow_lut(
+        &mut self,
+        overlay: &Framebuffer,
+        rect: [i32; 4],
+        shadow_lut: Option<&std::collections::HashMap<u32, u32>>,
+    ) {
+        if self.width != overlay.width || self.height != overlay.height {
+            return;
+        }
+        let x0 = rect[0].max(0).min(self.width as i32);
+        let y0 = rect[1].max(0).min(self.height as i32);
+        let x1 = rect[2].max(0).min(self.width as i32);
+        let y1 = rect[3].max(0).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let stride = (self.width as usize) * 4;
+        let row_x0 = (x0 as usize) * 4;
+        let row_x1 = (x1 as usize) * 4;
+        for py in y0..y1 {
+            let base = (py as usize) * stride;
+            let start = base + row_x0;
+            let end = base + row_x1;
+            let dst = &mut self.pixels[start..end];
+            let src = &overlay.pixels[start..end];
+            let n = src.len() / 4;
+            for i in 0..n {
+                let s = &src[i * 4..i * 4 + 4];
+                let d = &mut dst[i * 4..i * 4 + 4];
+                let sa = s[3];
+                if sa == 0 {
+                    continue;
+                } else if sa == 255 {
+                    d.copy_from_slice(s);
+                } else if sa == SHADOW_SENTINEL_ALPHA && s[0] == 0 && s[1] == 0 && s[2] == 0 {
+                    let key = (((d[0] & 0xFC) as u32) << 16)
+                        | (((d[1] & 0xFC) as u32) << 8)
+                        | ((d[2] & 0xFC) as u32);
+                    if let Some(&mapped) = shadow_lut.and_then(|m| m.get(&key)) {
+                        d[0] = (mapped >> 16) as u8;
+                        d[1] = ((mapped >> 8) & 0xFF) as u8;
+                        d[2] = (mapped & 0xFF) as u8;
+                    } else {
+                        let inv = 255 - CLASSIC_SHADOW_FALLBACK_ALPHA as u32;
+                        d[0] = ((d[0] as u32 * inv) / 255) as u8;
+                        d[1] = ((d[1] as u32 * inv) / 255) as u8;
+                        d[2] = ((d[2] as u32 * inv) / 255) as u8;
+                    }
+                } else {
+                    let sa = sa as u32;
+                    let inv = 255 - sa;
+                    d[0] = ((s[0] as u32 * sa + d[0] as u32 * inv) / 255) as u8;
+                    d[1] = ((s[1] as u32 * sa + d[1] as u32 * inv) / 255) as u8;
+                    d[2] = ((s[2] as u32 * sa + d[2] as u32 * inv) / 255) as u8;
+                    d[3] = (sa + (d[3] as u32 * inv) / 255).min(255) as u8;
+                }
+            }
         }
     }
 
