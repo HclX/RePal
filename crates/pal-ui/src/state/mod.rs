@@ -130,6 +130,8 @@ pub struct DialogModel {
     pub classic_typewriter_ms: u32,
     /// Optional `0xF9..=0xFE` rotation phase (`0..=5`) for the Classic wait triangle after typing finishes.
     pub classic_wait_phase: Option<u8>,
+    /// Optional per-character typewriter delay override in ms from YAML `typewriter_delay`.
+    pub classic_delay_ms_override: Option<u32>,
 }
 
 /// Snapshot of the opposite speaker's last dialogue line, kept visible on-screen in authentic
@@ -566,10 +568,9 @@ impl UiState {
         d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
         let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
         let total_chars = page_text.chars().filter(|&c| c != '\n').count();
-        let delay_ms = self
-            .classic_typewriter_delays
-            .get(page_text.trim())
-            .copied()
+        let delay_ms = d
+            .classic_delay_ms_override
+            .or_else(|| self.classic_typewriter_delays.get(page_text.trim()).copied())
             .or_else(|| {
                 // Match an exact line within a multi-line page (never a substring inside another line).
                 page_text
@@ -677,6 +678,7 @@ impl UiState {
             classic_typewriter_chars: if self.classic_strict { Some(0) } else { None },
             classic_typewriter_ms: 0,
             classic_wait_phase: None,
+            classic_delay_ms_override: None,
         };
         self.set_view(UiView::Dialog);
     }

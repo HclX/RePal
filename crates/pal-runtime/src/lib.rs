@@ -730,6 +730,7 @@ impl PalRuntime {
                     // render in the upper portion of the screen; only `kDialogLower` (`2`) is bottom (#120).
                     self.ui.open_dialog(speaker, text, p, side != 2);
                     self.ui.dialog.centered = side == 0;
+                    self.ui.dialog.classic_delay_ms_override = self.game.as_ref().and_then(|g| g.last_say_typewriter_delay_ms);
                     self.ui.sync_dialog_layout(&mut self.compositor.fonts, self.ui.hd_mode);
                     ui_changed = true;
                 }

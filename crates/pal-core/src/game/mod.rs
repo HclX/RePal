@@ -189,6 +189,10 @@ pub struct Game {
     pub(crate) auto_frame_num: u32,
     /// `auto_frame_num` on which `0x006E` (`party_walk_step`) last moved the party.
     pub party_walk_step_frame: Option<u32>,
+    /// Per-character typewriter delay in ms (from YAML `typewriter_delay`) for the most recent `say`.
+    pub last_say_typewriter_delay_ms: Option<u32>,
+    /// Auto-wait duration (from YAML `auto_wait`) for the most recent `say`.
+    pub last_say_auto_wait: Option<u32>,
     auto_walk: VecDeque<(i32, i32)>,
     pending_click_event: u16,
     suppressed: BTreeMap<u16, (i32, bool)>,
@@ -243,6 +247,8 @@ impl Game {
             auto_cd: 0,
             auto_frame_num: 0,
             party_walk_step_frame: None,
+            last_say_typewriter_delay_ms: None,
+            last_say_auto_wait: None,
             auto_walk: VecDeque::new(),
             pending_click_event: 0,
             suppressed: BTreeMap::new(),

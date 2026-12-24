@@ -211,6 +211,8 @@ impl Game {
                     self.vmc.need_fade_in = false;
                     self.world.view.fade_alpha = 0.0;
                 }
+                self.last_say_typewriter_delay_ms = s.typewriter_delay_ms;
+                self.last_say_auto_wait = s.auto_wait_ticks;
                 self.emit(HostCmd::ShowDialogue { speaker, text, side: d.side, portrait: d.portrait_id });
                 Flow::Wait(Wait::Dialogue)
             }
