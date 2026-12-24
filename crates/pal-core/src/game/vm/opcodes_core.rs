@@ -166,7 +166,14 @@ impl Game {
                     // lines (#216).
                     if self.vmc.dialogue.portrait_id > 0 {
                         if let Some((hans, hant, _)) = portrait_default_speaker(self.vmc.dialogue.portrait_id) {
-                            if s.speaker != hans && s.speaker_hant != hant {
+                            let norm = |name: &str| {
+                                name.chars()
+                                    .filter(|c| !c.is_whitespace() && *c != '\u{3000}')
+                                    .collect::<String>()
+                            };
+                            let sp_s = norm(&s.speaker);
+                            let sp_t = norm(&s.speaker_hant);
+                            if sp_s != norm(hans) && sp_t != norm(hant) {
                                 self.vmc.dialogue.portrait_id = 0;
                             }
                         }
