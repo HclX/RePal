@@ -136,6 +136,7 @@ pub(super) fn draw_item_grid(
         .map(|(&id, &q)| (id, q))
         .collect();
 
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
     // Top crimson-gold brocade box: 3 columns for CJK, 2 columns for English so long item names never clip
     draw_pal_box(fb, cache, 2, 0, 6, 17, 1, s, hd);
     if items.is_empty() {
@@ -151,8 +152,14 @@ pub(super) fn draw_item_grid(
     } else {
         let cols = if ui.lang.is_en() { 2usize } else { 3usize };
         let per_page = cols * 6;
-        let col_w = if ui.lang.is_en() { 146 } else { 99 };
-        let font_px = if ui.lang.is_en() { (9 * s) as u16 } else { (10 * s) as u16 };
+        let col_w = if ui.lang.is_en() { 146 } else if classic_wor16 { 100 } else { 99 };
+        let font_px = if classic_wor16 && !ui.lang.is_en() {
+            16u16
+        } else if ui.lang.is_en() {
+            (9 * s) as u16
+        } else {
+            (10 * s) as u16
+        };
         let num_dx = if ui.lang.is_en() { 126 } else { 80 };
         let page_start = (ui.grid_cursor / per_page) * per_page;
         for slot in 0..per_page {
@@ -162,20 +169,38 @@ pub(super) fn draw_item_grid(
             };
             let col = (slot % cols) as i32;
             let row = (slot / cols) as i32;
-            let cx = 14 + col * col_w;
-            let cy = 13 + row * 19;
+            let cx = if classic_wor16 { 15 + col * col_w } else { 14 + col * col_w };
+            let cy = if classic_wor16 { 12 + row * 18 } else { 13 + row * 19 };
             let sel = idx == ui.grid_cursor;
             let name = ui.catalog.item_name(item_id);
+            let item_color = if sel {
+                if classic_wor16 {
+                    Color([228, 192, 92, 255])
+                } else {
+                    Color::GOLD_HI
+                }
+            } else if classic_wor16 {
+                Color([196, 184, 172, 255])
+            } else {
+                Color::PAPER_TEXT
+            };
             fonts.draw_text_outlined(
                 fb,
                 cx * s,
                 cy * s,
                 &name,
                 font_px,
-                if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
+                item_color,
                 Color::BLACK,
             );
-            draw_pal_number(fb, cache, qty as u32, 2, cx + num_dx, cy + 3, NumColor::Cyan, true, s, hd);
+            // SDLPAL `itemmenu.c:211`: only display amount when qty > 1.
+            if !classic_wor16 || qty > 1 {
+                let ny = if classic_wor16 { cy + 5 } else { cy + 3 };
+                draw_pal_number(fb, cache, qty as u32, 2, cx + num_dx, ny, NumColor::Cyan, true, s, hd);
+            }
+            if classic_wor16 && sel {
+                blit_atlas_frame(fb, cache, "ui", "spriteui", 68, cx + 25, cy + 10, 1, false);
+            }
             ui.hit_rects.push(HitRect {
                 x: cx - 2,
                 y: cy - 2,
@@ -202,36 +227,44 @@ pub(super) fn draw_item_grid(
 
     // Authentic 1995 SDLPAL borderless bottom-left `SPRITENUM_ITEMBOX` (frame 70, 64x64) +
     // heavy-outlined 2-line description floating directly over the live scene (no dark band).
-    if blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_ITEMBOX, 5 * s, 134 * s, s, hd).is_none() {
-        fb.draw_bevel_box(5 * s, 134 * s, 64 * s, 64 * s, s.max(1));
+    let (ibx, iby) = if classic_wor16 { (0, 140) } else { (5, 134) };
+    if blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_ITEMBOX, ibx * s, iby * s, s, hd).is_none() {
+        fb.draw_bevel_box(ibx * s, iby * s, 64 * s, 64 * s, s.max(1));
     }
     if let Some(&(item_id, qty)) = items.get(ui.grid_cursor) {
-        blit_atlas_frame_fit(
-            fb,
-            cache,
-            "ui",
-            "ball",
-            ui.catalog.item_icon(item_id),
-            13 * s,
-            142 * s,
-            48 * s,
-            48 * s,
-            hd,
-        );
-        let title = format!("{}  ×{}", ui.catalog.item_name(item_id), qty);
-        fonts.draw_text_outlined(fb, 76 * s, 152 * s, &title, (11 * s) as u16, Color::GOLD_HI, Color::BLACK);
-        if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
-            let wrapped = fonts.wrap_text(desc, (9 * s) as u16, 234 * s);
-            for (li, line) in wrapped.iter().take(2).enumerate() {
-                fonts.draw_text_outlined(
-                    fb,
-                    76 * s,
-                    (168 + (li as i32) * 12) * s,
-                    line,
-                    (9 * s) as u16,
-                    Color::PAPER_TEXT,
-                    Color::BLACK,
-                );
+        if classic_wor16 {
+            blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), ibx + 8, iby + 7, 1, false);
+            if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
+                fonts.draw_text_outlined(fb, 75, 150, desc, 16, Color([240, 236, 92, 255]), Color::BLACK);
+            }
+        } else {
+            blit_atlas_frame_fit(
+                fb,
+                cache,
+                "ui",
+                "ball",
+                ui.catalog.item_icon(item_id),
+                13 * s,
+                142 * s,
+                48 * s,
+                48 * s,
+                hd,
+            );
+            let title = format!("{}  ×{}", ui.catalog.item_name(item_id), qty);
+            fonts.draw_text_outlined(fb, 76 * s, 152 * s, &title, (11 * s) as u16, Color::GOLD_HI, Color::BLACK);
+            if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
+                let wrapped = fonts.wrap_text(desc, (9 * s) as u16, 234 * s);
+                for (li, line) in wrapped.iter().take(2).enumerate() {
+                    fonts.draw_text_outlined(
+                        fb,
+                        76 * s,
+                        (168 + (li as i32) * 12) * s,
+                        line,
+                        (9 * s) as u16,
+                        Color::PAPER_TEXT,
+                        Color::BLACK,
+                    );
+                }
             }
         }
     }
