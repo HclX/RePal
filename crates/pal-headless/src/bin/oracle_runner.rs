@@ -149,41 +149,94 @@ fn dump_snapshot(app: &mut HeadlessApp, out_dir: &Path, label: &str, virtual_ms:
     }
 
     let st = &app.rt.state;
-    let (vp_x, vp_y) = app
+    // During a deferred `0x0059` scene change fade-out (`pending_load_scene`), `app.rt.state` is
+    // intentionally frozen on the OLD scene for rendering, whereas SDLPAL already updated
+    // `gpGlobals->wNumScene`, `gpGlobals->viewport`, and `gpGlobals->rgParty`.
+    let pending_scene_game = app
         .rt
-        .world
-        .cam_override
-        .unwrap_or_else(|| (st.party.first().map(|p| p.x - 160).unwrap_or(0), st.party.first().map(|p| p.y - 112).unwrap_or(0)));
-    let party_dir = st.party.first().map(|p| p.dir).unwrap_or(0);
-
-    let party_json: Vec<_> = st
-        .party
-        .iter()
-        .map(|pm| {
-            let role = &st.roles[(pm.role_id as usize).min(st.roles.len().saturating_sub(1))];
-            let sx = pm.x - vp_x;
-            let sy = pm.y - vp_y;
-            json!({
-                "role_id": pm.role_id,
-                "x": sx,
-                "y": sy,
-                "world_x": pm.x,
-                "world_y": pm.y,
-                "frame": pm.frame,
-                "hp": role.hp,
-                "max_hp": role.max_hp,
-                "mp": role.mp,
-                "max_mp": role.max_mp,
-                "level": role.level,
-                "exp": role.exp,
-                "attack": role.stats[0],
-                "magic": role.stats[1],
-                "defense": role.stats[2],
-                "dexterity": role.stats[3],
-                "flee": role.stats[4],
+        .game
+        .as_ref()
+        .filter(|g| g.vmc.pending_load_scene.is_some());
+    let (vp_x, vp_y) = if let Some(g) = pending_scene_game {
+        g.world
+            .view
+            .cam_override
+            .unwrap_or_else(|| {
+                let l = g.world.leader();
+                (l.x - 160, l.y - 112)
             })
+    } else {
+        app.rt.world.cam_override.unwrap_or_else(|| {
+            (
+                st.party.first().map(|p| p.x - 160).unwrap_or(0),
+                st.party.first().map(|p| p.y - 112).unwrap_or(0),
+            )
         })
-        .collect();
+    };
+    let party_dir = if let Some(g) = pending_scene_game {
+        g.world.leader().dir
+    } else {
+        st.party.first().map(|p| p.dir).unwrap_or(0)
+    };
+
+    let party_json: Vec<_> = if let Some(g) = pending_scene_game {
+        g.world
+            .party
+            .iter()
+            .map(|pm| {
+                let role = &g.world.roles[(pm.role_id as usize).min(g.world.roles.len().saturating_sub(1))];
+                let sx = pm.x - vp_x;
+                let sy = pm.y - vp_y;
+                json!({
+                    "role_id": pm.role_id,
+                    "x": sx,
+                    "y": sy,
+                    "world_x": pm.x,
+                    "world_y": pm.y,
+                    "frame": pm.frame,
+                    "hp": role.hp,
+                    "max_hp": role.max_hp,
+                    "mp": role.mp,
+                    "max_mp": role.max_mp,
+                    "level": role.level,
+                    "exp": role.exp,
+                    "attack": role.stats[0],
+                    "magic": role.stats[1],
+                    "defense": role.stats[2],
+                    "dexterity": role.stats[3],
+                    "flee": role.stats[4],
+                })
+            })
+            .collect()
+    } else {
+        st.party
+            .iter()
+            .map(|pm| {
+                let role = &st.roles[(pm.role_id as usize).min(st.roles.len().saturating_sub(1))];
+                let sx = pm.x - vp_x;
+                let sy = pm.y - vp_y;
+                json!({
+                    "role_id": pm.role_id,
+                    "x": sx,
+                    "y": sy,
+                    "world_x": pm.x,
+                    "world_y": pm.y,
+                    "frame": pm.frame,
+                    "hp": role.hp,
+                    "max_hp": role.max_hp,
+                    "mp": role.mp,
+                    "max_mp": role.max_mp,
+                    "level": role.level,
+                    "exp": role.exp,
+                    "attack": role.stats[0],
+                    "magic": role.stats[1],
+                    "defense": role.stats[2],
+                    "dexterity": role.stats[3],
+                    "flee": role.stats[4],
+                })
+            })
+            .collect()
+    };
 
     let inv_json: Vec<_> = st
         .inventory
