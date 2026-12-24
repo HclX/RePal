@@ -68,6 +68,9 @@ pub struct PalRuntime {
     wave_phase_ticks: u64,
     /// Sub-frame 50 Hz tick accumulator for `PAL_MakeScene()` running at 10 Hz inside `ItemGrid` / `MagicGrid`.
     wave_menu_sub_ticks: u8,
+    /// Pending SDLPAL `PAL_CLASSIC` round-wide hotkey (`fight.c:1772-1800`: `F`/`R`/`Q`) to apply
+    /// to all remaining heroes awaiting commands in the current round.
+    classic_battle_round_key: Option<UiKey>,
     /// Deterministic 64-bit key of the battle HUD last rasterized into `compositor.ui_layer`.
     last_battle_hud_key: Option<u64>,
     /// Scene ID when the current AI thought was set, so scene transitions clear only older thoughts.
@@ -121,6 +124,7 @@ impl PalRuntime {
             last_render_key: None,
             wave_phase_ticks: 0,
             wave_menu_sub_ticks: 0,
+            classic_battle_round_key: None,
             last_battle_hud_key: None,
             ai_thought_scene_id: None,
             ai_thought_gen: 0,
@@ -602,6 +606,25 @@ impl PalRuntime {
             }
         }
         self.route_cmds();
+        // Authentic SDLPAL `PAL_CLASSIC` `fight.c:1772-1800`: propagate `F`/`R`/`Q` to every
+        // remaining hero awaiting a command in the same round, then clear once execution begins.
+        if let Some(rk) = self.classic_battle_round_key {
+            self.flush_projection();
+            let selecting = self
+                .game
+                .as_ref()
+                .is_some_and(|g| g.battle_selecting_actions());
+            if !self.world.battle.active || !selecting {
+                self.classic_battle_round_key = None;
+            } else if self.world.battle.prompting
+                && matches!(self.ui.view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
+            {
+                let next_action = self.ui.on_key(rk, &self.state, Some(&mut self.world.battle));
+                if next_action == UiAction::None || !self.consume_ui_action(&next_action) {
+                    self.classic_battle_round_key = None;
+                }
+            }
+        }
         self.render_dirty = true;
     }
 
@@ -658,6 +681,15 @@ impl PalRuntime {
         }
         self.compositor.mark_ui_dirty();
         if self.active() && self.consume_ui_action(&action) {
+            // Authentic SDLPAL `PAL_CLASSIC` `fight.c:1772-1800`: `F` (Force), `R` (Repeat),
+            // and `Q` (Flee) from `CommandWheel` apply to all remaining heroes in the round.
+            if self.ui.classic_strict
+                && self.world.battle.active
+                && matches!(prev_view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
+                && matches!(key, UiKey::BattleForce | UiKey::BattleRepeat | UiKey::BattleFlee)
+            {
+                self.classic_battle_round_key = Some(key);
+            }
             return None;
         }
         if action == UiAction::None {

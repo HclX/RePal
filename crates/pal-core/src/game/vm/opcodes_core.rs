@@ -342,9 +342,9 @@ impl Game {
                 // Authentic SDLPAL 0x006E (`script.c:2091-2113`): unconditionally set `wLayer` from
                 // operand 2 and preserve party facing direction while stepping by `(dx, dy)`.
                 self.world.party_layer = ins.s16(2);
-                self.party_walk_step_frame = Some(self.auto_frame_num);
                 let (dx, dy) = (ins.s16(0), ins.s16(1));
                 if dx != 0 || dy != 0 {
+                    self.party_walk_step_frame = Some(self.auto_frame_num);
                     let lead = self.world.leader().clone();
                     let (nx, ny) = (lead.x + dx, lead.y + dy);
                     let grid = &self.grid;

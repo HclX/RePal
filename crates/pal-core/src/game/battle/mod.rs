@@ -745,6 +745,13 @@ impl Game {
         }
     }
 
+    /// True while the battle is in command selection (`PreTurn` / `Command`) for the current round.
+    pub fn battle_selecting_actions(&self) -> bool {
+        self.battle
+            .as_ref()
+            .is_some_and(|b| matches!(b.phase, Phase::PreTurn(_) | Phase::Command(_)))
+    }
+
     pub(crate) fn battle_victory_ack(&mut self) {
         if let Some(b) = &mut self.battle {
             b.victory_ack = true;
