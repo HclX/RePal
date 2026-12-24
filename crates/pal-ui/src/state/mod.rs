@@ -339,6 +339,10 @@ pub struct UiState {
     /// Authentic Classic `PAL_EndDialog()` leaves dismissed dialog pixels on `gpScreen`
     /// while a following `0x0050 PAL_FadeOut` scales the palette down to black.
     pub classic_fade_dialog: bool,
+    /// Temporary Classic strict override table mapping cleaned dialogue line text (from `M.MSG`)
+    /// to per-character typewriter delay in ms (`(nn * 10 / 7) * 8`, SDLPAL `text.c:1534-1540`).
+    /// Used until asset YAMLs preserve inline `$NN` codes (HclX/RePal_Assets#10).
+    pub classic_typewriter_delays: std::collections::HashMap<String, u32>,
     pub shop_items: Vec<ShopEntry>,
     pub save_slots: Vec<SaveSlotSummary>,
     pub save_tab: SaveTab,
@@ -465,6 +469,7 @@ impl UiState {
             dialog: DialogModel::default(),
             prev_dialog: None,
             classic_fade_dialog: false,
+            classic_typewriter_delays: std::collections::HashMap::new(),
             shop_items: Vec::new(),
             save_slots,
             save_tab: SaveTab::User,
@@ -561,7 +566,19 @@ impl UiState {
         d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
         let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
         let total_chars = page_text.chars().filter(|&c| c != '\n').count();
-        let delay_ms = 24u32;
+        let delay_ms = self
+            .classic_typewriter_delays
+            .get(page_text.trim())
+            .copied()
+            .or_else(|| {
+                // Fallback match when the cleaned line is a prefix of a multi-line page.
+                self.classic_typewriter_delays
+                    .iter()
+                    .find(|(k, _)| !k.is_empty() && page_text.contains(k.as_str()))
+                    .map(|(_, &v)| v)
+            })
+            .unwrap_or(24u32)
+            .max(1);
         if d.classic_typewriter_chars.is_some() {
             let shown = (d.classic_typewriter_ms / delay_ms) as usize;
             if shown < total_chars {
