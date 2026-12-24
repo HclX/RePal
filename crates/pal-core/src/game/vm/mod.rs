@@ -561,8 +561,14 @@ impl Game {
         self.world.view.cam_override = None;
         self.emit(HostCmd::HideDialogue);
         self.sync_obstacles(0);
+        if matches!(t.kind, FgKind::SceneEnter(_)) || matches!(t.phase, Phase::SceneEnter) {
+            self.world.view.fade_alpha = 0.0;
+            // SDLPAL `game.c:85` / `scene.c:509-514`: run `PAL_StartFrame()` immediately
+            // after `SceneEnter` / `PAL_FadeIn` finishes.
+            self.auto_cd = 0;
+        }
         match t.kind {
-            FgKind::SceneEnter(_) => self.world.view.fade_alpha = 0.0,
+            FgKind::SceneEnter(_) => {}
             FgKind::UseItem(item) => {
                 let ok = t.result && !self.vmc.item_script_failed;
                 self.vmc.using_item = false;
