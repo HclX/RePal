@@ -571,11 +571,10 @@ impl UiState {
             .get(page_text.trim())
             .copied()
             .or_else(|| {
-                // Fallback match when the cleaned line is a prefix of a multi-line page.
-                self.classic_typewriter_delays
-                    .iter()
-                    .find(|(k, _)| !k.is_empty() && page_text.contains(k.as_str()))
-                    .map(|(_, &v)| v)
+                // Match an exact line within a multi-line page (never a substring inside another line).
+                page_text
+                    .lines()
+                    .find_map(|line| self.classic_typewriter_delays.get(line.trim()).copied())
             })
             .unwrap_or(24u32)
             .max(1);
