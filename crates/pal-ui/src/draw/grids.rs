@@ -47,7 +47,7 @@ pub(super) fn draw_magic_grid(
             };
             fonts.draw_text_outlined(fb, cx, cy, &mname, 16, color, Color::BLACK);
             if sel {
-                blit_atlas_frame(fb, cache, "ui", "spriteui", 68, cx + 25, cy + 10, 1, false);
+                blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_CURSOR_DOWN, cx + 25, cy + 10, 1, false);
             }
             ui.hit_rects.push(HitRect {
                 x: cx - 2,
@@ -268,7 +268,7 @@ pub(super) fn draw_item_grid(
                 draw_pal_number(fb, cache, qty as u32, 2, cx + num_dx, ny, NumColor::Cyan, true, s, hd);
             }
             if classic_wor16 && sel {
-                blit_atlas_frame(fb, cache, "ui", "spriteui", 68, cx + 25, cy + 10, 1, false);
+                blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_CURSOR_DOWN, cx + 25, cy + 10, 1, false);
             }
             ui.hit_rects.push(HitRect {
                 x: cx - 2,
