@@ -982,7 +982,18 @@ pub(crate) fn render_world_with_scratch(
     hd: bool,
     ground_backup: &mut Vec<u8>,
 ) {
-    fb.clear(Color::BLACK);
+    // Authentic SDLPAL `PAL_MakeScene`: when overwriting the screen with a loaded Classic GOP
+    // field map (and not mid-crossfade), skip clearing to black so prior pixels remain inside
+    // 1px transparent GOP diamond corner seams such as `GOP.MKF[196]` frame 3 `(31, 7)`.
+    let keep_classic_field_bg = !hd
+        && world.active_rng.is_none()
+        && world.fbp_override.is_none()
+        && !world.battle.active
+        && world.crossfade_alpha <= 0.001
+        && cache.get_map(&map_bin_key(field_map_id(state, world))).is_some();
+    if !keep_classic_field_bg {
+        fb.clear(Color::BLACK);
+    }
 
     if let Some((rng_id, frame_idx)) = world.active_rng {
         blit_rng_fullscreen(fb, cache, rng_id, frame_idx, hd);
