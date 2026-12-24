@@ -281,6 +281,8 @@ pub struct UiState {
     pub role_cursor: usize,
     pub active_role_idx: usize,
     pub item_sub_cursor: usize,
+    /// True when field `ItemGrid` was opened via `W` (`PAL_GameEquipItem` / `kItemFlagEquipable`).
+    pub item_grid_equip_mode: bool,
     pub sys_sub_cursor: usize,
     pub remake_sub_cursor: usize,
     pub grid_cursor: usize,
@@ -412,6 +414,7 @@ impl UiState {
             role_cursor: 0,
             active_role_idx: 0,
             item_sub_cursor: 0,
+            item_grid_equip_mode: false,
             sys_sub_cursor: 0,
             remake_sub_cursor: 0,
             grid_cursor: 0,

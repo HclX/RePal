@@ -27,20 +27,17 @@ impl UiState {
                     // Authentic SDLPAL field hotkeys (`play.c:558-585`): E=UseItem, W=Equip, F=Magic, S=Status.
                     UiKey::BattleUseItem => {
                         self.opened_via_hotkey = true;
+                        self.item_grid_equip_mode = false;
                         self.grid_cursor = 0;
                         self.item_sub_cursor = 0;
                         self.view = UiView::ItemGrid;
                     }
                     UiKey::BattleThrowItem => {
                         self.opened_via_hotkey = true;
-                        self.equip_slot_cursor = 0;
-                        if state.party.len() > 1 {
-                            self.role_cursor = 0;
-                            self.view = UiView::RoleSelect(RoleSelectTarget::Equip);
-                        } else {
-                            self.active_role_idx = 0;
-                            self.view = UiView::EquipFbp001;
-                        }
+                        self.item_grid_equip_mode = true;
+                        self.grid_cursor = 0;
+                        self.item_sub_cursor = 1;
+                        self.view = UiView::ItemGrid;
                     }
                     UiKey::BattleForce => {
                         self.opened_via_hotkey = true;
@@ -312,6 +309,7 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
+                        self.item_grid_equip_mode = false;
                         if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
@@ -415,6 +413,7 @@ impl UiState {
                 let page_jump = cols * 7; // Authentic SDLPAL 7-row PgUp/PgDn paging (#274)
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
+                        self.item_grid_equip_mode = false;
                         if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;

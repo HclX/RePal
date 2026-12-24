@@ -270,7 +270,7 @@ pub(super) fn draw_role_select(
             let c = if role.hp == 0 {
                 Color([164, 40, 32, 255])
             } else if sel {
-                Color([252, 200, 112, 255])
+                Color([240, 216, 104, 255])
             } else {
                 Color([196, 184, 172, 255])
             };
