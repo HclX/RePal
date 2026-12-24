@@ -648,9 +648,10 @@ impl PalRuntime {
             }
         }
         self.apply_internal_ui_action(&action);
-        if exited_wave_menu {
-            // `itemmenu.c:442` / `magicmenu.c:480` wait one `FRAME_TIME` (100 ms) before returning
-            // to `PAL_GameMain()`, unlike `PAL_ReadMenu` (`RootMenu`/`Status`).
+        // Authentic SDLPAL `itemmenu.c:432-445` vs `magicmenu.c:464-467`:
+        // `PAL_ItemSelectMenu` checks `w != 0xFFFF` *after* waiting one `FRAME_TIME` (100 ms),
+        // whereas `PAL_MagicSelectionMenu` returns immediately before the wait loop.
+        if matches!(prev_view, UiView::ItemGrid) && matches!(self.ui.view, UiView::None) {
             if let Some(g) = self.game.as_mut() {
                 g.set_auto_cd(pal_core::game::AUTO_TICKS + 1);
             }
