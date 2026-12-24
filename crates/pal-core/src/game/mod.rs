@@ -866,6 +866,9 @@ impl Game {
             DebugAction::Tp { scene_id, coords } => {
                 self.in_title = false;
                 self.abort_foreground();
+                if let Some(prev) = self.battle.as_ref().map(|b| b.prev_screen_wave) {
+                    self.world.screen_wave = prev;
+                }
                 self.battle = None;
                 self.enter_scene(*scene_id, false);
                 if let Some((x, y)) = *coords {
@@ -949,6 +952,9 @@ impl Game {
         self.suppressed.clear();
         self.npc_walks.clear();
         self.pending_manual_split = false;
+        if let Some(prev) = self.battle.as_ref().map(|b| b.prev_screen_wave) {
+            self.world.screen_wave = prev;
+        }
         self.battle = None;
     }
 

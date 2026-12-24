@@ -61,6 +61,8 @@ pub struct PalRuntime {
     pub render_dirty: bool,
     /// Inputs of the last rendered frame, for [`PalRuntime::frame_unchanged`].
     last_render_key: Option<Box<RenderKey>>,
+    /// 50 Hz ticks elapsed while `screen_wave` is active (models SDLPAL `static int index` in `scene.c:385`).
+    wave_phase_ticks: u64,
     /// Deterministic 64-bit key of the battle HUD last rasterized into `compositor.ui_layer`.
     last_battle_hud_key: Option<u64>,
     /// Scene ID when the current AI thought was set, so scene transitions clear only older thoughts.
@@ -110,6 +112,7 @@ impl PalRuntime {
             victory_open: false,
             render_dirty: false,
             last_render_key: None,
+            wave_phase_ticks: 0,
             last_battle_hud_key: None,
             ai_thought_scene_id: None,
             ai_thought_gen: 0,
@@ -527,6 +530,9 @@ impl PalRuntime {
         let Some(g) = self.game.as_mut() else { return };
         g.menu_open = is_menu_view(&self.ui.view);
         g.tick(&input);
+        if g.world.screen_wave > 0 && g.world.screen_wave < 256 && !g.menu_open {
+            self.wave_phase_ticks += 1;
+        }
         self.route_cmds();
         self.render_dirty = true;
     }
@@ -965,6 +971,7 @@ impl PalRuntime {
         wr.crossfade_seq = v.crossfade_seq;
         wr.night_palette = w.night_palette;
         wr.screen_wave = w.screen_wave.clamp(0, 255) as u16;
+        wr.wave_index = Some((self.wave_phase_ticks.saturating_sub(1) / 5) as usize % 32);
         wr.wave_amplitude = if w.screen_wave > 0 {
             (w.screen_wave as f32 * 1.8).min(16.0)
         } else {

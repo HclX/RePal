@@ -276,6 +276,8 @@ pub struct BattleCtx {
     pub magic_cast_anim: i32,
     pub base_magic_dmg_override: Option<i32>,
     pub fbp_id: i32,
+    /// Saved `world.screen_wave` before entering battle (`SDLPAL battle.c:1543,1839`).
+    pub prev_screen_wave: i32,
     pub active_hero: usize,
     pub float_texts: Vec<FloatText>,
     /// Bounded structured battle action/damage/heal/miss/steal feed for Text Mode (#219).
@@ -342,6 +344,7 @@ impl Default for BattleCtx {
             magic_cast_anim: 0,
             base_magic_dmg_override: None,
             fbp_id: 0,
+            prev_screen_wave: 0,
             active_hero: 0,
             float_texts: Vec::new(),
             feed: Vec::new(),
@@ -651,8 +654,15 @@ impl Game {
             .filter(|v: &Vec<(i32, u16)>| !v.is_empty())
             .unwrap_or_else(|| vec![(0, 1)]);
         let bf = self.data.battlefields.get(&(self.world.battlefield_id.max(0) as u16)).cloned();
+        let prev_screen_wave = self.world.screen_wave;
+        self.world.screen_wave = bf
+            .as_ref()
+            .and_then(|b| b.get("screen_wave"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
         let mut ctx = BattleCtx {
             fbp_id: bf.as_ref().and_then(|b| b.get("fbp_id")).and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            prev_screen_wave,
             active: true,
             can_flee,
             ..Default::default()

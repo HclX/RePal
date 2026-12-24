@@ -116,6 +116,8 @@ pub struct WorldRenderState {
     pub wave_amplitude: f32,
     /// Raw SDLPAL `wScreenWave` level (0..255) for exact `PAL_ApplyWave` parity (#116).
     pub screen_wave: u16,
+    /// Explicit SDLPAL `PAL_ApplyWave` `index % 32` when tracked by `PalRuntime` (`scene.c:385,455`).
+    pub wave_index: Option<usize>,
     /// Frame counter for wave animation & idle sprite bounce.
     pub frame_count: u64,
     /// Active scene event range `[ev_start, ev_end]` for `build_field_draw_list`.
@@ -141,6 +143,7 @@ impl Default for WorldRenderState {
             click_ripple: None,
             wave_amplitude: 0.0,
             screen_wave: 0,
+            wave_index: None,
             frame_count: 0,
             ev_start: 0,
             ev_end: 0,
@@ -994,8 +997,8 @@ pub(crate) fn render_world_with_scratch(
     }
 
     if world.battle.active {
-        render_battle(fb, cache, fonts, &world.battle, hd);
-        apply_post_fx(fb, world, hd);
+        render_battle_with_wave(fb, cache, fonts, &world.battle, Some(world), hd);
+        apply_tint_and_fade_fx(fb, world);
         return;
     }
 
@@ -1752,6 +1755,17 @@ pub fn render_battle(
     battle: &BattleVisuals,
     hd: bool,
 ) {
+    render_battle_with_wave(fb, cache, fonts, battle, None, hd);
+}
+
+fn render_battle_with_wave(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    battle: &BattleVisuals,
+    world: Option<&WorldRenderState>,
+    hd: bool,
+) {
     let scale = if hd { 4 } else { 1 };
     let (sh_x, sh_y) = (battle.shake_offset.0 * scale, battle.shake_offset.1 * scale);
     if !blit_fbp_fullscreen(fb, cache, battle.battlefield_fbp, hd) {
@@ -1764,6 +1778,10 @@ pub fn render_battle(
             Color::rgba(36, 48, 62, 255),
             Color::rgba(18, 22, 28, 255),
         );
+    }
+    // Authentic SDLPAL `battle.c:85`: wave only the battlefield FBP background, NOT enemies/heroes.
+    if let Some(w) = world {
+        apply_wave_fx(fb, w, hd);
     }
 
     // Subtle dramatic backdrop dimming during spell casting (authentic SDLPAL magic mood)
@@ -1968,7 +1986,9 @@ fn apply_wave_fx(fb: &mut Framebuffer, world: &WorldRenderState, hd: bool) {
         let scale = if hd { 4 } else { 1 };
         // SDLPAL `PAL_ApplyWave` (`scene.c:385,455`) uses `index` then post-increments once per
         // 100 ms frame (so Frame 6 renders with `index = 6`, not `7`, #114/#116).
-        let phase_index = (world.frame_count.saturating_sub(1) / 5) as usize % 32;
+        let phase_index = world
+            .wave_index
+            .unwrap_or_else(|| (world.frame_count.saturating_sub(1) / 5) as usize % 32);
         fb.apply_sdlpal_wave(world.screen_wave, phase_index, scale);
     } else if world.wave_amplitude > 0.01 {
         let scale = if hd { 4.0 } else { 1.0 };
