@@ -110,6 +110,9 @@ impl Game {
         for m in &mut self.world.party {
             m.frame = 0;
         }
+        // Authentic SDLPAL `PAL_UpdatePartyGestures(FALSE)` (`scene.c:779-780`):
+        // flip bit 1 so the next walk alternates which foot leads off.
+        self.world.party_step_phase = (self.world.party_step_phase & 2) ^ 2;
     }
 
     /// Authentic SDLPAL `play.c:120-148`: on touch trigger (`trigger_mode >= 4`), reset directional
