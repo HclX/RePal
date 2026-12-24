@@ -189,6 +189,20 @@ fn draw_pal_single_line_box(
     s: i32,
     hd: bool,
 ) -> (i32, i32) {
+    draw_pal_single_line_box_with_shadow(fb, cache, x, y, n_len, 6, s, hd)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pal_single_line_box_with_shadow(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    x: i32,
+    y: i32,
+    n_len: i32,
+    shadow_offset: i32,
+    s: i32,
+    hd: bool,
+) -> (i32, i32) {
     let l_sz = atlas_frame_size(cache, "ui", "spriteui", SPR_SINGLE_LEFT);
     let m_sz = atlas_frame_size(cache, "ui", "spriteui", SPR_SINGLE_MID);
     let r_sz = atlas_frame_size(cache, "ui", "spriteui", SPR_SINGLE_RIGHT);
@@ -198,16 +212,51 @@ fn draw_pal_single_line_box(
         return (w, 30);
     };
     let total_w = lw + mw * n_len.max(1) + rw;
-    // Pass 1: 6px shadow
-    let mut cx = x;
-    let sa = box_shadow_alpha(hd);
-    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, (cx + 6) * s, (y + 6) * s, s, hd, sa);
-    cx += lw;
-    for _ in 0..n_len.max(1) {
-        blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_MID, (cx + 6) * s, (y + 6) * s, s, hd, sa);
-        cx += mw;
+    // Pass 1: drop shadow (skipped when `shadow_offset == 0`, matching `g_TextLib.iDialogShadow`).
+    if shadow_offset != 0 {
+        let mut cx = x;
+        let sa = box_shadow_alpha(hd);
+        blit_atlas_frame_shadow(
+            fb,
+            cache,
+            "ui",
+            "spriteui",
+            SPR_SINGLE_LEFT,
+            (cx + shadow_offset) * s,
+            (y + shadow_offset) * s,
+            s,
+            hd,
+            sa,
+        );
+        cx += lw;
+        for _ in 0..n_len.max(1) {
+            blit_atlas_frame_shadow(
+                fb,
+                cache,
+                "ui",
+                "spriteui",
+                SPR_SINGLE_MID,
+                (cx + shadow_offset) * s,
+                (y + shadow_offset) * s,
+                s,
+                hd,
+                sa,
+            );
+            cx += mw;
+        }
+        blit_atlas_frame_shadow(
+            fb,
+            cache,
+            "ui",
+            "spriteui",
+            SPR_SINGLE_RIGHT,
+            (cx + shadow_offset) * s,
+            (y + shadow_offset) * s,
+            s,
+            hd,
+            sa,
+        );
     }
-    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_RIGHT, (cx + 6) * s, (y + 6) * s, s, hd, sa);
     // Pass 2: foreground
     let mut cx = x;
     blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, cx * s, y * s, s, hd);

@@ -174,7 +174,8 @@ pub(super) fn draw_dialog(
             let n_len = ((len + 1) / 2).max(1);
             let bx = 160 - len * 4;
             let by = 40;
-            draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
+            // Follow SDLPAL `text.c:1687`: `g_TextLib.iDialogShadow` is 0 in 1995 DOS PAL1.
+            draw_pal_single_line_box_with_shadow(fb, cache, bx, by, n_len, 0, s, hd);
             let tx = bx + 8 + ((len & 1) << 2);
             let ty = by + 10;
             fonts.draw_text(fb, tx, ty, trimmed_all, 16, Color::BLACK);
