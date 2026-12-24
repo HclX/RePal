@@ -68,8 +68,32 @@ def clean_dialogue_text(raw_msg: str) -> tuple[str, dict]:
     if m_icon:
         meta["icon"] = int(m_icon.group(1))
         s = re.sub(r"\?*\([0-9]+\)", "", s)
+    # Preserve speed/delay control codes `$nn` (SDLPAL text.c:1534-1540) and
+    # auto-wait codes `~nn` (SDLPAL text.c:1542-1554) in metadata before stripping.
+    delay_codes: list[dict[str, int]] = []
+    auto_waits: list[int] = []
+    clean_parts: list[str] = []
+    pos = 0
+    vis_offset = 0
+    for m in re.finditer(r"([\$~])([0-9]+)", s):
+        chunk = s[pos : m.start()]
+        clean_parts.append(chunk)
+        # Approximate visible glyph offset after stripping standalone color toggles.
+        vis_offset += len(chunk.replace("'", "").replace('"', ""))
+        kind, num_s = m.group(1), m.group(2)
+        val = int(num_s)
+        if kind == "$":
+            delay_codes.append({"offset": vis_offset, "value": val})
+        else:
+            auto_waits.append(val)
+        pos = m.end()
+    clean_parts.append(s[pos:])
+    if delay_codes:
+        meta["typewriter_delay"] = delay_codes
+    if auto_waits:
+        meta["auto_wait"] = auto_waits[-1]
     # Strip speed/delay control codes `$nn` and `~nn`
-    s = re.sub(r"[\$~][0-9]*", "", s)
+    s = re.sub(r"[\$~][0-9]*", "", "".join(clean_parts))
     # Remove standalone quote color toggles `'` `"` `-` used as PAL inline color switches,
     # converting paired `'word'` into Chinese corner brackets 「word」 for clean modern typography!
     s = re.sub(r"'([^']+)'", r"「\1」", s)

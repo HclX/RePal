@@ -941,6 +941,8 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
                     hans_lines: list[str] = []
                     hant_lines: list[str] = []
                     msg_ids: list[int] = []
+                    say_delays: list[dict[str, int]] = []
+                    say_auto_wait: int | None = None
                     speaker_hans = ""
                     speaker_hant = ""
                     while pc < b_end and raw_ins[pc][0] == 0xFFFF:
@@ -948,6 +950,16 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
                         msg_ids.append(mid)
                         lhans = msgs_hans[mid] if mid < len(msgs_hans) else ""
                         lhant = msgs_hant[mid] if mid < len(msgs_hant) else ""
+                        lmeta = msgs_meta[mid] if mid < len(msgs_meta) else {}
+                        if lmeta.get("typewriter_delay"):
+                            say_delays.append(
+                                {
+                                    "msg_id": mid,
+                                    "codes": lmeta["typewriter_delay"],
+                                }
+                            )
+                        if "auto_wait" in lmeta:
+                            say_auto_wait = int(lmeta["auto_wait"])
                         if not hans_lines and not speaker_hans and lhans.endswith("：") and len(lhans) <= 10:
                             speaker_hans = lhans[:-1]
                             speaker_hant = lhant[:-1] if lhant.endswith("：") else lhant
@@ -968,6 +980,10 @@ def decompile_all_to_yaml(raw_dir: Path, data_out_dir: Path, mods_out_dir: Path)
                         LiteralStr(joined_hant) if "\n" in joined_hant else joined_hant
                     )
                     say_step["msg_ids"] = msg_ids
+                    if say_delays:
+                        say_step["typewriter_delay"] = say_delays
+                    if say_auto_wait is not None:
+                        say_step["auto_wait"] = say_auto_wait
                     steps.append(say_step)
                 else:
                     steps.append(format_step(pc, op, p1, p2, p3))
