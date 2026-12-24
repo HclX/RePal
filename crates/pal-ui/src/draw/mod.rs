@@ -588,7 +588,11 @@ pub fn draw_ui(
     let hide_classic_menu_toast = ui.classic_strict
         && matches!(
             ui.view,
-            UiView::MagicGrid | UiView::ItemGrid | UiView::EquipFbp001
+            UiView::MagicGrid
+                | UiView::ItemGrid
+                | UiView::EquipFbp001
+                | UiView::FieldMagicTarget { .. }
+                | UiView::FieldItemTarget { .. }
         );
     if !hide_classic_menu_toast {
       if let Some(toast) = ui.toast_text.clone() {

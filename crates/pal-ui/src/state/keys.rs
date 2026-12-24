@@ -522,7 +522,7 @@ impl UiState {
                             let usable = self.catalog.item_usable.get(&item_id).copied().unwrap_or(false);
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
-                            if usable && consumable && !target_all && state.party.len() > 1 {
+                            if usable && consumable && !target_all && (self.classic_strict || state.party.len() > 1) {
                                 let target_idx = self.active_role_idx.min(state.party.len() - 1);
                                 self.view = UiView::FieldItemTarget { item_id, target_idx };
                                 UiAction::None
@@ -646,7 +646,7 @@ impl UiState {
                             let target_all = self.catalog.magic_target_all.get(&magic_id).copied().unwrap_or(false);
                             let mp_cost = self.catalog.magic_mp_cost.get(&magic_id).copied().unwrap_or(0);
                             if !target_all
-                                && state.party.len() > 1
+                                && (self.classic_strict || state.party.len() > 1)
                                 && state.roles[role_id].mp >= mp_cost
                             {
                                 // Default to lowest-HP% living party member (or active caster if all full HP).
