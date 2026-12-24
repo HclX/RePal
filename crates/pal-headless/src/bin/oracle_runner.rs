@@ -341,6 +341,10 @@ fn main() {
     while virtual_ms <= script.max_ms {
         let mut interact = false;
         let mut pending_captures = Vec::new();
+        // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
+        // are processed AFTER `PAL_GameUpdate(TRUE)` (auto-scripts + proximity triggers) runs
+        // for the current frame, not before.
+        let mut pending_field_menu_keys = Vec::new();
         for ev in &mut script.events {
             if !ev.fired && virtual_ms >= ev.at_ms {
                 ev.fired = true;
@@ -351,9 +355,13 @@ fn main() {
                             k.as_str(),
                             "menu" | "alt" | "escape" | "esc" | "e" | "w" | "f" | "s"
                         );
-                        if modal_open || is_menu_or_cancel || app.rt.world.battle.active {
+                        if modal_open || app.rt.world.battle.active {
                             if let Some(uk) = ui_key_for_name(k) {
                                 let _ = app.press_key(uk);
+                            }
+                        } else if is_menu_or_cancel {
+                            if let Some(uk) = ui_key_for_name(k) {
+                                pending_field_menu_keys.push(uk);
                             }
                         } else {
                             if let Some(d) = dir_for_key(k) {
@@ -400,6 +408,11 @@ fn main() {
                 steer: None,
             });
             tick_idx += 1;
+        }
+        for uk in pending_field_menu_keys {
+            if !app.rt.world.battle.active {
+                let _ = app.press_key(uk);
+            }
         }
         virtual_ms = virtual_ms.saturating_add(20);
     }
