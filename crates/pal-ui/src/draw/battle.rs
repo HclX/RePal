@@ -284,14 +284,15 @@ pub(super) fn draw_battle_hud(
                 let ry = (if classic { 32 } else { 33 }) + (i as i32) * 18;
                 let sel = ui.battle_misc_cursor == i;
                 if classic {
-                    // SDLPAL `uibattle.c:371-375`: `PAL_XY(16, 32 + i * 18)`.
+                    // SDLPAL `uibattle.c:371-375`: `PAL_XY(16, 32 + i * 18)`, `MENUITEM_COLOR = 0x4F`.
+                    let unsel_col = Color::rgba(196, 184, 172, 255);
                     fonts.draw_text_outlined(
                         fb,
                         16 * s,
                         ry * s,
                         label,
                         font_px,
-                        if sel { sel_col } else { Color::PAPER_TEXT },
+                        if sel { sel_col } else { unsel_col },
                         Color::BLACK,
                     );
                 } else {
