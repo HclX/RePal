@@ -153,7 +153,8 @@ pub(super) fn draw_battle_hud(
         if selected {
             blit_atlas_frame(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd);
         } else if valid {
-            blit_atlas_frame_mono(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, [132, 132, 140]);
+            let tint = if !hd { [170, 170, 170] } else { [132, 132, 140] };
+            blit_atlas_frame_mono(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, tint);
         } else {
             blit_atlas_frame_mono(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, [128, 44, 44]);
         }
@@ -176,14 +177,19 @@ pub(super) fn draw_battle_hud(
 
     // 2. Active hero indicator arrow above hero sprite
     if let Some(hero) = b.heroes.get(b.active_hero) {
+        let (ax, ay) = if !hd {
+            (hero.x - 8, (hero.y - 74).max(8))
+        } else {
+            (hero.x - 4, (hero.y - 68).max(8))
+        };
         blit_atlas_frame(
             fb,
             cache,
             "ui",
             "spriteui",
             SPR_CURSOR_DOWN,
-            (hero.x - 4) * s,
-            (hero.y - 68).max(8) * s,
+            ax * s,
+            ay * s,
             s,
             hd,
         );
