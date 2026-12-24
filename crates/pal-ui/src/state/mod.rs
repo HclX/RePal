@@ -636,27 +636,7 @@ impl UiState {
         if new_is_notice {
             self.prev_dialog = None;
         } else if self.view == UiView::Dialog && self.dialog.at_top != at_top {
-            let prev_trimmed = self.dialog.text.trim();
-            let prev_unnamed = self.dialog.speaker.is_empty() && self.dialog.portrait_rgm.is_none();
-            let prev_is_notice = prev_unnamed
-                && !prev_trimmed.contains('\n')
-                && prev_trimmed.chars().count() <= 26
-                && crate::draw::is_system_notice_text(prev_trimmed, true);
-            if !prev_trimmed.is_empty() && !prev_is_notice {
-                let page_text = self
-                    .dialog
-                    .pages
-                    .get(self.dialog.page)
-                    .map(|s| s.as_str())
-                    .unwrap_or(prev_trimmed);
-                let lines: Vec<String> = page_text.lines().map(String::from).collect();
-                self.prev_dialog = Some(PrevDialogSnapshot {
-                    speaker: self.dialog.speaker.clone(),
-                    lines,
-                    portrait_rgm: self.dialog.portrait_rgm,
-                    at_top: self.dialog.at_top,
-                });
-            }
+            self.snapshot_prev_dialog();
         } else if self.prev_dialog.as_ref().is_some_and(|p| p.at_top == at_top) {
             self.prev_dialog = None;
         }
@@ -678,6 +658,30 @@ impl UiState {
             classic_wait_phase: None,
         };
         self.set_view(UiView::Dialog);
+    }
+
+    pub fn snapshot_prev_dialog(&mut self) {
+        let prev_trimmed = self.dialog.text.trim();
+        let prev_unnamed = self.dialog.speaker.is_empty() && self.dialog.portrait_rgm.is_none();
+        let prev_is_notice = prev_unnamed
+            && !prev_trimmed.contains('\n')
+            && prev_trimmed.chars().count() <= 26
+            && crate::draw::is_system_notice_text(prev_trimmed, true);
+        if !prev_trimmed.is_empty() && !prev_is_notice {
+            let page_text = self
+                .dialog
+                .pages
+                .get(self.dialog.page)
+                .map(|s| s.as_str())
+                .unwrap_or(prev_trimmed);
+            let lines: Vec<String> = page_text.lines().map(String::from).collect();
+            self.prev_dialog = Some(PrevDialogSnapshot {
+                speaker: self.dialog.speaker.clone(),
+                lines,
+                portrait_rgm: self.dialog.portrait_rgm,
+                at_top: self.dialog.at_top,
+            });
+        }
     }
 
     /// Deterministically compute `dialog.total_pages` and `dialog.pages` using the exact same

@@ -219,6 +219,9 @@ impl UiState {
                         _ => UiAction::None,
                     }
                 } else if matches!(key, UiKey::Confirm | UiKey::Cancel) || self.classic_strict {
+                    if self.classic_strict {
+                        self.snapshot_prev_dialog();
+                    }
                     self.view = UiView::None;
                     UiAction::DialogAdvance
                 } else {

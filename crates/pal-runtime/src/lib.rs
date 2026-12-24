@@ -905,10 +905,20 @@ impl PalRuntime {
             UiAction::DialogAdvance => {
                 if std::mem::take(&mut self.victory_open) {
                     g.reply(HostReply::ModalDone);
+                    if matches!(self.ui.view, UiView::Dialog) {
+                        self.ui.set_view(UiView::None);
+                    }
                 } else if matches!(g.waiting_on(), Some(Wait::Dialogue)) {
                     g.reply(HostReply::DialogueDone);
-                }
-                if matches!(self.ui.view, UiView::Dialog) {
+                    // Preserve `prev_dialog` across consecutive lines in the same conversation
+                    // when the VM immediately queues the next `ShowDialogue` (#120 / SDLPAL dual-speaker).
+                    if !matches!(g.waiting_on(), Some(Wait::Dialogue)) {
+                        if matches!(self.ui.view, UiView::Dialog) {
+                            self.ui.set_view(UiView::None);
+                        }
+                        self.ui.prev_dialog = None;
+                    }
+                } else if matches!(self.ui.view, UiView::Dialog) {
                     self.ui.set_view(UiView::None);
                 }
                 true
