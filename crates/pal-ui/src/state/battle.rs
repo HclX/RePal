@@ -637,8 +637,15 @@ impl UiState {
                 }
             }
             BattleSubPhase::SelectItem => {
+                let classic_grid = self.classic_strict && !self.lang.is_en();
+                let cols = if classic_grid { 3usize } else { 2usize };
+                let page_stride = if classic_grid { 21usize } else { 14usize };
                 let items = self.battle_usable_items(state);
-                let count = items.len();
+                let count = if classic_grid {
+                    state.inventory.values().filter(|&&q| q > 0).count()
+                } else {
+                    items.len()
+                };
                 if count > 0 && self.grid_cursor >= count {
                     self.grid_cursor = count - 1;
                 }
@@ -660,26 +667,26 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= 2 {
-                            self.grid_cursor -= 2;
+                        if self.grid_cursor >= cols {
+                            self.grid_cursor -= cols;
                         }
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + 2 < count {
-                            self.grid_cursor += 2;
+                        if self.grid_cursor + cols < count {
+                            self.grid_cursor += cols;
                         }
                         UiAction::None
                     }
                     UiKey::PageUp => {
                         if count > 0 {
-                            self.grid_cursor = self.grid_cursor.saturating_sub(14);
+                            self.grid_cursor = self.grid_cursor.saturating_sub(page_stride);
                         }
                         UiAction::None
                     }
                     UiKey::PageDown => {
                         if count > 0 {
-                            self.grid_cursor = (self.grid_cursor + 14).min(count - 1);
+                            self.grid_cursor = (self.grid_cursor + page_stride).min(count - 1);
                         }
                         UiAction::None
                     }

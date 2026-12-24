@@ -259,6 +259,20 @@ pub(super) fn draw_item_grid(
     s: i32,
     hd: bool,
 ) {
+    draw_item_grid_ex(fb, cache, fonts, ui, state, s, hd, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_item_grid_ex(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    ui: &mut UiState,
+    state: &GameState,
+    s: i32,
+    hd: bool,
+    in_battle: bool,
+) {
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
     let items: Vec<(u16, u16)> = if classic_wor16 && !state.inventory_order.is_empty() {
         let mut out = Vec::with_capacity(state.inventory.len());
@@ -323,7 +337,20 @@ pub(super) fn draw_item_grid(
             let cy = if classic_wor16 { 12 + row * 18 } else { 13 + row * 19 };
             let sel = idx == ui.grid_cursor;
             let name = ui.catalog.item_name(item_id);
-            let usable = if ui.item_grid_equip_mode {
+            let usable = if in_battle {
+                match ui.battle_item_filter {
+                    crate::state::BattleItemFilter::UseOnly => {
+                        ui.catalog.item_usable.get(&item_id).copied().unwrap_or(false)
+                    }
+                    crate::state::BattleItemFilter::ThrowOnly => {
+                        ui.catalog.item_throwable.get(&item_id).copied().unwrap_or(false)
+                    }
+                    crate::state::BattleItemFilter::All => {
+                        ui.catalog.item_usable.get(&item_id).copied().unwrap_or(false)
+                            || ui.catalog.item_throwable.get(&item_id).copied().unwrap_or(false)
+                    }
+                }
+            } else if ui.item_grid_equip_mode {
                 ui.catalog.item_equip_slot.contains_key(&item_id)
             } else {
                 ui.catalog.item_usable.get(&item_id).copied().unwrap_or(true)
