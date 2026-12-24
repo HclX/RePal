@@ -426,22 +426,23 @@ impl Game {
                     }
                     self.world.scene_id = next as u16;
                     self.world.party_layer = 0;
-                    self.world.screen_wave = 0;
                     self.world.view.active_fbp = -1;
                     self.world.view.cam_override = None;
                     self.vmc.pending_scene_enter = true;
                     self.suppressed.clear();
                     self.just_changed_scene = true;
                     let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
-                    self.emit(HostCmd::LoadScene { scene_id: next as u16, map_id });
-                    self.emit(HostCmd::SceneChanged(next as u16));
                     if auto {
+                        self.world.screen_wave = 0;
+                        self.emit(HostCmd::LoadScene { scene_id: next as u16, map_id });
+                        self.emit(HostCmd::SceneChanged(next as u16));
                         self.loading_scene = true;
                         return Flow::Next;
                     }
-                    // Resume at the following instruction once assets arrive.
-                    fr.pos.idx += 1;
-                    return Flow::Wait(Wait::SceneAssets);
+                    // Authentic SDLPAL `script.c:1878`: defer `kLoadScene` until the current
+                    // trigger script finishes (so trailing `0x0050` `PAL_FadeOut` fades the OLD scene).
+                    self.vmc.pending_load_scene = Some((next as u16, map_id));
+                    return Flow::Next;
                 }
                 Flow::Next
             }

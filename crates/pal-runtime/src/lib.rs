@@ -1018,8 +1018,18 @@ impl PalRuntime {
     pub fn project(&mut self) {
         self.render_dirty = false;
         let Some(g) = self.game.as_ref() else { return };
-        g.project_render_state(&mut self.state);
         let w = &g.world;
+        let v = &w.view;
+        // Authentic SDLPAL `script.c:1878`: while a deferred `0x0059` scene change is still
+        // fading out via `0x0050` (`PAL_FadeOut`), keep projecting the OLD scene and only update
+        // fade parameters so the old map fades to black before the new map loads.
+        if g.vmc.pending_load_scene.is_some() {
+            let wr = &mut self.world;
+            wr.fade_alpha = v.fade_alpha.clamp(0.0, 1.0);
+            wr.fade_color = Color::rgba(v.fade_color[0], v.fade_color[1], v.fade_color[2], 255);
+            return;
+        }
+        g.project_render_state(&mut self.state);
         let new_dbg = g.debug_mode || g.recorder.tainted_by_debug;
         if self.ui.debug_mode != new_dbg {
             self.ui.debug_mode = new_dbg;
@@ -1031,7 +1041,6 @@ impl PalRuntime {
             wr.ev_start = sc.event_start;
             wr.ev_end = sc.event_end;
         }
-        let v = &w.view;
         if matches!(
             self.ui.view,
             UiView::Title

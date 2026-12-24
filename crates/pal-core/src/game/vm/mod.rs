@@ -518,6 +518,16 @@ impl Game {
         if matches!(phase, Phase::SceneEnter) {
             self.world.view.fade_alpha = 0.0;
         }
+        if let Some((sid, map_id)) = self.vmc.pending_load_scene.take() {
+            // Reset wave on actual scene load (`res.c:238`), after any trailing `PAL_FadeOut`.
+            self.world.screen_wave = 0;
+            self.emit(HostCmd::LoadScene { scene_id: sid, map_id });
+            self.emit(HostCmd::SceneChanged(sid));
+            if let Some(t) = self.fg.as_mut() {
+                t.wait = Wait::SceneAssets;
+            }
+            return false;
+        }
         if self.vmc.pending_scene_enter {
             self.vmc.pending_scene_enter = false;
             let sid = self.world.scene_id;

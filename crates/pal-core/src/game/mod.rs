@@ -128,6 +128,9 @@ pub struct VmContext {
     pub dialogue: DialogueStyle,
     pub need_fade_in: bool,
     pub pending_scene_enter: bool,
+    /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
+    /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).
+    pub pending_load_scene: Option<(u16, u16)>,
     pub current_target_role: usize,
     pub target_item_all: bool,
     pub pending_item_triggered_event: u16,
