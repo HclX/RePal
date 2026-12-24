@@ -776,7 +776,7 @@ impl PalRuntime {
                     if self.ui.classic_strict {
                         // SDLPAL `battle.c:702,707`: `UTIL_Delay(200)` + `VIDEO_SwitchScreen(5)`
                         // (`6 * (5 + 1) * 10 = 360 ms`) = 560 ms (28 ticks) before command UI.
-                        self.battle_intro_ticks = 28;
+                        self.battle_intro_ticks = 29;
                     } else {
                         self.battle_intro_ticks = 0;
                         self.ui.open_battle();
