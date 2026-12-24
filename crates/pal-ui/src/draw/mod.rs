@@ -421,7 +421,8 @@ pub fn draw_ui(
     // throughout the entire battle, EXCEPT hide the bottom strip when a bottom mid-battle
     // dialogue is active so dialogue text & portrait never overlap party cards (#173).
     if let Some(b) = battle.filter(|b| b.active) {
-        let hide_bottom_strip = ui.view == UiView::Dialog && !ui.dialog.at_top;
+        let hide_bottom_strip = (ui.view == UiView::Dialog && !ui.dialog.at_top)
+            || (ui.classic_strict && ui.view == UiView::None);
         if !hide_bottom_strip {
             draw_battle_party_strip(fb, cache, fonts, b, s, hd);
         }
