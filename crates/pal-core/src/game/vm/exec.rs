@@ -38,8 +38,13 @@ impl Game {
                 for m in &mut self.world.party {
                     m.x += step_dx;
                     m.y += step_dy;
+                    // Authentic SDLPAL `PAL_PartyRideEventObject` (`script.c:252-302`): updates
+                    // `wPartyDirection` without overwriting `rgParty[i].wFrame`. Freeze the raw
+                    // `dir * 3 + frame` encoding so direction changes mid-ride match SDLPAL.
+                    if m.frame < 3 {
+                        m.frame = (m.dir & 3) * 3 + m.frame;
+                    }
                     m.dir = lead.dir;
-                    m.frame = 0;
                 }
                 if let Some(e) = self.world.event_mut(ride) {
                     e.x += step_dx;
@@ -51,9 +56,9 @@ impl Game {
                     let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
                     grid.is_party_blocked(tx, ty, th)
                 });
-            }
-            for m in &mut self.world.party {
-                m.frame = 0;
+                for m in &mut self.world.party {
+                    m.frame = 0;
+                }
             }
             return true;
         }
@@ -70,8 +75,12 @@ impl Game {
             for m in &mut self.world.party {
                 m.x += step_dx;
                 m.y += step_dy;
+                // Authentic SDLPAL `PAL_PartyRideEventObject` (`script.c:252-302`): preserve
+                // `rgParty[i].wFrame` across direction changes during the ride.
+                if m.frame < 3 {
+                    m.frame = (m.dir & 3) * 3 + m.frame;
+                }
                 m.dir = dir;
-                m.frame = 0;
             }
             if let Some(e) = self.world.event_mut(ride) {
                 e.x += step_dx;

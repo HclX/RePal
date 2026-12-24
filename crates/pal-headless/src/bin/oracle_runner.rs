@@ -149,8 +149,11 @@ fn dump_snapshot(app: &mut HeadlessApp, out_dir: &Path, label: &str, virtual_ms:
     }
 
     let st = &app.rt.state;
-    let vp_x = st.party.first().map(|p| p.x - 160).unwrap_or(0);
-    let vp_y = st.party.first().map(|p| p.y - 112).unwrap_or(0);
+    let (vp_x, vp_y) = app
+        .rt
+        .world
+        .cam_override
+        .unwrap_or_else(|| (st.party.first().map(|p| p.x - 160).unwrap_or(0), st.party.first().map(|p| p.y - 112).unwrap_or(0)));
     let party_dir = st.party.first().map(|p| p.dir).unwrap_or(0);
 
     let party_json: Vec<_> = st
@@ -351,6 +354,9 @@ fn main() {
     // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
     // are processed AFTER `PAL_GameUpdate(TRUE)` + `PAL_MakeScene()` on the 10 Hz frame boundary.
     let mut pending_field_menu_keys: Vec<UiKey> = Vec::new();
+    // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1410,1445`): a direction key that dismisses
+    // a dialogue consumes that 100 ms `FRAME_TIME` before movement resumes.
+    let mut dialog_dismiss_cd: u32 = 0;
 
     while virtual_ms <= script.max_ms {
         let mut interact = false;
@@ -360,27 +366,30 @@ fn main() {
                 ev.fired = true;
                 match &ev.kind {
                     ScriptEventKind::KeyDown(k) => {
+                        if let Some(d) = dir_for_key(k) {
+                            dir_order[d] = order_seq;
+                            order_seq += 1;
+                        }
                         let modal_open = app.rt.ui.is_modal_open();
                         let is_menu_or_cancel = matches!(
                             k.as_str(),
                             "menu" | "alt" | "escape" | "esc" | "e" | "w" | "f" | "s"
                         );
                         if modal_open || app.rt.world.battle.active {
+                            let was_choiceless_dialog = matches!(app.rt.ui.view, pal_ui::UiView::Dialog)
+                                && app.rt.ui.dialog.choices.is_empty();
                             if let Some(uk) = ui_key_for_name(k) {
                                 let _ = app.press_key(uk);
+                            }
+                            if was_choiceless_dialog && dir_for_key(k).is_some() {
+                                dialog_dismiss_cd = 5;
                             }
                         } else if is_menu_or_cancel {
                             if let Some(uk) = ui_key_for_name(k) {
                                 pending_field_menu_keys.push(uk);
                             }
-                        } else {
-                            if let Some(d) = dir_for_key(k) {
-                                dir_order[d] = order_seq;
-                                order_seq += 1;
-                            }
-                            if k == "space" || k == "return" || k == "enter" {
-                                interact = true;
-                            }
+                        } else if k == "space" || k == "return" || k == "enter" {
+                            interact = true;
                         }
                     }
                     ScriptEventKind::KeyUp(k) => {
@@ -408,7 +417,9 @@ fn main() {
         }
 
         let mut held_dir: i8 = -1;
-        if !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
+        if dialog_dismiss_cd > 0 {
+            dialog_dismiss_cd -= 1;
+        } else if !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
             let mut best_ord: u64 = 0;
             for (d, &ord) in dir_order.iter().enumerate() {
                 if ord > best_ord {
@@ -433,7 +444,8 @@ fn main() {
             if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
                 app.rt.render_frame();
             }
-            if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() {
+            let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
+            if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() && !script_busy {
                 for uk in pending_field_menu_keys.drain(..) {
                     if !app.rt.world.battle.active {
                         let _ = app.press_key(uk);

@@ -693,12 +693,13 @@ impl Game {
 }
 
 fn fade_in_steps() -> Vec<Tl> {
-    // SDLPAL `PAL_FadeIn(..., iDelay=1)` (`palette.c:232`): 600 ms total.
-    let s = ms_to_ticks(60);
-    let mut v = Vec::new();
-    for i in (0..10).rev() {
-        v.push(Tl::Alpha(i as f32 / 10.0));
-        v.push(Tl::Sleep(s));
+    // SDLPAL `PAL_FadeIn(..., iDelay=1)` (`palette.c:232-261`): 600 ms (30 ticks at 20 ms/tick),
+    // ramping `j` from 0 to 60 with brightness `j / 64.0`, then snapping to full brightness.
+    let mut v = Vec::with_capacity(61);
+    for k in 1..=30 {
+        let j = (k * 2) as f32;
+        v.push(Tl::Alpha(1.0 - j / 64.0));
+        v.push(Tl::Sleep(1));
     }
     v.push(Tl::Alpha(0.0));
     v

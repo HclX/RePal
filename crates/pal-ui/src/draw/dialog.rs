@@ -208,6 +208,7 @@ pub(super) fn draw_dialog(
                     &prev.lines,
                     prev.portrait_rgm,
                     prev.at_top,
+                    false,
                     None,
                     s,
                     hd,
@@ -225,7 +226,11 @@ pub(super) fn draw_dialog(
     let page_lines: &[String] = pages.get(page).map(|v| v.as_slice()).unwrap_or(&[]);
     let has_more_pages = page + 1 < total_pages;
 
-    let cursor_hint = if has_more_pages {
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    let suppress_cursor = classic_wor16 && ui.dialog.centered && is_unnamed;
+    let cursor_hint = if suppress_cursor {
+        None
+    } else if has_more_pages {
         Some(format!("{}/{} ▼", page + 1, total_pages))
     } else if ui.dialog.choices.is_empty() {
         Some("▼".to_string())
@@ -242,6 +247,7 @@ pub(super) fn draw_dialog(
         page_lines,
         ui.dialog.portrait_rgm,
         ui.dialog.at_top,
+        ui.dialog.centered,
         cursor_hint.as_deref(),
         s,
         hd,
@@ -303,6 +309,7 @@ fn draw_borderless_dialog_pane(
     page_lines: &[String],
     portrait_rgm: Option<u16>,
     at_top: bool,
+    centered: bool,
     cursor_hint: Option<&str>,
     s: i32,
     hd: bool,
@@ -403,7 +410,13 @@ fn draw_borderless_dialog_pane(
         );
         cur_y += if classic_wor16 { 18 } else { speaker_h };
     } else if classic_wor16 {
-        cur_y = if at_top { 26 } else { 126 };
+        cur_y = if centered && is_unnamed {
+            40
+        } else if at_top {
+            26
+        } else {
+            126
+        };
     }
 
     let body_x = if portrait_on_left {
@@ -411,7 +424,7 @@ fn draw_borderless_dialog_pane(
     } else if portrait_on_right {
         20
     } else if classic_wor16 {
-        44
+        if centered && is_unnamed { 80 } else { 44 }
     } else {
         text_x
     };

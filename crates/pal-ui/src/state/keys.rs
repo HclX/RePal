@@ -205,7 +205,7 @@ impl UiState {
                         }
                         _ => UiAction::None,
                     }
-                } else if matches!(key, UiKey::Confirm | UiKey::Cancel) {
+                } else if matches!(key, UiKey::Confirm | UiKey::Cancel) || self.classic_strict {
                     self.view = UiView::None;
                     UiAction::DialogAdvance
                 } else {

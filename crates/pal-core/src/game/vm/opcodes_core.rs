@@ -420,6 +420,7 @@ impl Game {
                     }
                     self.world.scene_id = next as u16;
                     self.world.party_layer = 0;
+                    self.world.screen_wave = 0;
                     self.world.view.active_fbp = -1;
                     self.world.view.cam_override = None;
                     self.vmc.pending_scene_enter = true;
@@ -572,6 +573,10 @@ impl Game {
                         e.current_frame = a[2];
                     }
                 }
+                if auto {
+                    self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                    return Flow::End(true);
+                }
                 Flow::Next
             }
             "npc_set_dir_frame" => {
@@ -624,7 +629,7 @@ impl Game {
                     }
                     self.clear_walk_state(id);
                 }
-                if auto && name == "event_move_pos" {
+                if auto {
                     self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
                     return Flow::End(true);
                 }
@@ -634,6 +639,10 @@ impl Game {
                 // SDLPAL 0x007E: unconditionally set `sLayer = rgwOperand[1]` (including 0).
                 if let Some(e) = self.resolve_event(a[0], ev_id).and_then(|id| self.world.event_mut(id)) {
                     e.layer = ins.s16(1);
+                }
+                if auto {
+                    self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                    return Flow::End(true);
                 }
                 Flow::Next
             }

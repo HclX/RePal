@@ -112,6 +112,9 @@ pub struct DialogModel {
     pub text: String,
     pub portrait_rgm: Option<u16>,
     pub at_top: bool,
+    /// True for SDLPAL `kDialogCenter` (`0x003B`, `side == 0`): renders unnamed text at `(80, 40)`
+    /// without the blinking downward triangle cursor (`text.c:1321,1412`).
+    pub centered: bool,
     pub choices: Vec<String>,
     pub choice_cursor: usize,
     /// Current 0-based page index (max 3 lines per page; speaker name stays visible on every page).
@@ -625,6 +628,7 @@ impl UiState {
             text: clean.clone(),
             portrait_rgm,
             at_top,
+            centered: false,
             choices: Vec::new(),
             choice_cursor: 0,
             page: 0,
