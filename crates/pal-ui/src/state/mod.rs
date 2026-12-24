@@ -123,6 +123,13 @@ pub struct DialogModel {
     pub total_pages: usize,
     /// Pre-wrapped visible text for each page (length == `total_pages`), shared by renderer & Text Mode (#217).
     pub pages: Vec<String>,
+    /// Optional Classic typewriter reveal cap (`text.c:1600`, `24 ms/char` when `classic_strict`).
+    /// `None` renders the complete page immediately.
+    pub classic_typewriter_chars: Option<usize>,
+    /// Elapsed milliseconds on the current page in `classic_strict` mode.
+    pub classic_typewriter_ms: u32,
+    /// Optional `0xF9..=0xFE` rotation phase (`0..=5`) for the Classic wait triangle after typing finishes.
+    pub classic_wait_phase: Option<u8>,
 }
 
 /// Snapshot of the opposite speaker's last dialogue line, kept visible on-screen in authentic
@@ -538,7 +545,36 @@ impl UiState {
 
     /// Authentic SDLPAL `MENUITEM_COLOR_SELECTED` 6-step VGA palette cycle (`ui.h:33-39`),
     /// stepping every 100 ms (`600 / 6`) through `0xF9..=0xFE`.
-    pub fn classic_selected_color(&self) -> pal_render::framebuffer::Color {
+    /// Advance the `classic_strict` dialogue typewriter (`text.c:885,1600`, `iDelayTime * 8 = 24 ms/char`)
+    /// and subsequent `0xF9..=0xFE` wait-cursor palette rotation (`text.c:1410-1425`).
+    pub fn step_dialog_typewriter(&mut self, dt_ms: u32) -> bool {
+        if !self.classic_strict || self.view != UiView::Dialog {
+            return false;
+        }
+        let d = &mut self.dialog;
+        let prev_chars = d.classic_typewriter_chars;
+        let prev_phase = d.classic_wait_phase;
+        d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
+        let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
+        let total_chars = page_text.chars().filter(|&c| c != '\n').count();
+        let delay_ms = 24u32;
+        if d.classic_typewriter_chars.is_some() {
+            let shown = (d.classic_typewriter_ms / delay_ms) as usize;
+            if shown < total_chars {
+                d.classic_typewriter_chars = Some(shown);
+            } else {
+                d.classic_typewriter_chars = None;
+                let wait_ms = d.classic_typewriter_ms.saturating_sub((total_chars as u32) * delay_ms);
+                d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
+            }
+        } else {
+            let wait_ms = d.classic_typewriter_ms.saturating_sub((total_chars as u32) * delay_ms);
+            d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
+        }
+        d.classic_typewriter_chars != prev_chars || d.classic_wait_phase != prev_phase
+    }
+
+    pub fn classic_selected_color_at(phase: u8) -> pal_render::framebuffer::Color {
         const CYCLE: [pal_render::framebuffer::Color; 6] = [
             pal_render::framebuffer::Color([244, 228, 108, 255]), // 0xF9
             pal_render::framebuffer::Color([232, 208, 96, 255]),  // 0xFA
@@ -547,8 +583,11 @@ impl UiState {
             pal_render::framebuffer::Color([228, 192, 92, 255]),  // 0xFD
             pal_render::framebuffer::Color([240, 216, 104, 255]), // 0xFE
         ];
-        let idx = self.classic_selected_phase.unwrap_or(4) as usize % 6;
-        CYCLE[idx]
+        CYCLE[phase as usize % 6]
+    }
+
+    pub fn classic_selected_color(&self) -> pal_render::framebuffer::Color {
+        Self::classic_selected_color_at(self.classic_selected_phase.unwrap_or(4))
     }
 
     pub fn is_modal_open(&self) -> bool {
@@ -634,6 +673,9 @@ impl UiState {
             page: 0,
             total_pages: 1,
             pages: vec![clean],
+            classic_typewriter_chars: if self.classic_strict { Some(0) } else { None },
+            classic_typewriter_ms: 0,
+            classic_wait_phase: None,
         };
         self.set_view(UiView::Dialog);
     }

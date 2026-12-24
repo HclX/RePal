@@ -228,7 +228,8 @@ pub(super) fn draw_dialog(
     let has_more_pages = page + 1 < total_pages;
 
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
-    let suppress_cursor = classic_wor16 && ui.dialog.centered && is_unnamed;
+    let typewriter_cap = ui.dialog.classic_typewriter_chars;
+    let suppress_cursor = (classic_wor16 && ui.dialog.centered && is_unnamed) || typewriter_cap.is_some();
     let cursor_hint = if suppress_cursor {
         None
     } else if has_more_pages {
@@ -239,18 +240,41 @@ pub(super) fn draw_dialog(
         None
     };
 
+    let visible_lines: Vec<String> = if let Some(limit) = typewriter_cap {
+        let mut left = limit;
+        let mut out = Vec::with_capacity(page_lines.len());
+        for line in page_lines {
+            if left == 0 {
+                break;
+            }
+            let take: String = line.chars().take(left).collect();
+            let took = take.chars().count();
+            left = left.saturating_sub(took);
+            out.push(take);
+        }
+        out
+    } else {
+        page_lines.to_vec()
+    };
+
+    let cursor_fill = ui
+        .dialog
+        .classic_wait_phase
+        .map(UiState::classic_selected_color_at)
+        .unwrap_or_else(|| ui.classic_selected_color());
+
     let (by, bh) = draw_borderless_dialog_pane(
         fb,
         cache,
         fonts,
         ui.lang,
         &ui.dialog.speaker,
-        page_lines,
+        &visible_lines,
         ui.dialog.portrait_rgm,
         ui.dialog.at_top,
         ui.dialog.centered,
         cursor_hint.as_deref(),
-        ui.classic_selected_color(),
+        cursor_fill,
         s,
         hd,
     );

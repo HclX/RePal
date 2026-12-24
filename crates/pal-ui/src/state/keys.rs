@@ -176,10 +176,23 @@ impl UiState {
                 _ => UiAction::None,
             },
             UiView::Dialog => {
+                // Authentic SDLPAL `text.c:1602-1608`: keypress while typing skips to full page.
+                if self.classic_strict && self.dialog.classic_typewriter_chars.is_some() {
+                    if matches!(key, UiKey::Confirm | UiKey::Cancel) {
+                        self.dialog.classic_typewriter_chars = None;
+                        self.dialog.classic_wait_phase = Some(0);
+                    }
+                    return UiAction::None;
+                }
                 // Multi-page dialogue pagination: advance through pages before showing choices or dismissing.
                 if self.dialog.page + 1 < self.dialog.total_pages {
                     if matches!(key, UiKey::Confirm | UiKey::Cancel) {
                         self.dialog.page += 1;
+                        if self.classic_strict {
+                            self.dialog.classic_typewriter_chars = Some(0);
+                            self.dialog.classic_typewriter_ms = 0;
+                            self.dialog.classic_wait_phase = None;
+                        }
                     }
                     return UiAction::None;
                 }

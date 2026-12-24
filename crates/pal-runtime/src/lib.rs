@@ -535,6 +535,9 @@ impl PalRuntime {
         if self.ui.step_save_marquee() {
             self.compositor.mark_ui_dirty();
         }
+        if self.ui.step_dialog_typewriter(20) {
+            self.compositor.mark_ui_dirty();
+        }
         let Some(g) = self.game.as_mut() else { return };
         let prev_auto_frame = g.auto_frame_num();
         g.menu_open = is_menu_view(&self.ui.view);
