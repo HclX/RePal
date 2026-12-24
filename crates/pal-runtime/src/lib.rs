@@ -56,6 +56,9 @@ pub struct PalRuntime {
     pub text_events: VecDeque<TextNotice>,
     next_notice_seq: u64,
     pub toast_ticks: u32,
+    /// Pre-battle UI delay matching SDLPAL `battle.c:702` (`UTIL_Delay(200)`) in `classic_strict` mode.
+    battle_intro_ticks: u16,
+    pending_battle_role: Option<usize>,
     pub shop_open: bool,
     pub victory_open: bool,
     pub render_dirty: bool,
@@ -110,6 +113,8 @@ impl PalRuntime {
             text_events: VecDeque::new(),
             next_notice_seq: 0,
             toast_ticks: 0,
+            battle_intro_ticks: 0,
+            pending_battle_role: None,
             shop_open: false,
             victory_open: false,
             render_dirty: false,
@@ -538,6 +543,14 @@ impl PalRuntime {
         if self.ui.step_dialog_typewriter(20) {
             self.compositor.mark_ui_dirty();
         }
+        if self.battle_intro_ticks > 0 {
+            self.battle_intro_ticks -= 1;
+            if self.battle_intro_ticks == 0 && self.world.battle.active {
+                let role_id = self.pending_battle_role.take().unwrap_or(0);
+                self.ui.open_battle_for_role(role_id);
+                self.compositor.mark_ui_dirty();
+            }
+        }
         let Some(g) = self.game.as_mut() else { return };
         let prev_auto_frame = g.auto_frame_num();
         g.menu_open = is_menu_view(&self.ui.view);
@@ -751,12 +764,21 @@ impl PalRuntime {
                     // Clear any stale overworld toast so it never hides the battle Spell Name Banner.
                     self.ui.toast_text = None;
                     self.toast_ticks = 0;
-                    self.ui.open_battle();
+                    if self.ui.classic_strict {
+                        // SDLPAL `battle.c:702,707`: `UTIL_Delay(200)` + `VIDEO_SwitchScreen(5)`
+                        // (`6 * (5 + 1) * 10 = 360 ms`) = 560 ms (28 ticks) before command UI.
+                        self.battle_intro_ticks = 28;
+                    } else {
+                        self.battle_intro_ticks = 0;
+                        self.ui.open_battle();
+                    }
                     ui_changed = true;
                 }
                 HostCmd::BattleEnded => {
                     self.push_notice("battle_ended", "battle ended");
                     self.world.battle.active = false;
+                    self.battle_intro_ticks = 0;
+                    self.pending_battle_role = None;
                     self.world.battle.active_effect = None;
                     self.world.battle.spell_banner = None;
                     self.world.battle.dim_bg = false;
@@ -776,8 +798,12 @@ impl PalRuntime {
                         .and_then(|g| g.world.party.get(hero))
                         .map(|m| m.role_id as usize)
                         .unwrap_or(0);
-                    self.ui.open_battle_for_role(role_id);
-                    ui_changed = true;
+                    if self.battle_intro_ticks > 0 {
+                        self.pending_battle_role = Some(role_id);
+                    } else {
+                        self.ui.open_battle_for_role(role_id);
+                        ui_changed = true;
+                    }
                 }
                 HostCmd::BattleVictory {
                     exp,
