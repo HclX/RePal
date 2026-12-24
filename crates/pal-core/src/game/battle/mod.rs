@@ -2058,10 +2058,13 @@ mod batch_d1_parity_tests {
         );
         g.battle_begin(1, true);
 
-        // 1. MP deducted in stage 0 BEFORE script_use runs; stage 15 requests script_success -> stage 17 deals 0 damage.
+        // 1. Pre-magic anim plays in stage 0 (640 ms, MP untouched); stage 18 deducts MP BEFORE
+        // script_use runs; stage 15 requests script_success -> stage 17 deals 0 damage.
         let mp_before = g.world.roles[0].mp;
         let hp_before = g.battle.as_ref().unwrap().enemies[0].hp;
-        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 0), Some(16));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 0), Some(18));
+        assert_eq!(g.world.roles[0].mp, mp_before, "MP must not be deducted until after pre-magic anim");
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 18), Some(16));
         assert_eq!(g.world.roles[0].mp, mp_before - 15, "MP must be deducted before script_use");
         assert!(g.battle.as_mut().unwrap().script_request.take().is_some());
 
@@ -2080,7 +2083,8 @@ mod batch_d1_parity_tests {
         assert_eq!(g.world.roles[0].mp, mp_before - 15, "MP must not be deducted twice");
 
         // 2. base_damage > 0 offensive magic runs script_success in stage 15, then deals damage in stage 17.
-        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 0), Some(16));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 0), Some(18));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 18), Some(16));
         assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 16), Some(15));
         assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 15), Some(17));
         assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, hp_before, "damage happens in stage 17 after script_success");

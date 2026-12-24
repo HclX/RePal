@@ -630,6 +630,21 @@ impl Game {
                 if silenced || self.world.roles[role].mp < m.cost_mp {
                     return None;
                 }
+                if let Some(b) = self.battle.as_mut() {
+                    b.active_hero = h;
+                    b.heroes[h].pose = HeroPose::CastPrep;
+                    b.heroes[h].pose_ticks = 32;
+                }
+                // Authentic SDLPAL `fight.c:2363-2406, 4184-4194`: `PAL_BattleShowPlayerPreMagicAnim`
+                // plays (4+2+10 = 16 BATTLE_FRAME_TIME = 640 ms) BEFORE deducting `wCostMP`.
+                self.sleep_ms(640);
+                Some(18)
+            }
+            18 => {
+                let silenced = self.world.roles[role].statuses.get(&STATUS_SILENCE).copied().unwrap_or(0) > 0;
+                if silenced || self.world.roles[role].mp < m.cost_mp {
+                    return None;
+                }
                 // Authentic SDLPAL (`fight.c:4187-4194`): deduct MP BEFORE running `script_use`.
                 self.world.roles[role].mp = (self.world.roles[role].mp - m.cost_mp).max(0);
                 self.vmc.current_target_role = role;
