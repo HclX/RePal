@@ -92,7 +92,7 @@ pub(super) fn draw_magic_grid(
                     .copied()
                     .unwrap_or(true);
             let color = match (sel, enabled) {
-                (true, true) => Color([228, 192, 92, 255]),
+                (true, true) => ui.classic_selected_color(),
                 (true, false) => Color([212, 108, 92, 255]),
                 (false, true) => Color([196, 184, 172, 255]),
                 (false, false) => Color([164, 40, 32, 255]),
@@ -330,7 +330,7 @@ pub(super) fn draw_item_grid(
             };
             let item_color = if sel {
                 if classic_wor16 {
-                    if usable { Color([228, 192, 92, 255]) } else { Color([212, 108, 92, 255]) }
+                    if usable { ui.classic_selected_color() } else { Color([212, 108, 92, 255]) }
                 } else {
                     Color::GOLD_HI
                 }
@@ -381,8 +381,22 @@ pub(super) fn draw_item_grid(
     }
 
     // Authentic 1995 SDLPAL borderless bottom-left `SPRITENUM_ITEMBOX` (frame 70, 64x64) +
-    // heavy-outlined 2-line description floating directly over the live scene (no dark band).
+    // (+5, +5) shadow (`itemmenu.c:196-199`) + heavy-outlined description floating over live scene.
     let (ibx, iby) = if classic_wor16 { (0, 140) } else { (5, 134) };
+    if classic_wor16 {
+        blit_atlas_frame_shadow(
+            fb,
+            cache,
+            "ui",
+            "spriteui",
+            SPR_ITEMBOX,
+            ibx + 5,
+            iby + 5,
+            1,
+            false,
+            pal_render::framebuffer::SHADOW_SENTINEL_ALPHA,
+        );
+    }
     if blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_ITEMBOX, ibx * s, iby * s, s, hd).is_none() {
         fb.draw_bevel_box(ibx * s, iby * s, 64 * s, 64 * s, s.max(1));
     }

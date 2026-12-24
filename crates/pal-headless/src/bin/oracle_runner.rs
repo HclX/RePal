@@ -396,6 +396,14 @@ fn main() {
             }
         }
 
+        let next_phase = (((virtual_ms / 100) + 5) % 6) as u8;
+        if app.rt.ui.classic_selected_phase != Some(next_phase) {
+            app.rt.ui.classic_selected_phase = Some(next_phase);
+            if app.rt.ui.is_modal_open() {
+                app.rt.compositor.mark_ui_dirty();
+            }
+        }
+
         for label in pending_captures {
             dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx);
         }

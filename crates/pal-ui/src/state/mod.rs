@@ -307,6 +307,9 @@ pub struct UiState {
     /// Opt-in SDLPAL strict Classic parity flag (hides RePal-only `重製` root menu item and matches
     /// 6-digit cash display for deterministic oracle fuzzing; `false` by default).
     pub classic_strict: bool,
+    /// Optional SDLPAL `MENUITEM_COLOR_SELECTED` animation phase (`0..=5`, cycling `0xF9..=0xFE`
+    /// every 100 ms in `ui.h:33-39`). `None` uses phase 4 (`0xFD`, `[228, 192, 92]`).
+    pub classic_selected_phase: Option<u8>,
     pub battle_victory: BattleVictoryInfo,
     pub battle_memory: [RoleBattleMemory; 6],
     pub field_magic_memory: [u16; 6],
@@ -433,6 +436,7 @@ impl UiState {
             status_from_battle: false,
             opened_via_hotkey: false,
             classic_strict: false,
+            classic_selected_phase: None,
             battle_victory: BattleVictoryInfo::default(),
             battle_memory: [RoleBattleMemory::default(); 6],
             field_magic_memory: [0; 6],
@@ -527,6 +531,21 @@ impl UiState {
         } else {
             false
         }
+    }
+
+    /// Authentic SDLPAL `MENUITEM_COLOR_SELECTED` 6-step VGA palette cycle (`ui.h:33-39`),
+    /// stepping every 100 ms (`600 / 6`) through `0xF9..=0xFE`.
+    pub fn classic_selected_color(&self) -> pal_render::framebuffer::Color {
+        const CYCLE: [pal_render::framebuffer::Color; 6] = [
+            pal_render::framebuffer::Color([244, 228, 108, 255]), // 0xF9
+            pal_render::framebuffer::Color([232, 208, 96, 255]),  // 0xFA
+            pal_render::framebuffer::Color([224, 188, 88, 255]),  // 0xFB
+            pal_render::framebuffer::Color([216, 172, 80, 255]),  // 0xFC
+            pal_render::framebuffer::Color([228, 192, 92, 255]),  // 0xFD
+            pal_render::framebuffer::Color([240, 216, 104, 255]), // 0xFE
+        ];
+        let idx = self.classic_selected_phase.unwrap_or(4) as usize % 6;
+        CYCLE[idx]
     }
 
     pub fn is_modal_open(&self) -> bool {

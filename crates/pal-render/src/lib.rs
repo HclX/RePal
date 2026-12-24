@@ -34,7 +34,7 @@ pub struct PalCompositor {
     crossfade_backup: Vec<u8>,
     crossfade_backup_dims: (u32, u32),
     last_crossfade_seq: u32,
-    classic_shadow_luts: Vec<std::collections::HashMap<u32, u32>>,
+    classic_shadow_luts: Vec<std::sync::Arc<std::collections::HashMap<u32, u32>>>,
     pub classic_shadow_palette: usize,
 }
 
@@ -91,7 +91,7 @@ impl PalCompositor {
                 pat_bytes[(i + 1) * 4 + 3],
             ]) as usize;
             if o1 <= o0 || o1 > pat_bytes.len() || o1 - o0 < 768 {
-                self.classic_shadow_luts.push(std::collections::HashMap::new());
+                self.classic_shadow_luts.push(std::sync::Arc::new(std::collections::HashMap::new()));
                 continue;
             }
             let chunk = &pat_bytes[o0..o0 + 768];
@@ -107,7 +107,7 @@ impl PalCompositor {
                 let sh = (c & 0xF0) | ((c & 0x0F) >> 1);
                 lut.entry(pal[c]).or_insert(pal[sh]);
             }
-            self.classic_shadow_luts.push(lut);
+            self.classic_shadow_luts.push(std::sync::Arc::new(lut));
         }
         self.classic_shadow_luts.len()
     }
@@ -190,6 +190,11 @@ impl PalCompositor {
             } else {
                 self.ui_layer.clear(Color::TRANSPARENT);
             }
+            self.ui_layer.shadow_lut = if !self.hd_mode {
+                self.classic_shadow_luts.get(self.classic_shadow_palette).cloned()
+            } else {
+                None
+            };
             draw_ui(&mut self.ui_layer, &mut self.cache, &mut self.fonts, self.hd_mode);
             self.ui_bounds = self.ui_layer.non_transparent_bounds();
             self.ui_has_pixels = self.ui_bounds.is_some();
@@ -197,7 +202,7 @@ impl PalCompositor {
         }
         if let Some(rect) = self.ui_bounds {
             if !self.hd_mode {
-                let lut = self.classic_shadow_luts.get(self.classic_shadow_palette);
+                let lut = self.classic_shadow_luts.get(self.classic_shadow_palette).map(|a| a.as_ref());
                 self.fb.composite_over_rect_with_shadow_lut(&self.ui_layer, rect, lut);
             } else {
                 self.fb.composite_over_rect(&self.ui_layer, rect);

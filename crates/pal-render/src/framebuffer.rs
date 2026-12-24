@@ -38,6 +38,9 @@ pub struct Framebuffer {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// Optional active `PAT.MKF` `PAL_CalcShadowColor` LUT for nested Classic UI shadows
+    /// falling on already-opaque UI pixels inside `ui_layer`.
+    pub shadow_lut: Option<std::sync::Arc<std::collections::HashMap<u32, u32>>>,
 }
 
 impl Framebuffer {
@@ -46,6 +49,7 @@ impl Framebuffer {
             width,
             height,
             pixels: vec![0u8; (width as usize) * (height as usize) * 4],
+            shadow_lut: None,
         }
     }
 
@@ -795,6 +799,20 @@ impl Framebuffer {
                         self.pixels[di + 1] = 0;
                         self.pixels[di + 2] = 0;
                         self.pixels[di + 3] = SHADOW_SENTINEL_ALPHA;
+                    } else if self.pixels[di + 3] == 255 {
+                        let key = (((self.pixels[di] & 0xFC) as u32) << 16)
+                            | (((self.pixels[di + 1] & 0xFC) as u32) << 8)
+                            | ((self.pixels[di + 2] & 0xFC) as u32);
+                        if let Some(&mapped) = self.shadow_lut.as_deref().and_then(|m| m.get(&key)) {
+                            self.pixels[di] = (mapped >> 16) as u8;
+                            self.pixels[di + 1] = ((mapped >> 8) & 0xFF) as u8;
+                            self.pixels[di + 2] = (mapped & 0xFF) as u8;
+                        } else {
+                            let inv = 255 - CLASSIC_SHADOW_FALLBACK_ALPHA as u32;
+                            self.pixels[di] = ((self.pixels[di] as u32 * inv) / 255) as u8;
+                            self.pixels[di + 1] = ((self.pixels[di + 1] as u32 * inv) / 255) as u8;
+                            self.pixels[di + 2] = ((self.pixels[di + 2] as u32 * inv) / 255) as u8;
+                        }
                     }
                     continue;
                 }
@@ -1388,7 +1406,7 @@ mod upscale_cache_tests {
             for (i, b) in a.pixels.iter_mut().enumerate() {
                 *b = (i * 7 % 251) as u8;
             }
-            let mut b = Framebuffer { width: a.width, height: a.height, pixels: a.pixels.clone() };
+            let mut b = Framebuffer { width: a.width, height: a.height, pixels: a.pixels.clone(), shadow_lut: None };
             a.blit_region_scaled(&tex, w, h, 0, 0, w as i32, h as i32, dx, dy, (w * 2) as i32, (h * 2) as i32, 255);
             b.blit_region_scaled(&up, w * 2, h * 2, 0, 0, (w * 2) as i32, (h * 2) as i32, dx, dy, (w * 2) as i32, (h * 2) as i32, 255);
             assert!(a.pixels == b.pixels, "mismatch at offset ({dx},{dy})");
@@ -1425,8 +1443,8 @@ mod upscale_cache_tests {
 
         // Test both 1:1 fast path and 2x->4x bilinear scaled path
         for (dw, dh) in [(mw as i32, mh as i32), (mw as i32 * 2, mh as i32 * 2)] {
-            let mut fb_rgba = Framebuffer { width: 64, height: 48, pixels: base.clone() };
-            let mut fb_a8 = Framebuffer { width: 64, height: 48, pixels: base.clone() };
+            let mut fb_rgba = Framebuffer { width: 64, height: 48, pixels: base.clone(), shadow_lut: None };
+            let mut fb_a8 = Framebuffer { width: 64, height: 48, pixels: base.clone(), shadow_lut: None };
             fb_rgba.blit_masked_from_ground(&ground, &mask_rgba, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
             fb_a8.blit_masked_from_ground(&ground, &mask_a8, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
             assert_eq!(fb_rgba.pixels, fb_a8.pixels, "A8 vs RGBA mismatch for {dw}x{dh}");
