@@ -1428,19 +1428,28 @@ impl PalRuntime {
             Some(g) => g.tick_count,
             None => self.world.frame_count + 1,
         };
-        let state = &self.state;
-        let world = &self.world;
-        let ui = &mut self.ui;
-        let battle_ref = if world.battle.active {
-            Some(&world.battle)
+        let use_exact_night = !self.compositor.hd_mode
+            && self.world.night_palette
+            && self.compositor.has_classic_night_lut();
+        let saved_night = self.world.night_palette;
+        let saved_fade = self.world.fade_alpha;
+        if use_exact_night {
+            self.world.night_palette = false;
+            self.world.fade_alpha = 0.0;
+        }
+        let world_ref = &self.world;
+        let battle_ref = if world_ref.battle.active {
+            Some(&world_ref.battle)
         } else {
             None
         };
+        let state = &self.state;
+        let ui = &mut self.ui;
         self.compositor
-            .render_frame(state, world, |fb, cache, fonts, hd| {
+            .render_frame(state, world_ref, |fb, cache, fonts, hd| {
                 draw_ui(fb, cache, fonts, ui, state, battle_ref, hd);
                 // Authentic SDLPAL hardware VGA 256-color palette: night tint applies to Classic UI too.
-                if !hd && world.night_palette && fonts.has_wor16_bitmap() {
+                if !hd && saved_night && !use_exact_night && fonts.has_wor16_bitmap() {
                     for px in fb.pixels.chunks_exact_mut(4) {
                         if px[3] > 0 {
                             px[0] = ((px[0] as u32 * 46 + 50) / 100).min(255) as u8;
@@ -1450,6 +1459,14 @@ impl PalRuntime {
                     }
                 }
             });
+        if use_exact_night {
+            self.world.night_palette = saved_night;
+            self.world.fade_alpha = saved_fade;
+            self.compositor.apply_classic_night_lut();
+            if saved_fade > 0.001 {
+                self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
+            }
+        }
         // Classic 320x200 WOR16 mode: quantize RGB channels to exact 6-bit VGA (`v << 2`, `& 0xFC`),
         // reversibly recovering SDLPAL's exact palette bytes from RePal's `(v<<2)|(v>>4)` assets.
         if !self.compositor.hd_mode && self.compositor.fonts.has_wor16_bitmap() {

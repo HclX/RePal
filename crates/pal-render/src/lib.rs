@@ -35,6 +35,7 @@ pub struct PalCompositor {
     crossfade_backup_dims: (u32, u32),
     last_crossfade_seq: u32,
     classic_shadow_luts: Vec<std::sync::Arc<std::collections::HashMap<u32, u32>>>,
+    classic_night_luts: Vec<std::collections::HashMap<u32, u32>>,
     pub classic_shadow_palette: usize,
 }
 
@@ -61,14 +62,43 @@ impl PalCompositor {
             crossfade_backup_dims: (0, 0),
             last_crossfade_seq: 0,
             classic_shadow_luts: Vec::new(),
+            classic_night_luts: Vec::new(),
             classic_shadow_palette: 0,
         }
     }
 
+    pub fn has_classic_night_lut(&self) -> bool {
+        self.classic_night_luts
+            .get(self.classic_shadow_palette)
+            .map(|m| !m.is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Map every pixel in `self.fb` through the active `PAT.MKF` day→night sub-palette LUT.
+    pub fn apply_classic_night_lut(&mut self) {
+        let Some(lut) = self.classic_night_luts.get(self.classic_shadow_palette) else {
+            return;
+        };
+        if lut.is_empty() {
+            return;
+        }
+        for px in self.fb.pixels.chunks_exact_mut(4) {
+            let key = (((px[0] & 0xFC) as u32) << 16)
+                | (((px[1] & 0xFC) as u32) << 8)
+                | ((px[2] & 0xFC) as u32);
+            if let Some(&mapped) = lut.get(&key) {
+                px[0] = (mapped >> 16) as u8;
+                px[1] = ((mapped >> 8) & 0xFF) as u8;
+                px[2] = (mapped & 0xFF) as u8;
+            }
+        }
+    }
+
     /// Parse `PAT.MKF` bytes into per-palette `PAL_CalcShadowColor` RGB lookup tables
-    /// (`(idx & 0xF0) | ((idx & 0x0F) >> 1)`) for bit-exact Classic UI box shadows.
+    /// (`(idx & 0xF0) | ((idx & 0x0F) >> 1)`) and exact day→night sub-palette LUTs.
     pub fn load_pat_shadow_luts(&mut self, pat_bytes: &[u8]) -> usize {
         self.classic_shadow_luts.clear();
+        self.classic_night_luts.clear();
         if pat_bytes.len() < 8 {
             return 0;
         }
@@ -92,6 +122,7 @@ impl PalCompositor {
             ]) as usize;
             if o1 <= o0 || o1 > pat_bytes.len() || o1 - o0 < 768 {
                 self.classic_shadow_luts.push(std::sync::Arc::new(std::collections::HashMap::new()));
+                self.classic_night_luts.push(std::collections::HashMap::new());
                 continue;
             }
             let chunk = &pat_bytes[o0..o0 + 768];
@@ -108,6 +139,18 @@ impl PalCompositor {
                 lut.entry(pal[c]).or_insert(pal[sh]);
             }
             self.classic_shadow_luts.push(std::sync::Arc::new(lut));
+            let mut nlut = std::collections::HashMap::new();
+            if o1 - o0 >= 1536 {
+                let nchunk = &pat_bytes[o0 + 768..o0 + 1536];
+                nlut.reserve(256);
+                for c in 0..256 {
+                    let r = (nchunk[c * 3] << 2) as u32;
+                    let g = (nchunk[c * 3 + 1] << 2) as u32;
+                    let b = (nchunk[c * 3 + 2] << 2) as u32;
+                    nlut.entry(pal[c]).or_insert((r << 16) | (g << 8) | b);
+                }
+            }
+            self.classic_night_luts.push(nlut);
         }
         self.classic_shadow_luts.len()
     }
