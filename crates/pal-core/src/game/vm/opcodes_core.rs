@@ -173,7 +173,13 @@ impl Game {
                             };
                             let sp_s = norm(&s.speaker);
                             let sp_t = norm(&s.speaker_hant);
-                            if sp_s != norm(hans) && sp_t != norm(hant) {
+                            let matches_alias = matches!(
+                                (self.vmc.dialogue.portrait_id, sp_s.as_str(), sp_t.as_str()),
+                                (37, "醉道士", _) | (37, _, "醉道士")
+                                    | (73, "青儿", _) | (73, _, "青兒")
+                                    | (82, "姥姥", _) | (82, _, "姥姥")
+                            );
+                            if sp_s != norm(hans) && sp_t != norm(hant) && !matches_alias {
                                 self.vmc.dialogue.portrait_id = 0;
                             }
                         }
