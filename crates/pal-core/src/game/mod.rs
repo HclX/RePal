@@ -187,6 +187,8 @@ pub struct Game {
     /// Monotonic 10 Hz overworld frame counter matching SDLPAL `gpGlobals->dwFrameNum`
     /// (used for odd/even frame gating on `0x0011` / `0x007C` NPC walks).
     pub(crate) auto_frame_num: u32,
+    /// `auto_frame_num` on which `0x006E` (`party_walk_step`) last moved the party.
+    pub party_walk_step_frame: Option<u32>,
     auto_walk: VecDeque<(i32, i32)>,
     pending_click_event: u16,
     suppressed: BTreeMap<u16, (i32, bool)>,
@@ -240,6 +242,7 @@ impl Game {
             move_cd: 0,
             auto_cd: 0,
             auto_frame_num: 0,
+            party_walk_step_frame: None,
             auto_walk: VecDeque::new(),
             pending_click_event: 0,
             suppressed: BTreeMap::new(),
@@ -958,6 +961,7 @@ impl Game {
         self.move_cd = 0;
         self.auto_cd = 0;
         self.auto_frame_num = 0;
+        self.party_walk_step_frame = None;
         self.auto_walk.clear();
         self.pending_click_event = 0;
         self.suppressed.clear();

@@ -141,10 +141,34 @@ fn ui_key_for_name(key: &str) -> Option<UiKey> {
     }
 }
 
-fn dump_snapshot(app: &mut HeadlessApp, out_dir: &Path, label: &str, virtual_ms: u32, tick_idx: u32) {
+fn dump_snapshot(
+    app: &mut HeadlessApp,
+    out_dir: &Path,
+    label: &str,
+    virtual_ms: u32,
+    tick_idx: u32,
+    prev_fb_pixels: &[u8],
+) {
+    // SDLPAL `play.c:548`: `PAL_MakeScene()` runs before `0x006E` (`party_walk_step`) updates
+    // `gpGlobals->viewport`, so the visual frame stays on the pre-step viewport for 100 ms.
+    let defer_006e = !app.rt.ui.is_modal_open()
+        && app
+            .rt
+            .game
+            .as_ref()
+            .is_some_and(|g| g.party_walk_step_frame == Some(g.auto_frame_num()));
     app.render_settled_frame();
     let png_path = out_dir.join(format!("frame_{}.png", label));
-    if let Err(e) = app.export_png(&png_path) {
+    let export_res = if defer_006e && prev_fb_pixels.len() == app.rt.compositor.fb.pixels.len() {
+        let mut tmp = prev_fb_pixels.to_vec();
+        std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
+        let res = app.export_png(&png_path);
+        std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
+        res
+    } else {
+        app.export_png(&png_path)
+    };
+    if let Err(e) = export_res {
         eprintln!("[repal-oracle] ERROR saving {}: {}", png_path.display(), e);
     }
 
@@ -416,6 +440,7 @@ fn main() {
     // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1410,1445`): a direction key that dismisses
     // a dialogue consumes that 100 ms `FRAME_TIME` before movement resumes.
     let mut dialog_dismiss_cd: u32 = 0;
+    let mut prev_fb_pixels: Vec<u8> = Vec::new();
 
     while virtual_ms <= script.max_ms {
         let mut interact = false;
@@ -475,7 +500,7 @@ fn main() {
         }
 
         for label in pending_captures {
-            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx);
+            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx, &prev_fb_pixels);
         }
 
         let mut held_dir: i8 = -1;
@@ -504,6 +529,8 @@ fn main() {
             // Match SDLPAL `PAL_MakeScene()` 10 Hz rendering so Classic no-clear `fb` keeps
             // the exact previous 100 ms frame's pixels inside 1px GOP diamond corner seams.
             if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
+                prev_fb_pixels.clear();
+                prev_fb_pixels.extend_from_slice(&app.rt.compositor.fb.pixels);
                 app.rt.render_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
