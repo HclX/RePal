@@ -290,6 +290,37 @@ impl UiState {
             }
             UiView::StatusFbp000 => {
                 let n = state.party.len().max(1);
+                if self.classic_strict && !self.status_from_battle {
+                    // Authentic SDLPAL `PAL_PlayerStatus` (`uigame.c:1010-1011, 1269-1285`):
+                    // Up/Left at first member, Down/Right/Confirm at last member, or Menu/Cancel
+                    // exits straight back to the field (`goto out;`).
+                    match key {
+                        UiKey::Left | UiKey::Up | UiKey::PageUp => {
+                            if self.active_role_idx == 0 {
+                                self.opened_via_hotkey = false;
+                                self.view = UiView::None;
+                            } else {
+                                self.active_role_idx -= 1;
+                            }
+                            return UiAction::None;
+                        }
+                        UiKey::Right | UiKey::Down | UiKey::PageDown | UiKey::Confirm => {
+                            if self.active_role_idx + 1 >= n {
+                                self.opened_via_hotkey = false;
+                                self.view = UiView::None;
+                            } else {
+                                self.active_role_idx += 1;
+                            }
+                            return UiAction::None;
+                        }
+                        UiKey::Cancel | UiKey::MenuToggle => {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                            return UiAction::None;
+                        }
+                        _ => return UiAction::None,
+                    }
+                }
                 match key {
                     UiKey::Left | UiKey::Up | UiKey::PageUp => {
                         self.active_role_idx = (self.active_role_idx + n - 1) % n;
@@ -1108,13 +1139,10 @@ impl UiState {
             match self.root_cursor {
                 0 => {
                     self.status_from_battle = false;
-                    if state.party.len() > 1 {
-                        self.role_cursor = 0;
-                        self.view = UiView::RoleSelect(RoleSelectTarget::Status);
-                    } else {
-                        self.active_role_idx = 0;
-                        self.view = UiView::StatusFbp000;
-                    }
+                    // Authentic SDLPAL `uigame.c:1010` (`PAL_PlayerStatus`): open Status directly
+                    // on party leader; Left/Right cycles members.
+                    self.active_role_idx = 0;
+                    self.view = UiView::StatusFbp000;
                 }
                 1 => {
                     if state.party.len() > 1 {
