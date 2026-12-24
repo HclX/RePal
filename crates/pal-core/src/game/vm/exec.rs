@@ -601,29 +601,10 @@ impl Game {
                 continue;
             }
             if ev.state > 0 && !ev.auto.is_none() {
-                let (px, py) = (ev.x, ev.y);
                 let start = ev.auto;
                 self.exec_chain_sync(start, id, Caller::Auto(id));
                 if self.loading_scene {
                     return;
-                }
-                let lead_now = self.world.leader().clone();
-                let Some(ev) = self.world.event(id) else { continue };
-                if self.fg.is_none()
-                    && !self.battle_active()
-                    && (ev.x != px || ev.y != py)
-                    && ev.state > 0
-                    && ev.vanish_time == 0
-                    && !ev.trigger.is_none()
-                    && ev.trigger_mode >= 4
-                {
-                    let iso = (ev.x - lead_now.x).abs() + (ev.y - lead_now.y).abs() * 2;
-                    if iso < (ev.trigger_mode - 4) * 32 + 16 {
-                        self.sync_obstacles(0);
-                        self.face_event_on_touch(id);
-                        self.trigger_event(id);
-                        return;
-                    }
                 }
             }
             // Authentic SDLPAL `play.c:197-232`: if a solid visible NPC ends its step overlapping
