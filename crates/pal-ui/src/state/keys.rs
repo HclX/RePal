@@ -219,7 +219,7 @@ impl UiState {
                 }
             }
             UiView::RootMenu => {
-                let count = if self.replay_mode { 4 } else { 5 };
+                let count = if self.replay_mode || self.classic_strict { 4 } else { 5 };
                 if self.root_cursor >= count {
                     self.root_cursor = 0;
                 }

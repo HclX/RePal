@@ -72,7 +72,7 @@ pub(super) fn draw_root_menu(
 
     // Top-left Cash single-line scroll box (`PAL_ShowCash`)
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
-    let cash_len = if state.cash >= 1_000_000 { 7 } else { 5 };
+    let cash_len = if !ui.classic_strict && state.cash >= 1_000_000 { 7 } else { 5 };
     draw_pal_single_line_box(fb, cache, 0, 0, cash_len, s, hd);
     let (cash_tx, cash_ty, cash_px, cash_color, cash_outline, cash_nx, cash_ny) = if classic_wor16 {
         (10, 10, 16u16, Color::BLACK, Color::rgba(0, 0, 0, 0), 49, 14)
@@ -88,14 +88,16 @@ pub(super) fn draw_root_menu(
         cash_color,
         cash_outline,
     );
-    let digits = if state.cash >= 1_000_000 { 8 } else { 6 };
-    draw_pal_number(fb, cache, state.cash, digits, cash_nx, cash_ny, NumColor::Yellow, true, s, hd);
+    let digits = if !ui.classic_strict && state.cash >= 1_000_000 { 8 } else { 6 };
+    let cash_val = if ui.classic_strict { state.cash % 1_000_000 } else { state.cash };
+    draw_pal_number(fb, cache, cash_val, digits, cash_nx, cash_ny, NumColor::Yellow, true, s, hd);
 
     // Left 9-slice Style 0 scroll box at `(3, 37)` (`PAL_InGameMenu`)
     let bx = 3;
     let by = 37;
     let n_cols = if ui.lang.is_en() { 2 } else { 1 };
-    let (bw, _) = draw_pal_box(fb, cache, bx, by, 4, n_cols, 0, s, hd);
+    let box_rows = if ui.classic_strict { 3 } else { 4 };
+    let (bw, _) = draw_pal_box(fb, cache, bx, by, box_rows, n_cols, 0, s, hd);
 
     let root_labels = [
         tr(ui, "狀態", "状态", "Status"),
@@ -104,11 +106,18 @@ pub(super) fn draw_root_menu(
         tr(ui, "系統", "系统", "System"),
         tr(ui, "重製", "重制", "Remake"),
     ];
-    for (i, label) in root_labels.iter().enumerate() {
+    let n_items = if ui.classic_strict { 4 } else { 5 };
+    for (i, label) in root_labels.iter().take(n_items).enumerate() {
         let ry = by + 13 + (i as i32) * 18;
         let sel = ui.root_cursor == i;
         let color = if sel {
-            if interactive { Color::GOLD_HI } else { CONFIRMED_GREEN }
+            if ui.classic_strict {
+                Color([252, 200, 112, 255])
+            } else if interactive {
+                Color::GOLD_HI
+            } else {
+                CONFIRMED_GREEN
+            }
         } else if classic_wor16 {
             Color([196, 184, 172, 255])
         } else {

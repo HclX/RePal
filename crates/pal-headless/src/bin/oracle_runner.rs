@@ -245,6 +245,7 @@ fn main() {
     let mut fade_ms: u32 = 0;
     let mut wor16_map: Option<PathBuf> = None;
     let mut wor16_fon: Option<PathBuf> = None;
+    let mut classic_strict = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -278,6 +279,7 @@ fn main() {
                 i += 1;
             }
             "--hd" => hd_mode = true,
+            "--classic-strict" => classic_strict = true,
             _ => {}
         }
         i += 1;
@@ -298,6 +300,7 @@ fn main() {
     let _ = fs::create_dir_all(&out_dir);
 
     let mut app = HeadlessApp::new(&assets_dir, hd_mode);
+    app.rt.ui.classic_strict = classic_strict;
     if !hd_mode {
         if let (Some(map_p), Some(fon_p)) = (&wor16_map, &wor16_fon) {
             if let (Ok(map_s), Ok(fon_b)) = (fs::read_to_string(map_p), fs::read(fon_p)) {

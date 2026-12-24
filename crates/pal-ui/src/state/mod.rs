@@ -295,6 +295,9 @@ pub struct UiState {
     /// True when a field menu (`ItemGrid`, `EquipFbp001`, `MagicGrid`, `StatusFbp000`) was opened directly
     /// via an SDLPAL field hotkey (`E`/`W`/`F`/`S`, `play.c:558-585`) so Cancel returns straight to the field.
     pub opened_via_hotkey: bool,
+    /// Opt-in SDLPAL strict Classic parity flag (hides RePal-only `重製` root menu item and matches
+    /// 6-digit cash display for deterministic oracle fuzzing; `false` by default).
+    pub classic_strict: bool,
     pub battle_victory: BattleVictoryInfo,
     pub battle_memory: [RoleBattleMemory; 6],
     pub field_magic_memory: [u16; 6],
@@ -419,6 +422,7 @@ impl UiState {
             battle_item_filter: BattleItemFilter::All,
             status_from_battle: false,
             opened_via_hotkey: false,
+            classic_strict: false,
             battle_victory: BattleVictoryInfo::default(),
             battle_memory: [RoleBattleMemory::default(); 6],
             field_magic_memory: [0; 6],
