@@ -560,7 +560,10 @@ impl PalRuntime {
             if cur_auto_frame > prev_auto_frame {
                 self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
                 self.wave_menu_sub_ticks = 0;
-            } else if self.world.battle.active && self.battle_intro_ticks == 0 {
+            } else if self.world.battle.active
+                && self.battle_intro_ticks == 0
+                && matches!(self.ui.view, UiView::None | UiView::BattleHud(_))
+            {
                 // Authentic SDLPAL `battle.c:85,586,771`: `PAL_BattleMakeScene()` calls
                 // `PAL_ApplyWave(g_Battle.lpSceneBuf)` every `BATTLE_FRAME_TIME` (40 ms = 2 ticks).
                 self.wave_menu_sub_ticks += 1;
