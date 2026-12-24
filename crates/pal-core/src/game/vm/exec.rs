@@ -368,34 +368,30 @@ impl Game {
         let (mut changed, mut hp_gain, mut mp_gain) = (false, 0, 0);
         for rid in targets {
             let Some(r) = self.world.roles.get_mut(rid) else { continue };
-            if hp != 0 {
-                if hp > 0 && r.hp <= 0 {
-                    // Non-revive HP heal (`0x001B`) does not resurrect KO'd party members.
-                } else {
-                    let prev = r.hp;
-                    r.hp = (r.hp + hp).max(0).min(r.max_hp);
-                    if r.hp != prev {
-                        changed = true;
-                        let delta = r.hp - prev;
-                        hp_gain += delta;
-                        if delta > 0 {
-                            if let Some(b) = self.battle.as_mut() {
-                                if let Some((hx, hy)) = b.heroes.iter().find(|x| x.role == rid).map(|x| (x.x, x.y)) {
-                                    b.float(hx, hy - 30, format!("+{delta}"), [110, 240, 120]);
-                                }
+            // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`): only alive roles, and
+            // always clamp both HP and MP to `[0, max_*]` even when `sHP == 0` or `sMP == 0`.
+            if r.hp <= 0 {
+                continue;
+            }
+            let (prev_hp, prev_mp) = (r.hp, r.mp);
+            r.hp = (r.hp + hp).clamp(0, r.max_hp);
+            r.mp = (r.mp + mp).clamp(0, r.max_mp);
+            if r.hp != prev_hp || r.mp != prev_mp {
+                changed = true;
+                let hp_d = r.hp - prev_hp;
+                if hp_d != 0 {
+                    hp_gain += hp_d;
+                    if hp_d > 0 {
+                        if let Some(b) = self.battle.as_mut() {
+                            if let Some((hx, hy)) = b.heroes.iter().find(|x| x.role == rid).map(|x| (x.x, x.y)) {
+                                b.float(hx, hy - 30, format!("+{hp_d}"), [110, 240, 120]);
                             }
                         }
                     }
                 }
-            }
-            if mp != 0 && r.hp > 0 {
-                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`): KO'd roles (`hp <= 0`)
-                // cannot gain or lose MP.
-                let prev = r.mp;
-                r.mp = (r.mp + mp).max(0).min(r.max_mp);
-                if r.mp != prev {
-                    changed = true;
-                    mp_gain += r.mp - prev;
+                let mp_d = r.mp - prev_mp;
+                if mp_d != 0 {
+                    mp_gain += mp_d;
                 }
             }
         }

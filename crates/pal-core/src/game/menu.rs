@@ -411,12 +411,15 @@ impl Game {
                         let ids = if all { self.world.party_role_ids() } else { targets.clone() };
                         for id in ids {
                             if let Some(r) = self.world.roles.get_mut(id) {
-                                if delta > 0 && (r.hp <= 0 || r.hp >= r.max_hp) {
+                                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`):
+                                // only alive roles; always clamp both HP and MP even when sMP == 0.
+                                if r.hp <= 0 {
                                     continue;
                                 }
-                                let prev = r.hp;
-                                r.hp = (r.hp + delta).max(0).min(r.max_hp);
-                                if r.hp != prev {
+                                let (prev_hp, prev_mp) = (r.hp, r.mp);
+                                r.hp = (r.hp + delta).clamp(0, r.max_hp);
+                                r.mp = r.mp.clamp(0, r.max_mp);
+                                if r.hp != prev_hp || r.mp != prev_mp {
                                     succeeded = true;
                                 }
                             }
@@ -428,12 +431,15 @@ impl Game {
                         let ids = if all { self.world.party_role_ids() } else { targets.clone() };
                         for id in ids {
                             if let Some(r) = self.world.roles.get_mut(id) {
-                                if delta > 0 && (r.hp <= 0 || r.mp >= r.max_mp) {
+                                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`):
+                                // only alive roles; always clamp both HP and MP even when sHP == 0.
+                                if r.hp <= 0 {
                                     continue;
                                 }
-                                let prev = r.mp;
-                                r.mp = (r.mp + delta).max(0).min(r.max_mp);
-                                if r.mp != prev {
+                                let (prev_hp, prev_mp) = (r.hp, r.mp);
+                                r.hp = r.hp.clamp(0, r.max_hp);
+                                r.mp = (r.mp + delta).clamp(0, r.max_mp);
+                                if r.hp != prev_hp || r.mp != prev_mp {
                                     succeeded = true;
                                 }
                             }
