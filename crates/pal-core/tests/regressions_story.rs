@@ -165,25 +165,49 @@ fn sdlpal_p0_battle_end_return_continues_cutscene() {
     assert_eq!(h.game.world.item_count(99), 2, "instructions after battle_end_return must run");
 }
 
-/// SDLPAL Batch 1 P0: `0x0079` (`branch_if_role_in_party`) compares DOS rgwName word IDs (36..41).
+/// SDLPAL Batch 1 P0: `0x0079` (`branch_if_role_in_party`) compares DOS rgwName word IDs
+/// `[36, 37, 38, 40, 39, 41]` (note A-Nu is word ID 39 / role 4; Empress Wu is word ID 40 / role 3).
 #[test]
 fn sdlpal_p0_branch_if_role_in_party_word_ids() {
     let mut h = NativeHost::new();
     h.reset_new_game();
     h.enter_scene(1, false);
-    // Party has role 0 (Xiaoyao, word ID 36), NOT role 3 (Empress Wu, word ID 39).
+    // Party has role 0 (Xiaoyao, word ID 36), NOT role 4 (A-Nu, word ID 39) or role 3 (Empress Wu, word ID 40).
     h.game.prog.load_block("_t_role_hit", &serde_json::json!([
         {"op": "item_add", "item_id": 98, "count": 1},
         {"op": "end"}
     ])).unwrap();
     h.game.prog.load_block("_t_role_chk", &serde_json::json!([
         {"op": "branch_if_role_in_party", "args": [39, "_t_role_hit"]},
+        {"op": "branch_if_role_in_party", "args": [40, "_t_role_hit"]},
         {"op": "branch_if_role_in_party", "args": [36, "_t_role_hit"]},
         {"op": "end"}
     ])).unwrap();
     assert!(h.game.run_script("_t_role_chk", 0));
     assert!(h.settle(500));
     assert_eq!(h.game.world.item_count(98), 1, "word ID 36 must match Xiaoyao in party");
+
+    // Issue #121: with A-Nu (role 4) in party, word ID 39 MUST match and 40 MUST NOT.
+    h.game.world.party[0].role_id = 4;
+    h.game.prog.load_block("_t_anu_chk", &serde_json::json!([
+        {"op": "branch_if_role_in_party", "args": [40, "_t_role_hit"]},
+        {"op": "branch_if_role_in_party", "args": [39, "_t_role_hit"]},
+        {"op": "end"}
+    ])).unwrap();
+    assert!(h.game.run_script("_t_anu_chk", 0));
+    assert!(h.settle(500));
+    assert_eq!(h.game.world.item_count(98), 2, "word ID 39 must match A-Nu (role 4)");
+
+    // With Empress Wu (role 3) in party, word ID 40 MUST match and 39 MUST NOT.
+    h.game.world.party[0].role_id = 3;
+    h.game.prog.load_block("_t_wu_chk", &serde_json::json!([
+        {"op": "branch_if_role_in_party", "args": [39, "_t_role_hit"]},
+        {"op": "branch_if_role_in_party", "args": [40, "_t_role_hit"]},
+        {"op": "end"}
+    ])).unwrap();
+    assert!(h.game.run_script("_t_wu_chk", 0));
+    assert!(h.settle(500));
+    assert_eq!(h.game.world.item_count(98), 3, "word ID 40 must match Empress Wu (role 3)");
 }
 
 /// SDLPAL Batch 1 P0: `0x0023` (`role_unequip`) uses 0-based role index, and `0x0020` (`item_remove`)

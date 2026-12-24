@@ -396,15 +396,20 @@ impl Game {
                 if self.world.scene_id as i32 == a[0] && ins.lbl[1] != NO_LABEL { goto(ins.lbl[1]) } else { Flow::Next }
             }
             "branch_if_role_in_party" => {
-                // SDLPAL 0x0079: compares against DOS rgwName word IDs (36=Xiaoyao..41=Gai Luojiao).
+                // SDLPAL 0x0079: compares against DOS PLAYERROLES.rgwName WORD.DAT IDs.
+                // Actual DATA.MKF #3 table is [36, 37, 38, 40, 39, 41] — A-Nu (39) is role 4
+                // and Empress Wu (40) is role 3 (NOT strictly linear raw - 36).
                 // Keep 1..=6 fallback for custom mods.
                 let raw = a[0];
-                let want = if (36..=41).contains(&raw) {
-                    raw - 36
-                } else if (1..=6).contains(&raw) {
-                    raw - 1
-                } else {
-                    -1
+                let want = match raw {
+                    36 => 0, // 李逍遥
+                    37 => 1, // 赵灵儿
+                    38 => 2, // 林月如
+                    39 => 4, // 阿奴
+                    40 => 3, // 巫后
+                    41 => 5, // 盖罗娇
+                    1..=6 => raw - 1,
+                    _ => -1,
                 };
                 let present = want >= 0 && self.world.party.iter().any(|p| p.role_id as i32 == want);
                 if present && ins.lbl[1] != NO_LABEL { goto(ins.lbl[1]) } else { Flow::Next }
