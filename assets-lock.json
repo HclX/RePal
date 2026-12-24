@@ -1,13 +1,13 @@
 {
   "format": "repal-packs/1",
   "schema_version": 1,
-  "version": "packs-v10",
+  "version": "packs-v11",
   "manifest": {
     "urls": [
-      "https://raw.githubusercontent.com/HclX/RePal_Packs/packs-v10/pack-manifest.json",
-      "https://cdn.jsdelivr.net/gh/HclX/RePal_Packs@packs-v10/pack-manifest.json"
+      "https://raw.githubusercontent.com/HclX/RePal_Packs/packs-v11/pack-manifest.json",
+      "https://cdn.jsdelivr.net/gh/HclX/RePal_Packs@packs-v11/pack-manifest.json"
     ],
-    "sha256": "cc7b682320d15e1a420b6651307d20501e302ccf437f0018372f483175790bd5",
+    "sha256": "38bb9b10ae8908b453815b46d6176d51ecc393184cc1b8449e4e04b3df0401d5",
     "size_bytes": 121795
   }
 }
