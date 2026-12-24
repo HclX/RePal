@@ -26,6 +26,11 @@ impl Game {
         let s = speed.max(1);
         let (max_dx, max_dy) = (s * 2, s);
         if dx.abs() <= max_dx && dy.abs() <= max_dy {
+            if dx == 0 && dy == 0 {
+                // Authentic SDLPAL `PAL_PartyWalkTo` / `PAL_PartyRideEventObject`: zero-distance
+                // walk returns immediately without pushing `rgTrail` or moving followers.
+                return true;
+            }
             if ride > 0 {
                 let step_dx = gx - lead.x;
                 let step_dy = gy - lead.y;
