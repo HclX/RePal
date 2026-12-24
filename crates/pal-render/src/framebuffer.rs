@@ -33,6 +33,13 @@ impl Color {
     }
 }
 
+/// Active 256-entry 1995 `PAT.MKF` palette for authentic Classic `PAL_RLEBlitMonoColor`.
+#[derive(Clone, Debug)]
+pub struct ClassicPalette {
+    pub colors: [u32; 256],
+    pub rgb_to_idx: std::collections::HashMap<u32, u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Framebuffer {
     pub width: u32,
@@ -41,6 +48,8 @@ pub struct Framebuffer {
     /// Optional active `PAT.MKF` `PAL_CalcShadowColor` LUT for nested Classic UI shadows
     /// falling on already-opaque UI pixels inside `ui_layer`.
     pub shadow_lut: Option<std::sync::Arc<std::collections::HashMap<u32, u32>>>,
+    /// Optional active `PAT.MKF` 256-color palette for authentic Classic `PAL_RLEBlitMonoColor`.
+    pub classic_palette: Option<std::sync::Arc<ClassicPalette>>,
 }
 
 impl Framebuffer {
@@ -50,6 +59,7 @@ impl Framebuffer {
             height,
             pixels: vec![0u8; (width as usize) * (height as usize) * 4],
             shadow_lut: None,
+            classic_palette: None,
         }
     }
 
@@ -897,6 +907,83 @@ impl Framebuffer {
         }
     }
 
+    /// Authentic Classic `PAL_RLEBlitMonoColor` (`palcommon.c:457-635`):
+    /// maps each opaque pixel's RGB to its active `PAT.MKF` palette index, keeps its
+    /// low 4-bit ramp shade, applies `color_shift` (clamped 0..=15), and outputs
+    /// `pal[(base_color & 0xF0) | shade]`. Falls back to `blit_region_mono` when no
+    /// Classic palette is attached.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_region_pal_mono(
+        &mut self,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        dx: i32,
+        dy: i32,
+        dw: i32,
+        dh: i32,
+        base_color: u8,
+        color_shift: i32,
+        fallback_tint: [u8; 3],
+    ) {
+        let Some(pal) = self.classic_palette.clone() else {
+            self.blit_region_mono(src, src_w, src_h, sx, sy, sw, sh, dx, dy, dw, dh, fallback_tint);
+            return;
+        };
+        if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || src_w == 0 || src_h == 0 {
+            return;
+        }
+        let dst_x0 = dx.max(0).min(self.width as i32);
+        let dst_y0 = dy.max(0).min(self.height as i32);
+        let dst_x1 = (dx + dw).max(0).min(self.width as i32);
+        let dst_y1 = (dy + dh).max(0).min(self.height as i32);
+        if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
+            return;
+        }
+        let fb_w = self.width as usize;
+        let sw_u = src_w as usize;
+        let bcol = base_color & 0xF0;
+
+        for py in dst_y0..dst_y1 {
+            let v = sy + ((py - dy) as i64 * sh as i64 / dh as i64) as i32;
+            if v < 0 || v >= src_h as i32 {
+                continue;
+            }
+            let src_row = (v as usize) * sw_u;
+            let dst_row = (py as usize) * fb_w;
+            for px in dst_x0..dst_x1 {
+                let u = sx + ((px - dx) as i64 * sw as i64 / dw as i64) as i32;
+                if u < 0 || u >= src_w as i32 {
+                    continue;
+                }
+                let si = (src_row + u as usize) * 4;
+                if si + 3 >= src.len() || src[si + 3] == 0 {
+                    continue;
+                }
+                let key = (((src[si] & 0xFC) as u32) << 16)
+                    | (((src[si + 1] & 0xFC) as u32) << 8)
+                    | ((src[si + 2] & 0xFC) as u32);
+                let out_rgb = if let Some(&idx) = pal.rgb_to_idx.get(&key) {
+                    let shade = ((idx & 0x0F) as i32 + color_shift).clamp(0, 15) as u8;
+                    pal.colors[(bcol | shade) as usize]
+                } else {
+                    let luma = (src[si] as u32 * 77 + src[si + 1] as u32 * 150 + src[si + 2] as u32 * 29) >> 8;
+                    let shade = (((luma as i32 * 15) / 255) + color_shift).clamp(0, 15) as u8;
+                    pal.colors[(bcol | shade) as usize]
+                };
+                let di = (dst_row + px as usize) * 4;
+                self.pixels[di] = (out_rgb >> 16) as u8;
+                self.pixels[di + 1] = ((out_rgb >> 8) & 0xFF) as u8;
+                self.pixels[di + 2] = (out_rgb & 0xFF) as u8;
+                self.pixels[di + 3] = 255;
+            }
+        }
+    }
+
     /// Soft radial elliptical ground shadow for `shadowStripped` Track-B HD characters.
     pub fn draw_soft_ellipse_shadow(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, max_alpha: u8) {
         if rx <= 0 || ry <= 0 || max_alpha == 0 {
@@ -1406,7 +1493,7 @@ mod upscale_cache_tests {
             for (i, b) in a.pixels.iter_mut().enumerate() {
                 *b = (i * 7 % 251) as u8;
             }
-            let mut b = Framebuffer { width: a.width, height: a.height, pixels: a.pixels.clone(), shadow_lut: None };
+            let mut b = Framebuffer { width: a.width, height: a.height, pixels: a.pixels.clone(), shadow_lut: None, classic_palette: None };
             a.blit_region_scaled(&tex, w, h, 0, 0, w as i32, h as i32, dx, dy, (w * 2) as i32, (h * 2) as i32, 255);
             b.blit_region_scaled(&up, w * 2, h * 2, 0, 0, (w * 2) as i32, (h * 2) as i32, dx, dy, (w * 2) as i32, (h * 2) as i32, 255);
             assert!(a.pixels == b.pixels, "mismatch at offset ({dx},{dy})");
@@ -1443,8 +1530,8 @@ mod upscale_cache_tests {
 
         // Test both 1:1 fast path and 2x->4x bilinear scaled path
         for (dw, dh) in [(mw as i32, mh as i32), (mw as i32 * 2, mh as i32 * 2)] {
-            let mut fb_rgba = Framebuffer { width: 64, height: 48, pixels: base.clone(), shadow_lut: None };
-            let mut fb_a8 = Framebuffer { width: 64, height: 48, pixels: base.clone(), shadow_lut: None };
+            let mut fb_rgba = Framebuffer { width: 64, height: 48, pixels: base.clone(), shadow_lut: None, classic_palette: None };
+            let mut fb_a8 = Framebuffer { width: 64, height: 48, pixels: base.clone(), shadow_lut: None, classic_palette: None };
             fb_rgba.blit_masked_from_ground(&ground, &mask_rgba, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
             fb_a8.blit_masked_from_ground(&ground, &mask_a8, mw, mh, 0, 0, mw as i32, mh as i32, 7, 5, dw, dh);
             assert_eq!(fb_rgba.pixels, fb_a8.pixels, "A8 vs RGBA mismatch for {dw}x{dh}");

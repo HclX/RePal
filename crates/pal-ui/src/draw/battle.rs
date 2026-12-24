@@ -153,8 +153,19 @@ pub(super) fn draw_battle_hud(
         if selected {
             blit_atlas_frame(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd);
         } else if valid {
-            let tint = if !hd { [170, 170, 170] } else { [132, 132, 140] };
-            blit_atlas_frame_mono(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, tint);
+            if !hd {
+                // Authentic SDLPAL `uibattle.c:1072`: `PAL_RLEBlitMonoColor(..., 0, -4)`.
+                blit_atlas_frame_pal_mono(
+                    fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, 0x00, -4, [170, 170, 170],
+                );
+            } else {
+                blit_atlas_frame_mono(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, [132, 132, 140]);
+            }
+        } else if !hd {
+            // Authentic SDLPAL `uibattle.c:1077`: `PAL_RLEBlitMonoColor(..., 0x10, -4)`.
+            blit_atlas_frame_pal_mono(
+                fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, 0x10, -4, [128, 44, 44],
+            );
         } else {
             blit_atlas_frame_mono(fb, cache, "ui", "spriteui", fidx, ix * s, iy * s, s, hd, [128, 44, 44]);
         }

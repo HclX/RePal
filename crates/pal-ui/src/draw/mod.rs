@@ -32,6 +32,7 @@ use pal_render::font::FontEngine;
 use pal_render::framebuffer::{Color, Framebuffer, SHADOW_SENTINEL_ALPHA};
 use pal_render::world::{
     atlas_frame_size, blit_atlas_frame, blit_atlas_frame_fit, blit_atlas_frame_mono,
+    blit_atlas_frame_pal_mono,
     blit_atlas_frame_shadow, BattleVisuals,
 };
 

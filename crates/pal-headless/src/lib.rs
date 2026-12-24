@@ -439,7 +439,7 @@ pub fn small_fair_view(fb: &pal_render::framebuffer::Framebuffer) -> Result<pal_
     let (cw, ch) = if w * 10 > h * 16 { (h * 16 / 10, h) } else { (w, w * 10 / 16) };
     let view = image::imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
     let small = image::imageops::resize(&view, 640, 400, image::imageops::FilterType::Triangle);
-    Ok(pal_render::framebuffer::Framebuffer { width: 640, height: 400, pixels: small.into_raw(), shadow_lut: None })
+    Ok(pal_render::framebuffer::Framebuffer { width: 640, height: 400, pixels: small.into_raw(), shadow_lut: None, classic_palette: None })
 }
 
 /// Compute percentage of pixels that are non-black (0.0..=1.0).

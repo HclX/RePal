@@ -544,6 +544,58 @@ pub fn blit_atlas_frame_mono(
     Some((fw * scale, fh * scale))
 }
 
+/// Blit an atlas frame using authentic Classic `PAL_RLEBlitMonoColor` (`base_color`, `color_shift`)
+/// when a `PAT.MKF` palette is attached to `fb`, otherwise falls back to `blit_region_mono`.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_atlas_frame_pal_mono(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    category: &str,
+    base: &str,
+    frame_idx: usize,
+    dst_x: i32,
+    dst_y: i32,
+    scale: i32,
+    hd: bool,
+    base_color: u8,
+    color_shift: i32,
+    fallback_tint: [u8; 3],
+) -> Option<(i32, i32)> {
+    let meta_key = atlas_meta_key(category, base);
+    let tex_key = atlas_tex_key(category, base, hd);
+    let (meta_w, [fx, fy, fw, fh]) = {
+        let meta = cache.get_or_request_atlas(&meta_key)?;
+        let rect = *meta.frames.get(frame_idx)?;
+        (meta.w, rect)
+    };
+    if fw <= 0 || fh <= 0 {
+        return None;
+    }
+    let tex = cache.get_or_request_texture(&tex_key)?;
+    let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
+        (tex.width / meta_w).max(1) as i32
+    } else {
+        1
+    };
+    fb.blit_region_pal_mono(
+        &tex.pixels,
+        tex.width,
+        tex.height,
+        fx * tex_scale,
+        fy * tex_scale,
+        fw * tex_scale,
+        fh * tex_scale,
+        dst_x,
+        dst_y,
+        fw * scale,
+        fh * scale,
+        base_color,
+        color_shift,
+        fallback_tint,
+    );
+    Some((fw * scale, fh * scale))
+}
+
 /// Blit an atlas frame scaled to fit inside `(max_w, max_h)` while preserving aspect ratio (centered).
 #[allow(clippy::too_many_arguments)]
 pub fn blit_atlas_frame_fit(

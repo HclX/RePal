@@ -35,6 +35,7 @@ pub struct PalCompositor {
     crossfade_backup_dims: (u32, u32),
     last_crossfade_seq: u32,
     classic_shadow_luts: Vec<std::sync::Arc<std::collections::HashMap<u32, u32>>>,
+    classic_palettes: Vec<std::sync::Arc<framebuffer::ClassicPalette>>,
     classic_night_luts: Vec<std::collections::HashMap<u32, u32>>,
     pub classic_shadow_palette: usize,
 }
@@ -62,6 +63,7 @@ impl PalCompositor {
             crossfade_backup_dims: (0, 0),
             last_crossfade_seq: 0,
             classic_shadow_luts: Vec::new(),
+            classic_palettes: Vec::new(),
             classic_night_luts: Vec::new(),
             classic_shadow_palette: 0,
         }
@@ -98,6 +100,7 @@ impl PalCompositor {
     /// (`(idx & 0xF0) | ((idx & 0x0F) >> 1)`) and exact day→night sub-palette LUTs.
     pub fn load_pat_shadow_luts(&mut self, pat_bytes: &[u8]) -> usize {
         self.classic_shadow_luts.clear();
+        self.classic_palettes.clear();
         self.classic_night_luts.clear();
         if pat_bytes.len() < 8 {
             return 0;
@@ -122,17 +125,27 @@ impl PalCompositor {
             ]) as usize;
             if o1 <= o0 || o1 > pat_bytes.len() || o1 - o0 < 768 {
                 self.classic_shadow_luts.push(std::sync::Arc::new(std::collections::HashMap::new()));
+                self.classic_palettes.push(std::sync::Arc::new(framebuffer::ClassicPalette {
+                    colors: [0u32; 256],
+                    rgb_to_idx: std::collections::HashMap::new(),
+                }));
                 self.classic_night_luts.push(std::collections::HashMap::new());
                 continue;
             }
             let chunk = &pat_bytes[o0..o0 + 768];
             let mut pal = [0u32; 256];
+            let mut rgb_to_idx = std::collections::HashMap::with_capacity(256);
             for c in 0..256 {
                 let r = (chunk[c * 3] << 2) as u32;
                 let g = (chunk[c * 3 + 1] << 2) as u32;
                 let b = (chunk[c * 3 + 2] << 2) as u32;
                 pal[c] = (r << 16) | (g << 8) | b;
+                rgb_to_idx.entry(pal[c]).or_insert(c as u8);
             }
+            self.classic_palettes.push(std::sync::Arc::new(framebuffer::ClassicPalette {
+                colors: pal,
+                rgb_to_idx,
+            }));
             let mut lut = std::collections::HashMap::with_capacity(256);
             for c in 0..256 {
                 let sh = (c & 0xF0) | ((c & 0x0F) >> 1);
@@ -235,6 +248,11 @@ impl PalCompositor {
             }
             self.ui_layer.shadow_lut = if !self.hd_mode {
                 self.classic_shadow_luts.get(self.classic_shadow_palette).cloned()
+            } else {
+                None
+            };
+            self.ui_layer.classic_palette = if !self.hd_mode {
+                self.classic_palettes.get(self.classic_shadow_palette).cloned()
             } else {
                 None
             };
