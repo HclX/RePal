@@ -1565,10 +1565,14 @@ impl PalRuntime {
             Some(g) => g.tick_count,
             None => self.world.frame_count + 1,
         };
-        let use_exact_night = !self.compositor.hd_mode
+        let classic_wor16 = !self.compositor.hd_mode && self.compositor.fonts.has_wor16_bitmap();
+        let use_exact_night = classic_wor16
             && self.world.night_palette
             && self.compositor.has_classic_night_lut();
-        let fade_after_ui = self.ui.classic_fade_dialog;
+        let classic_black_fade = classic_wor16
+            && self.world.fade_alpha > 0.001
+            && self.world.fade_color == Color::BLACK;
+        let fade_after_ui = self.ui.classic_fade_dialog || classic_black_fade;
         let saved_night = self.world.night_palette;
         let saved_fade = self.world.fade_alpha;
         if use_exact_night {
@@ -1601,25 +1605,31 @@ impl PalRuntime {
             });
         if use_exact_night {
             self.world.night_palette = saved_night;
-            self.world.fade_alpha = saved_fade;
             self.compositor.apply_classic_night_lut();
-            if saved_fade > 0.001 {
-                self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
-            }
-        } else if fade_after_ui {
+        }
+        if fade_after_ui || use_exact_night {
             self.world.fade_alpha = saved_fade;
-            if saved_fade > 0.001 {
-                self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
-            }
         }
         // Classic 320x200 WOR16 mode: quantize RGB channels to exact 6-bit VGA (`v << 2`, `& 0xFC`),
         // reversibly recovering SDLPAL's exact palette bytes from RePal's `(v<<2)|(v>>4)` assets.
-        if !self.compositor.hd_mode && self.compositor.fonts.has_wor16_bitmap() {
+        if classic_wor16 {
             for px in self.compositor.fb.pixels.chunks_exact_mut(4) {
                 px[0] &= 0xFC;
                 px[1] &= 0xFC;
                 px[2] &= 0xFC;
             }
+        }
+        // Apply Classic black fade AFTER 6-bit VGA quantization using SDLPAL's exact
+        // integer shift `(palette[i] * j) >> 6` (`palette.c:177-179, 250-252`).
+        if classic_black_fade {
+            let j = ((1.0 - saved_fade.clamp(0.0, 1.0)) * 64.0).round() as u32;
+            for px in self.compositor.fb.pixels.chunks_exact_mut(4) {
+                px[0] = ((px[0] as u32 * j) >> 6) as u8;
+                px[1] = ((px[1] as u32 * j) >> 6) as u8;
+                px[2] = ((px[2] as u32 * j) >> 6) as u8;
+            }
+        } else if (fade_after_ui || use_exact_night) && saved_fade > 0.001 {
+            self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
         }
         self.last_battle_hud_key = if self.in_battle_hud() {
             Some(self.compute_battle_hud_key())
