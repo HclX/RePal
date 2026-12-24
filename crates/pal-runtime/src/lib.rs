@@ -561,12 +561,22 @@ impl PalRuntime {
         }
         let Some(g) = self.game.as_mut() else { return };
         let prev_auto_frame = g.auto_frame_num();
+        let prev_fade_alpha = g.world.view.fade_alpha;
         g.menu_open = is_menu_view(&self.ui.view);
         g.tick(&input);
         if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
             let cur_auto_frame = g.auto_frame_num();
+            let fade_in_ended = self.ui.classic_strict
+                && prev_fade_alpha > 0.0
+                && prev_fade_alpha < 1.0
+                && g.world.view.fade_alpha == 0.0;
             if cur_auto_frame > prev_auto_frame {
                 self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
+                self.wave_menu_sub_ticks = 0;
+            } else if fade_in_ended {
+                // SDLPAL `scene.c:511` + `PAL_GameMain` after `PAL_FadeIn` returns:
+                // two `PAL_MakeScene()` calls advance `PAL_ApplyWave`'s static index by 2.
+                self.wave_phase_ticks += 2;
                 self.wave_menu_sub_ticks = 0;
             } else if self.world.battle.active
                 && self.battle_intro_ticks == 0
