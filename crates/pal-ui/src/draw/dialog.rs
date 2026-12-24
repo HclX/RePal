@@ -210,6 +210,7 @@ pub(super) fn draw_dialog(
                     prev.at_top,
                     false,
                     None,
+                    ui.classic_selected_color(),
                     s,
                     hd,
                 );
@@ -249,6 +250,7 @@ pub(super) fn draw_dialog(
         ui.dialog.at_top,
         ui.dialog.centered,
         cursor_hint.as_deref(),
+        ui.classic_selected_color(),
         s,
         hd,
     );
@@ -311,6 +313,7 @@ fn draw_borderless_dialog_pane(
     at_top: bool,
     centered: bool,
     cursor_hint: Option<&str>,
+    cursor_fill: Color,
     s: i32,
     hd: bool,
 ) -> (i32, i32) {
@@ -456,10 +459,10 @@ fn draw_borderless_dialog_pane(
         if classic_wor16 {
             // Classic 320x200 SDLPAL dialog wait icon: symmetric 13x7 downward triangle
             // anchored at the bottom-right of the last glyph (`line_y + 9`, `end_x + 3`).
-            let hx = (last_line_end.0).min(text_right - 13).max(body_x);
+            let hx = (last_line_end.0).min(320 - 13).max(body_x);
             let hy = (last_line_end.1 + 8).min(by + bh - 7);
             let border = Color([40, 48, 48, 255]);
-            let fill = Color([232, 208, 96, 255]);
+            let fill = cursor_fill;
             for r in 0..7i32 {
                 let left = r;
                 let right = 12 - r;
