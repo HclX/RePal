@@ -425,6 +425,8 @@ pub struct World {
     pub follower_sprites: Vec<u16>,
     pub roles: Vec<Role>,
     pub inventory: BTreeMap<u16, i32>,
+    /// Authentic DOS `.rpg` `rgInventory` display order (`itemmenu.c`).
+    pub inventory_order: Vec<u16>,
     pub scenes: BTreeMap<u16, Scene>,
     /// Indexed by `id - 1`.
     pub events: Vec<Event>,
@@ -478,6 +480,7 @@ impl World {
             follower_sprites: Vec::new(),
             roles: Vec::new(),
             inventory: BTreeMap::new(),
+            inventory_order: Vec::new(),
             scenes: BTreeMap::new(),
             events: Vec::new(),
             script_counters: HashMap::new(),

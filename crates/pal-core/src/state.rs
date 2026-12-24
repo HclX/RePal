@@ -93,6 +93,8 @@ pub struct GameState {
     pub party_layer: i32,
     pub roles: [RoleState; 6],
     pub inventory: BTreeMap<u16, u16>,
+    /// Authentic DOS `.rpg` `rgInventory` display order (`itemmenu.c`).
+    pub inventory_order: Vec<u16>,
     pub scenes: Vec<SceneState>,
     pub events: Vec<EventState>,
     pub gourd_essences: Vec<u16>,
@@ -131,6 +133,7 @@ impl Clone for GameState {
             party_layer,
             roles,
             inventory,
+            inventory_order,
             scenes,
             events,
             gourd_essences,
@@ -159,6 +162,7 @@ impl Clone for GameState {
             party_layer: *party_layer,
             roles: roles.clone(),
             inventory: inventory.clone(),
+            inventory_order: inventory_order.clone(),
             scenes: scenes.clone(),
             events: events.clone(),
             gourd_essences: gourd_essences.clone(),
@@ -192,6 +196,7 @@ impl PartialEq for GameState {
             party_layer,
             roles,
             inventory,
+            inventory_order,
             scenes,
             events,
             gourd_essences,
@@ -219,6 +224,7 @@ impl PartialEq for GameState {
             && *party_layer == other.party_layer
             && *roles == other.roles
             && *inventory == other.inventory
+            && *inventory_order == other.inventory_order
             && *scenes == other.scenes
             && *events == other.events
             && *gourd_essences == other.gourd_essences
@@ -278,6 +284,7 @@ impl GameState {
                 ..Default::default()
             }),
             inventory: BTreeMap::new(),
+            inventory_order: Vec::new(),
             scenes: (1..=294)
                 .map(|id| SceneState {
                     id,
@@ -340,6 +347,7 @@ impl GameState {
             };
         }
         self.inventory.clear();
+        self.inventory_order.clear();
         self.gourd_essences.clear();
         self.follower_sprites.clear();
         self.object_scripts.clear();
@@ -504,6 +512,7 @@ impl GameState {
 
         // Inventory[256] (`256 * 6` bytes at offset 1728)
         self.inventory.clear();
+        self.inventory_order.clear();
         for i in 0..256 {
             let off = 1728 + i * 6;
             let item_id = Self::u16_le(buf, off);
@@ -511,6 +520,9 @@ impl GameState {
             if item_id > 0 && amt > 0 {
                 let entry = self.inventory.entry(item_id).or_insert(0);
                 *entry = entry.saturating_add(amt);
+                if !self.inventory_order.contains(&item_id) {
+                    self.inventory_order.push(item_id);
+                }
             }
         }
 

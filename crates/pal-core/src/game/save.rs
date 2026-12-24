@@ -507,6 +507,7 @@ impl Game {
             dst.poisons = src.poisons.clone();
         }
         w.inventory = gs.inventory.iter().map(|(&k, &v)| (k, v as i32)).collect();
+        w.inventory_order = gs.inventory_order.clone();
         // Restore modified runtime scripts from DOS SAVEDGAME.rgObject[600] (#264):
         // - Magic `wScriptOnSuccess` (e.g. 酒神咒 #370 remaining-uses resume address)
         // - Item `wScriptOnUse`
@@ -720,6 +721,9 @@ impl Game {
                     gs.inventory.insert(k, u16c(n));
                 }
             }
+        }
+        if gs.inventory_order != w.inventory_order {
+            gs.inventory_order = w.inventory_order.clone();
         }
 
         // Rebuild `gs.scenes` (294 entries) only when scenes changed, length mismatched, or

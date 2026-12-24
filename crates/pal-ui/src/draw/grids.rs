@@ -198,14 +198,31 @@ pub(super) fn draw_item_grid(
     s: i32,
     hd: bool,
 ) {
-    let items: Vec<(u16, u16)> = state
-        .inventory
-        .iter()
-        .filter(|(_, &q)| q > 0)
-        .map(|(&id, &q)| (id, q))
-        .collect();
-
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    let items: Vec<(u16, u16)> = if classic_wor16 && !state.inventory_order.is_empty() {
+        let mut out = Vec::with_capacity(state.inventory.len());
+        for &id in &state.inventory_order {
+            if let Some(&q) = state.inventory.get(&id) {
+                if q > 0 {
+                    out.push((id, q));
+                }
+            }
+        }
+        for (&id, &q) in &state.inventory {
+            if q > 0 && !state.inventory_order.contains(&id) {
+                out.push((id, q));
+            }
+        }
+        out
+    } else {
+        state
+            .inventory
+            .iter()
+            .filter(|(_, &q)| q > 0)
+            .map(|(&id, &q)| (id, q))
+            .collect()
+    };
+
     // Top crimson-gold brocade box: 3 columns for CJK, 2 columns for English so long item names never clip
     draw_pal_box(fb, cache, 2, 0, 6, 17, 1, s, hd);
     if items.is_empty() {
@@ -220,7 +237,8 @@ pub(super) fn draw_item_grid(
         );
     } else {
         let cols = if ui.lang.is_en() { 2usize } else { 3usize };
-        let per_page = cols * 6;
+        let rows_per_page = if classic_wor16 && !ui.lang.is_en() { 7usize } else { 6usize };
+        let per_page = cols * rows_per_page;
         let col_w = if ui.lang.is_en() { 146 } else if classic_wor16 { 100 } else { 99 };
         let font_px = if classic_wor16 && !ui.lang.is_en() {
             16u16
@@ -229,7 +247,7 @@ pub(super) fn draw_item_grid(
         } else {
             (10 * s) as u16
         };
-        let num_dx = if ui.lang.is_en() { 126 } else { 80 };
+        let num_dx = if ui.lang.is_en() { 126 } else if classic_wor16 { 81 } else { 80 };
         let page_start = (ui.grid_cursor / per_page) * per_page;
         for slot in 0..per_page {
             let idx = page_start + slot;
@@ -279,7 +297,7 @@ pub(super) fn draw_item_grid(
             });
         }
         let total_item_pages = items.len().max(1).div_ceil(per_page);
-        if total_item_pages > 1 {
+        if total_item_pages > 1 && !classic_wor16 {
             let cur_page = (ui.grid_cursor / per_page) + 1;
             let pg_txt = format!("{cur_page}/{total_item_pages}");
             fonts.draw_text_outlined(
@@ -304,7 +322,19 @@ pub(super) fn draw_item_grid(
         if classic_wor16 {
             blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), ibx + 8, iby + 7, 1, false);
             if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
-                fonts.draw_text_outlined(fb, 75, 150, desc, 16, Color([240, 236, 92, 255]), Color::BLACK);
+                let mut dy = 150;
+                if let Some(pos) = desc.find('。') {
+                    let split = pos + '。'.len_utf8();
+                    let (first, rest) = desc.split_at(split);
+                    let rest = rest.trim();
+                    fonts.draw_text_outlined(fb, 75, dy, first, 16, Color([240, 236, 92, 255]), Color::BLACK);
+                    if !rest.is_empty() {
+                        dy += 16;
+                        fonts.draw_text_outlined(fb, 75, dy, rest, 16, Color([240, 236, 92, 255]), Color::BLACK);
+                    }
+                } else {
+                    fonts.draw_text_outlined(fb, 75, dy, desc, 16, Color([240, 236, 92, 255]), Color::BLACK);
+                }
             }
         } else {
             blit_atlas_frame_fit(
