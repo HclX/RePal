@@ -1075,6 +1075,12 @@ impl Game {
         self.auto_frame_num
     }
 
+    /// Override the 10 Hz `auto_scripts` countdown (used when exiting `ItemGrid`/`MagicGrid`,
+    /// which wait one `FRAME_TIME` in `itemmenu.c:442` / `magicmenu.c:480` before returning).
+    pub fn set_auto_cd(&mut self, ticks: u32) {
+        self.auto_cd = ticks;
+    }
+
     /// Start a stand-alone battle outside any script (debug "quick battle").
     pub fn start_test_battle(&mut self, team: i32) -> bool {
         if self.fg.is_some() {

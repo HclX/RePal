@@ -583,8 +583,9 @@ impl PalRuntime {
         // Authentic SDLPAL `itemmenu.c:417-442` / `magicmenu.c:444-480`:
         // `dwTime = SDL_GetTicks()` before the loop causes entry to call `PAL_MakeScene()` twice
         // immediately (+2), and any key press inside the menu breaks `SDL_Delay` (+1).
+        let is_wave_menu = |v: &UiView| matches!(v, UiView::ItemGrid | UiView::MagicGrid);
+        let exited_wave_menu = is_wave_menu(&prev_view) && matches!(self.ui.view, UiView::None);
         if self.world.screen_wave > 0 && self.world.screen_wave < 256 {
-            let is_wave_menu = |v: &UiView| matches!(v, UiView::ItemGrid | UiView::MagicGrid);
             let entered = !is_wave_menu(&prev_view) && is_wave_menu(&self.ui.view);
             let navigated = is_wave_menu(&prev_view)
                 && is_wave_menu(&self.ui.view)
@@ -592,12 +593,19 @@ impl PalRuntime {
             if entered {
                 self.wave_phase_ticks += 2;
                 self.wave_menu_sub_ticks = 0;
-            } else if navigated {
+            } else if navigated || exited_wave_menu {
                 self.wave_phase_ticks += 1;
                 self.wave_menu_sub_ticks = 0;
             }
         }
         self.apply_internal_ui_action(&action);
+        if exited_wave_menu {
+            // `itemmenu.c:442` / `magicmenu.c:480` wait one `FRAME_TIME` (100 ms) before returning
+            // to `PAL_GameMain()`, unlike `PAL_ReadMenu` (`RootMenu`/`Status`).
+            if let Some(g) = self.game.as_mut() {
+                g.set_auto_cd(pal_core::game::AUTO_TICKS + 1);
+            }
+        }
         self.compositor.mark_ui_dirty();
         if self.active() && self.consume_ui_action(&action) {
             return None;
