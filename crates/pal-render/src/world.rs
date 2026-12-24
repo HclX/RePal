@@ -1294,17 +1294,20 @@ pub(crate) fn render_world_with_scratch(
     });
 
     // Authentic SDLPAL `PAL_MakeScene` (`scene.c:492` before `497`): when waving, draw all
-    // map tiles first, apply `PAL_ApplyWave` to the entire map surface, THEN draw all sprites.
+    // map tiles first, apply `PAL_ApplyWave` to the entire map surface, THEN draw sprites
+    // interleaved with ONLY the elevated tiles that actually cover an already-drawn sprite.
     let wave_active = (world.screen_wave > 0 && world.screen_wave < 256)
         || world.wave_amplitude > 0.01;
-    if wave_active {
-        let (tiles, sprites): (Vec<_>, Vec<_>) = depth_queue
-            .into_iter()
-            .partition(|item| !matches!(item, DepthItem::Sprite { .. }));
-        depth_queue = tiles;
-        depth_queue.extend(sprites);
-    }
     let mut wave_applied = false;
+    if wave_active {
+        for item in &depth_queue {
+            if let DepthItem::Tile { sprite, dx, dy, .. } = *item {
+                blit_atlas_frame(fb, cache, "gop", &gop_base, sprite, dx, dy, scale, hd);
+            }
+        }
+        apply_wave_fx(fb, world, hd);
+        wave_applied = true;
+    }
 
     let fb_w_i32 = fb.width as i32;
     let fb_h_i32 = fb.height as i32;
@@ -1315,6 +1318,16 @@ pub(crate) fn render_world_with_scratch(
             DepthItem::Tile {
                 sprite, dx, dy, ..
             } => {
+                if wave_active {
+                    let tw = 32 * scale;
+                    let th = 16 * scale;
+                    let overlaps_sprite = drawn_sprite_rects.iter().any(|&[rx0, ry0, rx1, ry1]| {
+                        dx < rx1 && dx + tw > rx0 && dy < ry1 && dy + th > ry0
+                    });
+                    if !overlaps_sprite {
+                        continue;
+                    }
+                }
                 blit_atlas_frame(fb, cache, "gop", &gop_base, sprite, dx, dy, scale, hd);
             }
             DepthItem::HdOccluder {
@@ -1443,7 +1456,7 @@ pub(crate) fn render_world_with_scratch(
                         None => rect,
                     });
                 }
-                if use_ground_backup {
+                if use_ground_backup || wave_active {
                     if let Some(b) = bounds {
                         let x0 = b[0].max(0).min(fb_w_i32);
                         let y0 = b[1].max(0).min(fb_h_i32);
