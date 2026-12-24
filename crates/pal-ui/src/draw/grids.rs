@@ -92,7 +92,7 @@ pub(super) fn draw_magic_grid(
                     .copied()
                     .unwrap_or(true);
             let color = match (sel, enabled) {
-                (true, true) => Color([240, 216, 104, 255]),
+                (true, true) => Color([228, 192, 92, 255]),
                 (true, false) => Color([212, 108, 92, 255]),
                 (false, true) => Color([196, 184, 172, 255]),
                 (false, false) => Color([164, 40, 32, 255]),
@@ -330,7 +330,7 @@ pub(super) fn draw_item_grid(
             };
             let item_color = if sel {
                 if classic_wor16 {
-                    if usable { Color([240, 216, 104, 255]) } else { Color([212, 108, 92, 255]) }
+                    if usable { Color([228, 192, 92, 255]) } else { Color([212, 108, 92, 255]) }
                 } else {
                     Color::GOLD_HI
                 }

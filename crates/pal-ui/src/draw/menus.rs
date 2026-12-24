@@ -112,7 +112,7 @@ pub(super) fn draw_root_menu(
         let sel = ui.root_cursor == i;
         let color = if sel {
             if ui.classic_strict {
-                Color([240, 216, 104, 255])
+                Color([228, 192, 92, 255])
             } else if interactive {
                 Color::GOLD_HI
             } else {
@@ -270,7 +270,7 @@ pub(super) fn draw_role_select(
             let c = if role.hp == 0 {
                 Color([164, 40, 32, 255])
             } else if sel {
-                Color([240, 216, 104, 255])
+                Color([228, 192, 92, 255])
             } else {
                 Color([196, 184, 172, 255])
             };
