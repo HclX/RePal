@@ -621,6 +621,9 @@ impl PalRuntime {
         // immediately (+2), and any key press inside the menu breaks `SDL_Delay` (+1).
         let is_wave_menu = |v: &UiView| matches!(v, UiView::ItemGrid | UiView::MagicGrid);
         let exited_wave_menu = is_wave_menu(&prev_view) && matches!(self.ui.view, UiView::None);
+        let battle_status_edge = self.world.battle.active
+            && ((matches!(prev_view, UiView::BattleHud(_)) && matches!(self.ui.view, UiView::StatusFbp000))
+                || (matches!(prev_view, UiView::StatusFbp000) && matches!(self.ui.view, UiView::BattleHud(_))));
         if self.world.screen_wave > 0 && self.world.screen_wave < 256 {
             let entered = !is_wave_menu(&prev_view) && is_wave_menu(&self.ui.view);
             let navigated = is_wave_menu(&prev_view)
@@ -629,7 +632,7 @@ impl PalRuntime {
             if entered {
                 self.wave_phase_ticks += 2;
                 self.wave_menu_sub_ticks = 0;
-            } else if navigated || exited_wave_menu {
+            } else if navigated || exited_wave_menu || battle_status_edge {
                 self.wave_phase_ticks += 1;
                 self.wave_menu_sub_ticks = 0;
             }
