@@ -461,7 +461,7 @@ impl UiState {
                             self.field_item_memory = item_id;
                         }
                         self.item_grid_equip_mode = false;
-                        if self.opened_via_hotkey {
+                        if self.opened_via_hotkey || self.classic_strict {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -585,7 +585,7 @@ impl UiState {
                 let page_jump = cols * 7;
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        if self.opened_via_hotkey || self.classic_strict {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
