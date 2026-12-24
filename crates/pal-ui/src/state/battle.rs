@@ -43,6 +43,7 @@ impl UiState {
                     0 => {
                         let remembered = self.battle_memory[role_id].enemy_cursor;
                         if let Some(b) = battle.as_deref_mut() {
+                            let alive_count = b.enemies.iter().filter(|e| e.alive).count();
                             let target = b
                                 .enemies
                                 .get(remembered)
@@ -51,6 +52,15 @@ impl UiState {
                                 .or_else(|| b.enemies.iter().position(|e| e.alive));
                             if let Some(idx) = target {
                                 self.battle_enemy_cursor = idx;
+                                if self.classic_strict && alive_count <= 1 {
+                                    // Authentic SDLPAL `uibattle.c:1463`: skip target prompt
+                                    // when only 1 enemy remains; commit attack immediately.
+                                    self.battle_memory[role_id].cmd_cursor = 0;
+                                    self.battle_memory[role_id].enemy_cursor = idx;
+                                    b.selected_enemy = None;
+                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                                    return UiAction::BattleAttack { enemy_idx: idx };
+                                }
                                 b.selected_enemy = Some(idx);
                             }
                         }
