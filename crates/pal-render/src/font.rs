@@ -399,12 +399,12 @@ impl FontEngine {
                         let gx0 = pen_x.round() as i32 + g.xmin;
                         let gy0 = baseline - g.height as i32 - g.ymin;
                         blit_glyph_bitmap_clipped(fb, g, gx0, gy0, color, clip);
-                        pen_x += g.advance_x;
+                        pen_x += if ch.is_ascii() { 8.0 } else { g.advance_x };
                     } else {
-                        pen_x += (px_size as f32) * 0.6;
+                        pen_x += if ch.is_ascii() { 8.0 } else { (px_size as f32) * 0.6 };
                     }
                 } else {
-                    pen_x += 16.0;
+                    pen_x += if ch.is_ascii() { 8.0 } else { 16.0 };
                 }
             }
             return;
