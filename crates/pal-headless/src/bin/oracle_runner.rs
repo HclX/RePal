@@ -427,6 +427,11 @@ fn main() {
                 steer: None,
             });
             tick_idx += 1;
+            // Match SDLPAL `PAL_MakeScene()` 10 Hz rendering so Classic no-clear `fb` keeps
+            // the exact previous 100 ms frame's pixels inside 1px GOP diamond corner seams.
+            if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
+                app.rt.render_frame();
+            }
         }
         for uk in pending_field_menu_keys {
             if !app.rt.world.battle.active {
