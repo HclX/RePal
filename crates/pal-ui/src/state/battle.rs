@@ -179,18 +179,32 @@ impl UiState {
                 UiKey::BattleUseItem => {
                     // Authentic SDLPAL 'E' key: open battle Use Item picker (#274)
                     self.battle_item_filter = BattleItemFilter::UseOnly;
-                    let items = self.battle_usable_items(state);
-                    let last_iid = self.battle_memory[role_id].last_item_id;
-                    self.grid_cursor = items.iter().position(|&(id, _)| id == last_iid).unwrap_or(0);
+                    if self.classic_strict && !self.lang.is_en() {
+                        let n = state.inventory.values().filter(|&&q| q > 0).count();
+                        if n > 0 && self.grid_cursor >= n {
+                            self.grid_cursor = n - 1;
+                        }
+                    } else {
+                        let items = self.battle_usable_items(state);
+                        let last_iid = self.battle_memory[role_id].last_item_id;
+                        self.grid_cursor = items.iter().position(|&(id, _)| id == last_iid).unwrap_or(0);
+                    }
                     self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
                     UiAction::None
                 }
                 UiKey::BattleThrowItem => {
                     // Authentic SDLPAL 'W' key: open battle Throw Item picker (#274)
                     self.battle_item_filter = BattleItemFilter::ThrowOnly;
-                    let items = self.battle_usable_items(state);
-                    let last_iid = self.battle_memory[role_id].last_item_id;
-                    self.grid_cursor = items.iter().position(|&(id, _)| id == last_iid).unwrap_or(0);
+                    if self.classic_strict && !self.lang.is_en() {
+                        let n = state.inventory.values().filter(|&&q| q > 0).count();
+                        if n > 0 && self.grid_cursor >= n {
+                            self.grid_cursor = n - 1;
+                        }
+                    } else {
+                        let items = self.battle_usable_items(state);
+                        let last_iid = self.battle_memory[role_id].last_item_id;
+                        self.grid_cursor = items.iter().position(|&(id, _)| id == last_iid).unwrap_or(0);
+                    }
                     self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
                     UiAction::None
                 }
