@@ -471,12 +471,14 @@ pub fn draw_ui(
     // throughout the entire battle, EXCEPT hide the bottom strip when a bottom mid-battle
     // dialogue is active so dialogue text & portrait never overlap party cards (#173).
     if let Some(b) = battle.filter(|b| b.active) {
+        // Authentic SDLPAL `uibattle.c:888-895` (`#ifdef PAL_CLASSIC`): hide the party status strip
+        // while performing actions or in auto-attack mode (`圍攻`), and during bottom dialogs (#173).
         let hide_bottom_strip = (ui.view == UiView::Dialog && !ui.dialog.at_top)
-            || (ui.classic_strict && ui.view == UiView::None);
+            || (ui.classic_strict && (ui.view == UiView::None || b.auto_battle || !b.prompting));
         if !hide_bottom_strip {
             draw_battle_party_strip(fb, cache, fonts, b, s, hd);
         }
-        if b.auto_battle {
+        if b.auto_battle && !ui.classic_strict {
             let lx = 6;
             let ly = 176;
             let lw = 78;
