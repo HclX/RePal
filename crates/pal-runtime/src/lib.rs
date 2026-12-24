@@ -1359,15 +1359,17 @@ impl PalRuntime {
         h.opt_usize(b.selected_enemy);
         h.opt_usize(b.selected_ally);
 
-        // `target_blink` is only read by `draw_battle_hud` when targeting an ally with magic/item.
+        // `target_blink` is read when targeting an ally, or in Classic strict mode for the
+        // blinking active-hero arrow (`uibattle.c:997-1000`).
         if b.prompting
-            && matches!(
-                self.ui.view,
-                UiView::BattleHud(
-                    pal_ui::BattleSubPhase::SelectAllyForMagic(_)
-                        | pal_ui::BattleSubPhase::SelectAllyForItem(_)
-                )
-            )
+            && (self.ui.classic_strict
+                || matches!(
+                    self.ui.view,
+                    UiView::BattleHud(
+                        pal_ui::BattleSubPhase::SelectAllyForMagic(_)
+                            | pal_ui::BattleSubPhase::SelectAllyForItem(_)
+                    )
+                ))
         {
             h.bool(b.target_blink);
         }

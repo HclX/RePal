@@ -52,6 +52,7 @@ const SPR_PLAYERFACE_FIRST: usize = 48;
 const SPR_NUM_CYAN_0: usize = 56;
 const SPR_CURSOR_YELLOW_UP: usize = 66;
 const SPR_CURSOR_UP: usize = 67;
+const SPR_CURSOR_RED_DOWN: usize = 68;
 const SPR_CURSOR_DOWN: usize = 69;
 const SPR_ITEMBOX: usize = 70;
 

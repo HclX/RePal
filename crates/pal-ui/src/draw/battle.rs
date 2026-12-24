@@ -193,12 +193,17 @@ pub(super) fn draw_battle_hud(
         } else {
             (hero.x - 4, (hero.y - 68).max(8))
         };
+        let arrow = if ui.classic_strict && !b.target_blink {
+            SPR_CURSOR_RED_DOWN
+        } else {
+            SPR_CURSOR_DOWN
+        };
         blit_atlas_frame(
             fb,
             cache,
             "ui",
             "spriteui",
-            SPR_CURSOR_DOWN,
+            arrow,
             ax * s,
             ay * s,
             s,
