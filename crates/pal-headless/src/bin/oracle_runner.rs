@@ -212,12 +212,18 @@ fn dump_snapshot(app: &mut HeadlessApp, out_dir: &Path, label: &str, virtual_ms:
         }
     }
 
+    let reported_scene_id = app
+        .rt
+        .game
+        .as_ref()
+        .map(|g| g.world.scene_id)
+        .unwrap_or(st.scene_id);
     let doc = json!({
         "label": label,
         "virtual_ms": virtual_ms,
         "tick": tick_idx,
         "frame_num": tick_idx / 5,
-        "scene_id": st.scene_id,
+        "scene_id": reported_scene_id,
         "viewport_x": vp_x,
         "viewport_y": vp_y,
         "party_dir": party_dir,

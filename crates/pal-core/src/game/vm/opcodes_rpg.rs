@@ -263,8 +263,8 @@ impl Game {
                 }
                 // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160-189`): 600 ms (30 ticks at 20 ms/tick),
                 // ramping `j` from 60 down to 0 with brightness `j / 64.0`, then snapping to black.
-                let mut q = VecDeque::with_capacity(62);
-                for k in 1..=30 {
+                let mut q = VecDeque::with_capacity(64);
+                for k in 0..=30 {
                     let j = (60 - k * 2) as f32;
                     q.push_back(Tl::Alpha(1.0 - j / 64.0));
                     q.push_back(Tl::Sleep(1));
@@ -312,8 +312,8 @@ impl Game {
                 if ins.s16(0) < 0 {
                     // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160-189`): 600 ms (30 ticks at 20 ms/tick),
                     // ramping `j` from 60 down to 0 with brightness `j / 64.0`, then snapping to black.
-                    let mut q = VecDeque::with_capacity(62);
-                    for k in 1..=30 {
+                    let mut q = VecDeque::with_capacity(64);
+                    for k in 0..=30 {
                         let j = (60 - k * 2) as f32;
                         q.push_back(Tl::Alpha(1.0 - j / 64.0));
                         q.push_back(Tl::Sleep(1));
