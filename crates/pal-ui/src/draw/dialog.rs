@@ -164,25 +164,42 @@ pub(super) fn draw_dialog(
     {
         ui.dialog.total_pages = 1;
         ui.dialog.page = 0;
-        let est_px = if ui.lang.is_en() {
-            (trimmed_all.chars().count() as i32) * 6 + 18
+        let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+        if classic_wor16 {
+            // Exact SDLPAL `text.c:1344-1346, 1680-1698` layout for `kDialogCenterWindow`.
+            let len: i32 = trimmed_all
+                .chars()
+                .map(|c| if c.is_ascii() { 1 } else { 2 })
+                .sum();
+            let n_len = ((len + 1) / 2).max(1);
+            let bx = 160 - len * 4;
+            let by = 40;
+            draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
+            let tx = bx + 8 + ((len & 1) << 2);
+            let ty = by + 10;
+            fonts.draw_text(fb, tx, ty, trimmed_all, 16, Color::BLACK);
         } else {
-            (trimmed_all.chars().count() as i32) * 11 + 20
-        };
-        let n_len = ((est_px + 15) / 16).clamp(4, 17);
-        let box_w = 16 + n_len * 16;
-        let bx = (320 - box_w) / 2;
-        let by = 84;
-        let (_, bh) = draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
-        fonts.draw_text_centered(
-            fb,
-            (bx + box_w / 2) * s,
-            (by + 11) * s,
-            trimmed_all,
-            (10 * s) as u16,
-            Color::GOLD_HI,
-            Some(Color::BLACK),
-        );
+            let est_px = if ui.lang.is_en() {
+                (trimmed_all.chars().count() as i32) * 6 + 18
+            } else {
+                (trimmed_all.chars().count() as i32) * 11 + 20
+            };
+            let n_len = ((est_px + 15) / 16).clamp(4, 17);
+            let box_w = 16 + n_len * 16;
+            let bx = (320 - box_w) / 2;
+            let by = 84;
+            let (_, bh) = draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
+            fonts.draw_text_centered(
+                fb,
+                (bx + box_w / 2) * s,
+                (by + 11) * s,
+                trimmed_all,
+                (10 * s) as u16,
+                Color::GOLD_HI,
+                Some(Color::BLACK),
+            );
+            let _ = bh;
+        }
         ui.hit_rects.push(HitRect {
             x: 0,
             y: 0,
@@ -190,7 +207,6 @@ pub(super) fn draw_dialog(
             h: 200,
             tag: HitTag::DialogConfirm,
         });
-        let _ = bh;
         return;
     }
 
