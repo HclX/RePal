@@ -5,6 +5,7 @@
 pub mod cache;
 pub mod font;
 pub mod framebuffer;
+mod iso_font;
 pub mod world;
 
 use cache::AssetCache;

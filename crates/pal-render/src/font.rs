@@ -382,7 +382,18 @@ impl FontEngine {
         if px_size == 16 && fb.width <= 320 && self.wor16_bitmap.is_some() {
             let mut pen_x = x as f32;
             for ch in text.chars() {
-                if let Some(glyph) = self.wor16_bitmap.as_ref().and_then(|m| m.get(&ch).copied()) {
+                if (ch as u32) < 128 {
+                    let glyph = &crate::iso_font::ISO_FONT_8X15[ch as usize];
+                    let gx0 = pen_x.round() as i32;
+                    for (row, &bits) in glyph.iter().enumerate() {
+                        for col in 0..8 {
+                            if (bits & (1u8 << col)) != 0 {
+                                fill_rect_clipped(fb, gx0 + col, y + row as i32, 1, 1, color, clip);
+                            }
+                        }
+                    }
+                    pen_x += 8.0;
+                } else if let Some(glyph) = self.wor16_bitmap.as_ref().and_then(|m| m.get(&ch).copied()) {
                     let gx0 = pen_x.round() as i32;
                     for row in 0..15 {
                         let bits = ((glyph[row * 2] as u16) << 8) | (glyph[row * 2 + 1] as u16);
