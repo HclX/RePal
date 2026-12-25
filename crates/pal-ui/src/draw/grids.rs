@@ -431,8 +431,8 @@ pub(super) fn draw_item_grid_ex(
         if classic_wor16 {
             blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), ibx + 8, iby + 7, 1, false);
             if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
-                // Classic SDLPAL wraps descriptions within x=75..315 (~240px) and breaks after '。'.
-                for (li, line) in wrap_classic_desc_lines(desc, 240, true).iter().take(3).enumerate() {
+                // Classic SDLPAL `itemmenu.c:244-255` only breaks on explicit '*' ('\n'), never on '。'.
+                for (li, line) in wrap_classic_desc_lines(desc, 240, false).iter().take(3).enumerate() {
                     fonts.draw_text_outlined(
                         fb,
                         75,
