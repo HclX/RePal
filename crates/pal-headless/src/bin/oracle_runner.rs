@@ -201,34 +201,39 @@ fn dump_snapshot(
     tick_idx: u32,
     prev_fb_pixels: &[u8],
     teleport_defer_fb: Option<&[u8]>,
+    no_render: bool,
 ) {
-    // SDLPAL `play.c:548`: `PAL_MakeScene()` runs before `0x006E` (`party_walk_step`) or
-    // same-scene `party_set_pos` teleports update `gpGlobals->viewport`, so the visual frame
-    // stays on the pre-step viewport for 100 ms.
-    let defer_006e = !app.rt.ui.is_modal_open()
-        && app
-            .rt
-            .game
-            .as_ref()
-            .is_some_and(|g| g.party_walk_step_frame == Some(g.auto_frame_num()));
-    app.render_settled_frame();
-    let png_path = out_dir.join(format!("frame_{}.png", label));
-    let swap_src = if !app.rt.ui.is_modal_open() {
-        teleport_defer_fb.or_else(|| defer_006e.then_some(prev_fb_pixels))
+    if no_render {
+        app.rt.flush_projection();
     } else {
-        None
-    };
-    let export_res = if let Some(src) = swap_src.filter(|s| s.len() == app.rt.compositor.fb.pixels.len()) {
-        let mut tmp = src.to_vec();
-        std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
-        let res = app.export_png(&png_path);
-        std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
-        res
-    } else {
-        app.export_png(&png_path)
-    };
-    if let Err(e) = export_res {
-        eprintln!("[repal-oracle] ERROR saving {}: {}", png_path.display(), e);
+        // SDLPAL `play.c:548`: `PAL_MakeScene()` runs before `0x006E` (`party_walk_step`) or
+        // same-scene `party_set_pos` teleports update `gpGlobals->viewport`, so the visual frame
+        // stays on the pre-step viewport for 100 ms.
+        let defer_006e = !app.rt.ui.is_modal_open()
+            && app
+                .rt
+                .game
+                .as_ref()
+                .is_some_and(|g| g.party_walk_step_frame == Some(g.auto_frame_num()));
+        app.render_settled_frame();
+        let png_path = out_dir.join(format!("frame_{}.png", label));
+        let swap_src = if !app.rt.ui.is_modal_open() {
+            teleport_defer_fb.or_else(|| defer_006e.then_some(prev_fb_pixels))
+        } else {
+            None
+        };
+        let export_res = if let Some(src) = swap_src.filter(|s| s.len() == app.rt.compositor.fb.pixels.len()) {
+            let mut tmp = src.to_vec();
+            std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
+            let res = app.export_png(&png_path);
+            std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
+            res
+        } else {
+            app.export_png(&png_path)
+        };
+        if let Err(e) = export_res {
+            eprintln!("[repal-oracle] ERROR saving {}: {}", png_path.display(), e);
+        }
     }
 
     let st = &app.rt.state;
@@ -392,6 +397,7 @@ fn main() {
     let mut wor16_fon: Option<PathBuf> = None;
     let mut pat_mkf: Option<PathBuf> = None;
     let mut classic_strict = false;
+    let mut no_render = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -430,6 +436,7 @@ fn main() {
             }
             "--hd" => hd_mode = true,
             "--classic-strict" => classic_strict = true,
+            "--no-render" => no_render = true,
             _ => {}
         }
         i += 1;
@@ -615,7 +622,7 @@ fn main() {
             let cur_af = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
             let tp_fb = (teleport_defer_frame == Some(cur_af) && !teleport_defer_fb.is_empty())
                 .then_some(teleport_defer_fb.as_slice());
-            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx, &prev_fb_pixels, tp_fb);
+            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx, &prev_fb_pixels, tp_fb, no_render);
         }
 
         let mut held_dir: i8 = -1;
@@ -632,7 +639,7 @@ fn main() {
         if virtual_ms >= fade_ms {
             let prev_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
             let prev_fade_alpha = app.rt.world.fade_alpha;
-            if !hd_mode && !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
+            if !no_render && !hd_mode && !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
                 pre_tick_fb.clear();
                 pre_tick_fb.extend_from_slice(&app.rt.compositor.fb.pixels);
             }
@@ -695,7 +702,7 @@ fn main() {
             }
             // Match SDLPAL `PAL_MakeScene()` 10 Hz rendering so Classic no-clear `fb` keeps
             // the exact previous 100 ms frame's pixels inside 1px GOP diamond corner seams.
-            if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
+            if !no_render && !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
                 prev_fb_pixels.clear();
                 prev_fb_pixels.extend_from_slice(&app.rt.compositor.fb.pixels);
                 app.render_settled_frame();
