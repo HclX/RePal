@@ -2140,9 +2140,11 @@ fn render_battle_with_wave(
         let dy = enemy.y * scale - fh * scale + sh_y;
         let target_flash =
             enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
-        if target_flash && !enemy.flash && !hd && fb.classic_palette.is_some() {
-            // Authentic SDLPAL `uibattle.c:1508`: `PAL_RLEBlitWithColorShift(..., 7)`.
-            blit_atlas_frame_pal_color_shift(fb, cache, "abc", &base, enemy.frame, dx, dy, scale, hd, 7);
+        if ((enemy.flash && enemy.alive) || target_flash) && !hd && fb.classic_palette.is_some() {
+            // Authentic SDLPAL `fight.c:2201,2206,3233,5237` / `uibattle.c:1508`:
+            // enemy hit flash uses `PAL_RLEBlitWithColorShift(..., 6)`, target blink uses `7`.
+            let shift = if enemy.flash { 6 } else { 7 };
+            blit_atlas_frame_pal_color_shift(fb, cache, "abc", &base, enemy.frame, dx, dy, scale, hd, shift);
         } else {
             blit_atlas_frame_alpha(
                 fb,
@@ -2216,7 +2218,9 @@ fn render_battle_with_wave(
                 88,
             );
         }
-        if hero.color_shift > 0 && !hero.flash && !hd && fb.classic_palette.is_some() {
+        if (hero.color_shift > 0 || hero.flash) && !hd && fb.classic_palette.is_some() {
+            // Authentic SDLPAL `fight.c:3842,3943,4883,5080`: player hit flash uses `iColorShift = 6`.
+            let shift = if hero.flash { 6 } else { hero.color_shift };
             blit_atlas_frame_pal_color_shift(
                 fb,
                 cache,
@@ -2227,7 +2231,7 @@ fn render_battle_with_wave(
                 dy,
                 scale,
                 hd,
-                hero.color_shift,
+                shift,
             );
         } else {
             blit_atlas_frame_ex(fb, cache, "f", &base, hero.frame, dx, dy, scale, hd, hero.flash);
