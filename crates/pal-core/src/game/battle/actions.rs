@@ -525,7 +525,9 @@ impl Game {
                     target_enemy: true,
                     is_summon: m.magic_type == 9,
                 });
-                self.sleep_ms(45);
+                // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
+                // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.
+                self.sleep_ms(if m.magic_type == 9 { 120 } else { 45 });
                 Some(stage + 1)
             }
             15 => {
@@ -725,7 +727,9 @@ impl Game {
                     target_enemy: m.target_enemy,
                     is_summon,
                 });
-                self.sleep_ms(45);
+                // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
+                // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.
+                self.sleep_ms(if m.magic_type == 9 { 120 } else { 45 });
                 Some(stage + 1)
             }
             15 => {
