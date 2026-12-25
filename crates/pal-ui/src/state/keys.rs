@@ -1036,6 +1036,12 @@ impl UiState {
                     UiKey::Cancel | UiKey::MenuToggle => {
                         self.view = match mode {
                             SaveSlotMode::LoadFromTitle => UiView::Title,
+                            _ if self.classic_strict => {
+                                // Authentic SDLPAL `uigame.c:582-612,1031`: returning from
+                                // `PAL_SaveSlotMenu()` inside `PAL_SystemMenu()` (even on cancel)
+                                // returns TRUE to `PAL_InGameMenu()` and closes straight to field.
+                                UiView::None
+                            }
                             _ => UiView::SystemSubmenu,
                         };
                         UiAction::None
