@@ -38,6 +38,22 @@ impl Game {
                 if max <= 0 {
                     self.update_caller(caller, target);
                     Flow::End(true)
+                } else if auto {
+                    // Authentic SDLPAL 0x0002 (`script.c:3536-3549`): uses per-event
+                    // `wScriptIdleFrameCountAuto` (persisted in `.rpg` saves).
+                    let next = ScriptPos::new(cur.label, cur.idx + 1);
+                    if let Some(ev) = self.world.event_mut(ev_id) {
+                        ev.idle_auto += 1;
+                        if ev.idle_auto < max {
+                            self.update_caller(caller, target);
+                        } else {
+                            ev.idle_auto = 0;
+                            self.update_caller(caller, next);
+                        }
+                    } else {
+                        self.update_caller(caller, next);
+                    }
+                    Flow::End(true)
                 } else {
                     let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
                     let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
@@ -47,14 +63,9 @@ impl Game {
                         Flow::End(true)
                     } else {
                         self.world.script_counters.remove(&key);
-                        if auto {
-                            self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
-                            Flow::End(true)
-                        } else {
-                            // Authentic SDLPAL 0x0002 (`script.c:3231-3238`): once foreground repeat
-                            // count reaches `a[1]`, reset counter and continue to next instruction.
-                            Flow::Next
-                        }
+                        // Authentic SDLPAL 0x0002 (`script.c:3231-3238`): once foreground repeat
+                        // count reaches `a[1]`, reset counter and continue to next instruction.
+                        Flow::Next
                     }
                 }
             }
@@ -67,17 +78,34 @@ impl Game {
                     self.persist_auto_ip(fr);
                     Flow::End(true)
                 } else if a[1] > 0 {
-                    let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
-                    let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
-                    if c < a[1] {
-                        self.world.script_counters.insert(key, c);
-                        goto(ins.lbl[0])
-                    } else {
-                        self.world.script_counters.remove(&key);
+                    if auto {
+                        // Authentic SDLPAL 0x0003 (`script.c:3551-3566`): uses per-event
+                        // `wScriptIdleFrameCountAuto` (persisted in `.rpg` saves).
+                        if let Some(ev) = self.world.event_mut(ev_id) {
+                            ev.idle_auto += 1;
+                            if ev.idle_auto < a[1] {
+                                return goto(ins.lbl[0]);
+                            }
+                            ev.idle_auto = 0;
+                        }
                         if ins.lbl[2] != NO_LABEL {
                             goto(ins.lbl[2])
                         } else {
                             Flow::Next
+                        }
+                    } else {
+                        let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
+                        let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
+                        if c < a[1] {
+                            self.world.script_counters.insert(key, c);
+                            goto(ins.lbl[0])
+                        } else {
+                            self.world.script_counters.remove(&key);
+                            if ins.lbl[2] != NO_LABEL {
+                                goto(ins.lbl[2])
+                            } else {
+                                Flow::Next
+                            }
                         }
                     }
                 } else {
