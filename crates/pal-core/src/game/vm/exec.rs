@@ -286,7 +286,15 @@ impl Game {
                 self.trace.push_back(format!("{}[{}]:{}", self.prog.label_name(fr.pos.label), fr.pos.idx, opcode_name(ins.op)));
             }
             match self.step(fr, &ins) {
-                Flow::Next => fr.pos.idx += 1,
+                Flow::Next => {
+                    fr.pos.idx += 1;
+                    // Authentic SDLPAL `PAL_RunAutoScript` (`script.c:3515-3654`):
+                    // interpret one instruction per frame (except jumping) and yield.
+                    if fr.auto {
+                        self.persist_auto_ip(fr);
+                        return FrameExit::End(true);
+                    }
+                }
                 Flow::Goto(p) => fr.pos = p,
                 Flow::End(r) => return FrameExit::End(r),
                 Flow::Call(sub) => return FrameExit::Call(sub),
