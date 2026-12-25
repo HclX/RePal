@@ -54,9 +54,24 @@ pub(super) fn draw_magic_grid(
     s: i32,
     hd: bool,
 ) {
+    draw_magic_grid_ex(fb, cache, fonts, ui, state, s, hd, false, ui.active_role_idx);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_magic_grid_ex(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    ui: &mut UiState,
+    state: &GameState,
+    s: i32,
+    hd: bool,
+    in_battle: bool,
+    active_role_idx: usize,
+) {
     let role_id = state
         .party
-        .get(ui.active_role_idx)
+        .get(active_role_idx)
         .map(|p| p.role_id as usize)
         .unwrap_or(0)
         .min(5);
@@ -84,13 +99,16 @@ pub(super) fn draw_magic_grid(
             let sel = idx == ui.grid_cursor;
             let mname = ui.catalog.magic_name(magic_id);
             let cost = ui.catalog.magic_cost(magic_id);
-            let enabled = cost <= role.mp
-                && ui
-                    .catalog
+            let usable_here = if in_battle {
+                true
+            } else {
+                ui.catalog
                     .magic_usable_outside
                     .get(&magic_id)
                     .copied()
-                    .unwrap_or(true);
+                    .unwrap_or(true)
+            };
+            let enabled = cost <= role.mp && usable_here;
             let color = match (sel, enabled) {
                 (true, true) => ui.classic_selected_color(),
                 (true, false) => Color([212, 108, 92, 255]),
@@ -130,25 +148,27 @@ pub(super) fn draw_magic_grid(
         blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, 45, 14, 1, false);
         draw_pal_number(fb, cache, mp_cost as u32, 4, 15, 14, NumColor::Yellow, true, 1, false);
         draw_pal_number(fb, cache, role.mp as u32, 4, 50, 14, NumColor::Cyan, true, 1, false);
-        draw_player_info_box(
-            fb,
-            cache,
-            fonts,
-            45,
-            165,
-            role.role_id,
-            role.avatar_rgm,
-            role.hp,
-            role.max_hp,
-            role.mp,
-            role.max_mp,
-            100,
-            false,
-            false,
-            &[],
-            1,
-            false,
-        );
+        if !in_battle {
+            draw_player_info_box(
+                fb,
+                cache,
+                fonts,
+                45,
+                165,
+                role.role_id,
+                role.avatar_rgm,
+                role.hp,
+                role.max_hp,
+                role.mp,
+                role.max_mp,
+                100,
+                false,
+                false,
+                &[],
+                1,
+                false,
+            );
+        }
         return;
     }
 

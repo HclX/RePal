@@ -17,6 +17,14 @@ impl UiState {
             .map(|p| p.role_id as usize)
             .unwrap_or(hero_idx)
             .min(5);
+        if key == UiKey::BattleStatus {
+            // Authentic SDLPAL `uibattle.c:930-934`: `kKeyStatus` ('S') opens `PAL_PlayerStatus`
+            // from any battle UI sub-phase (CommandWheel, MiscMenu, selectors, etc.).
+            self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
+            self.status_from_battle = true;
+            self.view = UiView::StatusFbp000;
+            return UiAction::None;
+        }
         match phase {
             BattleSubPhase::CommandWheel => match key {
                 // Authentic 1995 DOS 4-way Bagua diamond cross:
@@ -268,13 +276,6 @@ impl UiState {
                         UiAction::BattleAttack { enemy_idx: target }
                     }
                 }
-                UiKey::BattleStatus => {
-                    // Authentic SDLPAL 'S' key: inspect party status during battle (#274)
-                    self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
-                    self.status_from_battle = true;
-                    self.view = UiView::StatusFbp000;
-                    UiAction::None
-                }
                 UiKey::Cancel => {
                     // Authentic SDLPAL `Esc` (`uibattle.c:1171-1265`): undo back to the previous
                     // alive, non-incapacitated, non-confused hero when `hero_idx > first_active_hero`.
@@ -475,11 +476,17 @@ impl UiState {
                 }
             }
             BattleSubPhase::SelectMagic => {
-                let magics: Vec<u16> = state
+                let classic_3col = self.classic_strict && !self.lang.is_en();
+                let mut magics: Vec<u16> = state
                     .roles
                     .get(role_id)
                     .map(|r| r.magics.iter().copied().filter(|&m| m > 0).collect())
                     .unwrap_or_default();
+                if classic_3col {
+                    magics.sort_unstable();
+                }
+                let cols = if classic_3col { 3 } else { 2 };
+                let per_page = if classic_3col { 15 } else { 14 };
                 let count = magics.len();
                 if count > 0 && self.grid_cursor >= count {
                     self.grid_cursor = count - 1;
@@ -502,26 +509,26 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= 2 {
-                            self.grid_cursor -= 2;
+                        if self.grid_cursor >= cols {
+                            self.grid_cursor -= cols;
                         }
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + 2 < count {
-                            self.grid_cursor += 2;
+                        if self.grid_cursor + cols < count {
+                            self.grid_cursor += cols;
                         }
                         UiAction::None
                     }
                     UiKey::PageUp => {
                         if count > 0 {
-                            self.grid_cursor = self.grid_cursor.saturating_sub(14);
+                            self.grid_cursor = self.grid_cursor.saturating_sub(per_page);
                         }
                         UiAction::None
                     }
                     UiKey::PageDown => {
                         if count > 0 {
-                            self.grid_cursor = (self.grid_cursor + 14).min(count - 1);
+                            self.grid_cursor = (self.grid_cursor + per_page).min(count - 1);
                         }
                         UiAction::None
                     }

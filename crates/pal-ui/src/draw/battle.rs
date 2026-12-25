@@ -364,6 +364,12 @@ pub(super) fn draw_battle_hud(
             }
         }
         BattleSubPhase::SelectMagic => {
+            if s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() {
+                // Authentic SDLPAL battle magic picker shares `PAL_MagicSelectionMenu` (`magicmenu.c`)
+                // 3x5 brocade box, top-left MP box, and yellow WOR16 description.
+                super::grids::draw_magic_grid_ex(fb, cache, fonts, ui, state, s, hd, true, b.active_hero);
+                return;
+            }
             draw_pal_box(fb, cache, 2, 0, 5, 17, 1, s, hd);
             let role_id = state
                 .party
