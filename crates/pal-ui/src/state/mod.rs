@@ -573,13 +573,14 @@ impl UiState {
             && crate::draw::is_system_notice_text(trimmed, true);
         let total_chars = page_text.chars().filter(|&c| c != '\n').count();
         let delay_ms = d.classic_delay_ms_override.unwrap_or(24u32).max(1);
-        // Authentic SDLPAL `text.c:1595-1600`: draws char 0 immediately, then sleeps `delay_ms`
-        // after each character, so `N` characters complete after `(N - 1) * delay_ms` (not `N * delay_ms`).
+        // Authentic SDLPAL `text.c:1595-1600`: `TEXT_DisplayText` sleeps `delay_ms` *after*
+        // drawing every character (including the last), so `N` characters complete after
+        // `N * delay_ms` (not `(N - 1) * delay_ms`).
         // `kDialogCenterWindow` system notices draw the entire banner instantaneously (`text.c:1680-1698`).
         let total_ms = if is_center_notice {
             0
         } else {
-            (total_chars.saturating_sub(1) as u32) * delay_ms
+            (total_chars as u32) * delay_ms
         };
         // If typewriter was skipped early by a keypress (`keys.rs:182`), snap elapsed time to
         // `total_ms` so the `0xF9..=0xFE` wait-cursor cycle advances immediately at 100 ms cadence
@@ -592,6 +593,10 @@ impl UiState {
             let shown = (d.classic_typewriter_ms / delay_ms) as usize + 1;
             if !is_center_notice && shown < total_chars {
                 d.classic_typewriter_chars = Some(shown);
+            } else if !is_center_notice && d.classic_typewriter_ms < total_ms {
+                // All characters are now drawn, but SDLPAL `text.c:1600` still sleeps
+                // `delay_ms` after the final character before entering `PAL_DialogWaitForKey`.
+                d.classic_typewriter_chars = Some(total_chars);
             } else {
                 d.classic_typewriter_chars = None;
                 let wait_ms = d.classic_typewriter_ms.saturating_sub(total_ms);
