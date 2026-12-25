@@ -412,9 +412,12 @@ impl Game {
 
         let b = self.battle.as_mut().unwrap();
         b.collect_dead_enemy_rewards();
-        if b.party_hidden_turns > 0 {
+        let unhid_party = if b.party_hidden_turns > 0 {
             b.party_hidden_turns -= 1;
-        }
+            b.party_hidden_turns == 0
+        } else {
+            false
+        };
 
         let all_enemies_dead = b.all_enemies_dead();
         let all_heroes_dead = hero_slots.iter().all(|(_, rid)| !self.role_alive(*rid));
@@ -430,6 +433,11 @@ impl Game {
             b.outcome = Some(BattleOutcome::Defeat);
             self.set_phase(Phase::Finish);
         } else {
+            if unhid_party {
+                // Authentic SDLPAL `fight.c:1670-1678` -> `battle.c:636-641`:
+                // `PAL_BattleFadeScene()` (`1152 ms`) runs when `iHidingTime` reaches 0.
+                self.sleep_ms(1152);
+            }
             self.set_phase(Phase::RoundStart);
         }
     }
@@ -530,7 +538,18 @@ impl Game {
                     return None;
                 }
                 if b.all_enemies_dead() {
-                    self.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Victory);
+                    if let Some(b) = self.battle.as_mut() {
+                        // Authentic SDLPAL `fight.c:899-912`: clear any remaining summon sprite
+                        // and `sBackgroundColorShift` and run its 1152 ms `PAL_BattleFadeScene()`
+                        // before `PAL_BattleWon()`.
+                        if b.fire.is_some() || b.bg_color_shift != 0 {
+                            b.fire = None;
+                            b.bg_color_shift = 0;
+                            b.sleep = ms_to_ticks(1152);
+                            return None;
+                        }
+                        b.outcome = Some(BattleOutcome::Victory);
+                    }
                     self.set_phase(Phase::Rewards);
                     // Authentic SDLPAL `fight.c:889-894` -> `battle.c:636-641`:
                     // wait for `PAL_BattleFadeScene()` before `PAL_BattleWon()`.

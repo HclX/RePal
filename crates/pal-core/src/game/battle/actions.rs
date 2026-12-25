@@ -1119,8 +1119,10 @@ impl Game {
                 }
                 if m.magic_type == 9 {
                     // Authentic SDLPAL `fight.c:899-912` -> `battle.c:636-641`:
-                    // `PAL_BattleDelay(1, 0, FALSE)` (40 ms) + `PAL_BattleFadeScene()` (1152 ms)
-                    // to fade out the summoned god after its sub-effect finishes.
+                    // keep the summoned god and `sBackgroundColorShift` alive through the first
+                    // 1152 ms `PAL_BattleFadeScene()` (`fFade`) + `PAL_BattleDelay(1, 0, FALSE)`
+                    // (40 ms), then clear them in stage 101 (or `flow.rs` `ActQueue` on victory)
+                    // before the second 1152 ms fade-out.
                     self.sleep_ms(1192);
                     return Some(101);
                 }
@@ -1132,6 +1134,7 @@ impl Game {
                     b.fire = None;
                     b.bg_color_shift = 0;
                 }
+                self.sleep_ms(1152);
                 None
             }
             99 => {
