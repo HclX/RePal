@@ -639,7 +639,10 @@ fn main() {
                     dir_order[d] = 0;
                 }
             }
-            let cur_is_grid = matches!(app.rt.ui.view, pal_ui::UiView::ItemGrid | pal_ui::UiView::MagicGrid);
+            let cur_is_grid = matches!(
+                app.rt.ui.view,
+                pal_ui::UiView::ItemGrid | pal_ui::UiView::MagicGrid | pal_ui::UiView::StatusFbp000
+            );
             if prev_was_grid && matches!(app.rt.ui.view, pal_ui::UiView::None) {
                 grid_menu_exited = true;
             }
