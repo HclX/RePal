@@ -643,7 +643,7 @@ fn main() {
             if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
                 prev_fb_pixels.clear();
                 prev_fb_pixels.extend_from_slice(&app.rt.compositor.fb.pixels);
-                app.rt.render_frame();
+                app.render_settled_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
             let script_just_finished = prev_script_busy && !script_busy;
