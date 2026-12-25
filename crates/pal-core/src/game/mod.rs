@@ -1083,8 +1083,18 @@ impl Game {
         }
         if self.fg.is_some() {
             let was_event = matches!(self.fg.as_ref().map(|t| &t.kind), Some(FgKind::Event(_)));
+            let was_fade_in = self.vmc.ran_fade_in;
             self.run_foreground_tick();
-            if was_event && self.fg.is_none() && !self.in_title && !self.menu_open && input.held_dir >= 0 {
+            if was_fade_in && self.fg.is_none() && !self.in_title && !self.menu_open {
+                // SDLPAL `game.c:75-85` + `scene.c:509-514`: `PAL_FadeIn` blocked ~600 ms
+                // inside `PAL_MakeScene()`, so `dwTime` is already past and the next
+                // `PAL_StartFrame()` runs immediately upon exit (no extra 100 ms delay).
+                self.auto_cd = 0;
+                self.explore_tick(input);
+                if self.fg.is_none() {
+                    self.auto_cd = 0;
+                }
+            } else if was_event && self.fg.is_none() && !self.in_title && !self.menu_open && input.held_dir >= 0 {
                 // SDLPAL `play.c:534-543`: when an event trigger finishes on a `FRAME_TIME` tick,
                 // `PAL_UpdateParty()` runs immediately on that frame instead of waiting another 100 ms.
                 self.auto_cd = AUTO_TICKS;
