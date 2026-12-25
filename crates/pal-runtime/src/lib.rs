@@ -619,13 +619,50 @@ impl PalRuntime {
             } else if self.world.battle.prompting
                 && matches!(self.ui.view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
             {
-                let next_action = self.ui.on_key(rk, &self.state, Some(&mut self.world.battle));
+                let next_action = if rk == UiKey::BattleForce {
+                    self.classic_battle_force_action().unwrap_or(UiAction::None)
+                } else {
+                    self.ui.on_key(rk, &self.state, Some(&mut self.world.battle))
+                };
                 if next_action == UiAction::None || !self.consume_ui_action(&next_action) {
                     self.classic_battle_round_key = None;
                 }
             }
         }
         self.render_dirty = true;
+    }
+
+    fn classic_battle_force_action(&mut self) -> Option<UiAction> {
+        if !self.world.battle.prompting {
+            return None;
+        }
+        let hero_idx = self.world.battle.active_hero;
+        let role_id = self.world.battle.heroes.get(hero_idx).map(|h| h.role_id as usize)?;
+        let target = self
+            .world
+            .battle
+            .enemies
+            .iter()
+            .position(|e| e.alive)
+            .unwrap_or(0);
+        let picked = self.game.as_mut().and_then(|g| g.pick_auto_magic(role_id, 60));
+        if let Some(mem) = self.ui.battle_memory.get_mut(role_id) {
+            mem.enemy_cursor = target;
+            if let Some(magic_id) = picked {
+                mem.cmd_cursor = 1;
+                mem.last_magic_id = magic_id;
+            } else {
+                mem.cmd_cursor = 0;
+            }
+        }
+        Some(if let Some(magic_id) = picked {
+            UiAction::BattleCastMagic {
+                magic_id,
+                enemy_idx: target,
+            }
+        } else {
+            UiAction::BattleAttack { enemy_idx: target }
+        })
     }
 
     pub fn reply(&mut self, r: HostReply) {
@@ -679,35 +716,8 @@ impl PalRuntime {
             && matches!(prev_view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
             && key == UiKey::BattleForce
         {
-            if self.world.battle.prompting {
-                let hero_idx = self.world.battle.active_hero;
-                if let Some(role_id) = self.world.battle.heroes.get(hero_idx).map(|h| h.role_id as usize) {
-                    let target = self
-                        .world
-                        .battle
-                        .enemies
-                        .iter()
-                        .position(|e| e.alive)
-                        .unwrap_or(0);
-                    let picked = self.game.as_mut().and_then(|g| g.pick_auto_magic(role_id, 60));
-                    if let Some(mem) = self.ui.battle_memory.get_mut(role_id) {
-                        mem.enemy_cursor = target;
-                        if let Some(magic_id) = picked {
-                            mem.cmd_cursor = 1;
-                            mem.last_magic_id = magic_id;
-                        } else {
-                            mem.cmd_cursor = 0;
-                        }
-                    }
-                    action = if let Some(magic_id) = picked {
-                        UiAction::BattleCastMagic {
-                            magic_id,
-                            enemy_idx: target,
-                        }
-                    } else {
-                        UiAction::BattleAttack { enemy_idx: target }
-                    };
-                }
+            if let Some(forced) = self.classic_battle_force_action() {
+                action = forced;
             }
         }
         self.apply_internal_ui_action(&action);
