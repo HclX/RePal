@@ -637,9 +637,12 @@ impl Game {
                     b.heroes[h].pose = HeroPose::CastPrep;
                     b.heroes[h].pose_ticks = 32;
                 }
-                // Authentic SDLPAL `fight.c:2363-2406, 4184-4194`: `PAL_BattleShowPlayerPreMagicAnim`
-                // plays (4+2+10 = 16 BATTLE_FRAME_TIME = 640 ms) BEFORE deducting `wCostMP`.
-                self.sleep_ms(640);
+                // Authentic SDLPAL `fight.c:2360-2445, 4184-4194`: `PAL_BattleShowPlayerPreMagicAnim`
+                // plays (4+2+1 = 7 frames = 280 ms) for summon spells (`fSummon`, `magic_type == 9`)
+                // and adds the 10-frame aura loop (9*40 = 360 ms -> 640 ms total; `i=0` hits 0 ms
+                // because `dwTime` is captured at function entry) for non-summons.
+                let pre_ms = if m.magic_type == 9 { 280 } else { 640 };
+                self.sleep_ms(pre_ms);
                 Some(18)
             }
             18 => {
