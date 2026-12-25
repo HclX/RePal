@@ -429,11 +429,24 @@ impl UiState {
                     UiAction::None
                 }
                 UiKey::Cancel | UiKey::MenuToggle => {
-                    self.view = UiView::RootMenu;
+                    // Authentic SDLPAL `uigame.c:1021-1025`: `PAL_InventoryMenu(); goto out;`
+                    // exits straight back to the field instead of returning to RootMenu.
+                    if self.opened_via_hotkey || self.classic_strict {
+                        self.opened_via_hotkey = false;
+                        self.view = UiView::None;
+                    } else {
+                        self.view = UiView::RootMenu;
+                    }
                     UiAction::None
                 }
                 UiKey::Confirm => {
-                    if self.item_sub_cursor == 0 {
+                    // Authentic SDLPAL `uigame.c:901-902`: Equip (0) is on top, Use (1) below.
+                    let is_use = if self.classic_strict {
+                        self.item_sub_cursor == 1
+                    } else {
+                        self.item_sub_cursor == 0
+                    };
+                    if is_use {
                         self.restore_field_item_cursor(state);
                         self.view = UiView::ItemGrid;
                     } else if state.party.len() > 1 {

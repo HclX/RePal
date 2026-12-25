@@ -314,24 +314,47 @@ pub(super) fn draw_item_submenu(
     s: i32,
     hd: bool,
 ) {
-    let bx = 40;
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() && !ui.replay_mode;
+    let bx = if classic_wor16 { 30 } else { 40 };
     let by = 60;
     let n_cols = if ui.lang.is_en() { 2 } else { 1 };
     let (bw, _) = draw_pal_box(fb, cache, bx, by, 1, n_cols, 0, s, hd);
 
-    let item_sub_labels = [tr(ui, "使用", "使用", "Use"), tr(ui, "裝備", "装备", "Equip")];
+    let item_sub_labels = if classic_wor16 {
+        // Authentic SDLPAL `uigame.c:901-902`: Equip on top, Use below.
+        [tr(ui, "裝備", "装备", "Equip"), tr(ui, "使用", "使用", "Use")]
+    } else {
+        [tr(ui, "使用", "使用", "Use"), tr(ui, "裝備", "装备", "Equip")]
+    };
     for (i, label) in item_sub_labels.iter().enumerate() {
         let ry = by + 13 + (i as i32) * 18;
         let sel = ui.item_sub_cursor == i;
-        fonts.draw_text_centered(
-            fb,
-            (bx + bw / 2 - 4) * s,
-            ry * s,
-            label,
-            (11 * s) as u16,
-            if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
-            Some(Color::BLACK),
-        );
+        if classic_wor16 {
+            let color = if sel {
+                ui.classic_selected_color()
+            } else {
+                Color([196, 184, 172, 255])
+            };
+            fonts.draw_text_outlined(
+                fb,
+                (bx + 13) * s,
+                ry * s,
+                label,
+                16,
+                color,
+                Color::BLACK,
+            );
+        } else {
+            fonts.draw_text_centered(
+                fb,
+                (bx + bw / 2 - 4) * s,
+                ry * s,
+                label,
+                (11 * s) as u16,
+                if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
+                Some(Color::BLACK),
+            );
+        }
         ui.hit_rects.push(HitRect {
             x: bx + 8,
             y: ry - 2,
