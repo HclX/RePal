@@ -437,9 +437,6 @@ fn main() {
     // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
     // are processed AFTER `PAL_GameUpdate(TRUE)` + `PAL_MakeScene()` on the 10 Hz frame boundary.
     let mut pending_field_menu_keys: Vec<UiKey> = Vec::new();
-    // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1410,1445`): a direction key that dismisses
-    // a dialogue consumes that 100 ms `FRAME_TIME` before movement resumes.
-    let mut dialog_dismiss_cd: u32 = 0;
     let mut prev_fb_pixels: Vec<u8> = Vec::new();
 
     while virtual_ms <= script.max_ms {
@@ -460,13 +457,8 @@ fn main() {
                             "menu" | "alt" | "escape" | "esc" | "e" | "w" | "f" | "s"
                         );
                         if modal_open {
-                            let was_choiceless_dialog = matches!(app.rt.ui.view, pal_ui::UiView::Dialog)
-                                && app.rt.ui.dialog.choices.is_empty();
                             if let Some(uk) = ui_key_for_name(k) {
                                 let _ = app.press_key(uk);
-                            }
-                            if was_choiceless_dialog && dir_for_key(k).is_some() {
-                                dialog_dismiss_cd = 5;
                             }
                         } else if app.rt.world.battle.active {
                             // SDLPAL `battle.c:748`: keys pressed during battle intro transition
@@ -504,9 +496,7 @@ fn main() {
         }
 
         let mut held_dir: i8 = -1;
-        if dialog_dismiss_cd > 0 {
-            dialog_dismiss_cd -= 1;
-        } else if !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
+        if !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
             let mut best_ord: u64 = 0;
             for (d, &ord) in dir_order.iter().enumerate() {
                 if ord > best_ord {
