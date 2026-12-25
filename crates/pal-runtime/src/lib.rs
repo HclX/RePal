@@ -670,6 +670,46 @@ impl PalRuntime {
                 self.wave_menu_sub_ticks = 0;
             }
         }
+        // Authentic SDLPAL `uibattle.c:722-775,1171-1180`: `F` (`BattleForce`) selects magic via
+        // `PAL_BattleUIPickAutoMagic(role, 60)` (skipping `cost_mp == 1`, checking `base_damage > 0`,
+        // and scoring `base_damage + RandomLong(0, 60)` so RNG stays aligned with SDLPAL).
+        let mut action = action;
+        if self.ui.classic_strict
+            && self.world.battle.active
+            && matches!(prev_view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
+            && key == UiKey::BattleForce
+        {
+            if self.world.battle.prompting {
+                let hero_idx = self.world.battle.active_hero;
+                if let Some(role_id) = self.world.battle.heroes.get(hero_idx).map(|h| h.role_id as usize) {
+                    let target = self
+                        .world
+                        .battle
+                        .enemies
+                        .iter()
+                        .position(|e| e.alive)
+                        .unwrap_or(0);
+                    let picked = self.game.as_mut().and_then(|g| g.pick_auto_magic(role_id, 60));
+                    if let Some(mem) = self.ui.battle_memory.get_mut(role_id) {
+                        mem.enemy_cursor = target;
+                        if let Some(magic_id) = picked {
+                            mem.cmd_cursor = 1;
+                            mem.last_magic_id = magic_id;
+                        } else {
+                            mem.cmd_cursor = 0;
+                        }
+                    }
+                    action = if let Some(magic_id) = picked {
+                        UiAction::BattleCastMagic {
+                            magic_id,
+                            enemy_idx: target,
+                        }
+                    } else {
+                        UiAction::BattleAttack { enemy_idx: target }
+                    };
+                }
+            }
+        }
         self.apply_internal_ui_action(&action);
         // Authentic SDLPAL `itemmenu.c:432-445` vs `magicmenu.c:464-467`:
         // `PAL_ItemSelectMenu` checks `w != 0xFFFF` *after* waiting one `FRAME_TIME` (100 ms),

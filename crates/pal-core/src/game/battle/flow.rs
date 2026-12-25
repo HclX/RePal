@@ -1242,6 +1242,39 @@ impl Game {
         }
     }
 
+    /// Authentic SDLPAL `PAL_BattleUIPickAutoMagic` (`uibattle.c:722-775`):
+    /// Skips silenced casters, ultimate moves (`cost_mp == 1`), unaffordable spells
+    /// (`cost_mp > mp`), and non-damaging spells (`base_damage <= 0`), then picks
+    /// the magic with the highest `base_damage + RandomLong(0, random_range)`.
+    pub fn pick_auto_magic(&mut self, role: usize, random_range: i32) -> Option<u16> {
+        let r = self.world.roles.get(role)?;
+        if r.statuses.get(&STATUS_SILENCE).copied().unwrap_or(0) > 0 {
+            return None;
+        }
+        let mp = r.mp;
+        let magics = r.magics.clone();
+        let mut best: Option<u16> = None;
+        let mut max_power: i32 = 0;
+        for &mid in &magics {
+            if mid == 0 {
+                continue;
+            }
+            let Some(m) = self.data.magics.get(&mid) else {
+                continue;
+            };
+            let base_dmg = m.base_damage as i16 as i32;
+            if m.cost_mp == 1 || m.cost_mp > mp || base_dmg <= 0 {
+                continue;
+            }
+            let power = base_dmg + self.world.rng.random_long(0, random_range);
+            if power > max_power {
+                max_power = power;
+                best = Some(mid);
+            }
+        }
+        best
+    }
+
     fn battle_accept_cmd(&mut self, h: usize, cmd: BattleCmd) -> Option<BattleOutcome> {
         let b = self.battle.as_mut().unwrap();
         match cmd {
