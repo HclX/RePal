@@ -519,14 +519,38 @@ impl Game {
                     19
                 };
                 self.emit(HostCmd::PlaySfx(sfx));
+                // Authentic SDLPAL `fight.c:3875-3952` (`BATTLE_FRAME_TIME = 40ms`):
+                // gather animation takes 6 + 3*(contributors-1) + 5 + 3 frames before the magic effect.
+                if m.magic_type != 9 {
+                    let gather_frames = 14 + 3 * contributors.len().saturating_sub(1);
+                    self.sleep_ms((gather_frames * 40) as u32);
+                }
                 Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF { 1 } else { 15 })
             }
-            1..=14 => {
-                let frame = (stage - 1) as u16;
+            1..=14 | 16..=79 => {
+                let step = if stage < 15 { stage } else { stage - 1 };
+                let frame = (step - 1) as u16;
                 let fire_id = self.resolve_fire_effect_id(&m);
+                let n_fire: i32 = match fire_id {
+                    10 => 10, // 弦月斬1
+                    12 => 15, // 爆炸
+                    18 => 12, // 天女散花
+                    37 => 25, // 爆炸蠱
+                    50 => 7,  // 合體氣功
+                    _ => 14,
+                };
+                let et = m.total_frames as i16 as i32;
+                let d = m.sfx_delay.max(0).min(n_fire - 1);
+                let sh = m.shake.max(0);
+                // Authentic SDLPAL `fight.c:2660-2663`: `l = (n - delay) * effect_times + n + shake`.
+                let total_steps = if m.magic_type == 9 {
+                    14
+                } else {
+                    ((n_fire - d) * et + n_fire + sh).clamp(1, 64) as u8
+                };
                 let b = self.battle.as_mut().unwrap();
                 for &hi in &contributors {
-                    b.heroes[hi].pose = if stage >= 6 {
+                    b.heroes[hi].pose = if step >= 6 {
                         HeroPose::CastRelease
                     } else {
                         HeroPose::CastPrep
@@ -544,7 +568,7 @@ impl Game {
                     .then_some((m.summon_effect + 10) as u16);
                 b.fire = Some(FireAnim {
                     fire_id: fire_id.max(0) as u16,
-                    frame,
+                    frame: (frame as i32 % n_fire.max(1)) as u16,
                     x,
                     y,
                     target_all: m.target_all,
@@ -554,10 +578,20 @@ impl Game {
                     summon_x_offset: m.x_offset,
                     summon_y_offset: m.y_offset,
                 });
-                // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
-                // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.
-                self.sleep_ms(if m.magic_type == 9 { 120 } else { 45 });
-                Some(stage + 1)
+                // Authentic SDLPAL `fight.c:2729-2730`: `(wSpeed + 5) * 10 ms` per frame for non-summon coop.
+                let off_ms = if m.magic_type == 9 {
+                    120
+                } else {
+                    ((m.speed.max(0) + 5) * 10).max(40) as u32
+                };
+                self.sleep_ms(off_ms);
+                Some(if step >= total_steps {
+                    15
+                } else if step == 14 {
+                    16
+                } else {
+                    stage + 1
+                })
             }
             15 => {
                 // SDLPAL `fight.c:3954-3968`: deduct `m.cost_mp` from HP (clamped >= 1) of each
