@@ -434,9 +434,10 @@ fn main() {
     let mut order_seq = 1u64;
     let mut virtual_ms: u32 = 0;
     let mut tick_idx: u32 = 0;
-    // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
+    // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey/search presses
     // are processed AFTER `PAL_GameUpdate(TRUE)` + `PAL_MakeScene()` on the 10 Hz frame boundary.
     let mut pending_field_menu_keys: Vec<UiKey> = Vec::new();
+    let mut pending_interact = false;
     // SDLPAL `game.c:70-85` + `itemmenu.c:442` / `magicmenu.c:464`: exiting `ItemGrid`/`MagicGrid`
     // aligns `dwTime` to the exact 20 ms tick grid (`exit_ms + FRAME_TIME`), so a subsequent menu key
     // arriving on an exact 10 Hz boundary belongs to the *next* `PAL_StartFrame()`.
@@ -448,9 +449,10 @@ fn main() {
     let mut prev_fb_pixels: Vec<u8> = Vec::new();
 
     while virtual_ms <= script.max_ms {
-        let mut interact = false;
+        let interact = false;
         let mut pending_captures = Vec::new();
         let mut deferred_field_menu_keys: Vec<UiKey> = Vec::new();
+        let mut deferred_interact = false;
         let mut deferred_dir_updates: Vec<(usize, bool)> = Vec::new();
         for ev in &mut script.events {
             if !ev.fired && virtual_ms >= ev.at_ms {
@@ -495,7 +497,11 @@ fn main() {
                                 }
                             }
                         } else if k == "space" || k == "return" || k == "enter" {
-                            interact = true;
+                            if grid_menu_exited {
+                                deferred_interact = true;
+                            } else {
+                                pending_interact = true;
+                            }
                         }
                     }
                     ScriptEventKind::KeyUp(k) => {
@@ -571,11 +577,12 @@ fn main() {
                 app.rt.render_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
-            if app.rt.ui.is_modal_open() && !pending_field_menu_keys.is_empty() {
+            if app.rt.ui.is_modal_open() {
                 // SDLPAL `play.c:155` / `text.c:1406,1445` / `game.c:70`: `PAL_ClearKeyState()`
-                // clears pending field hotkeys whenever a dialog/modal opens instead of holding
+                // clears pending field hotkeys/search whenever a dialog/modal opens instead of holding
                 // them for seconds until the foreground chain completes.
                 pending_field_menu_keys.clear();
+                pending_interact = false;
             }
             // Authentic SDLPAL `uibattle.c:1032-1056`: `kBattleUISelectMove` polls the continuously
             // held `g_InputState.dir` every frame (not just edge-triggered `dwKeyPress`).
@@ -604,10 +611,12 @@ fn main() {
                     }
                 }
             }
-            if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() {
+            if cur_auto_frame > prev_auto_frame && (pending_interact || !pending_field_menu_keys.is_empty()) {
                 if !script_busy {
+                    let do_interact = pending_interact;
+                    pending_interact = false;
                     // SDLPAL `play.c:551-585`: `g_InputState.dwKeyPress` is dispatched in strict
-                    // priority order (`kKeyMenu > kKeyUseItem > kKeyThrowItem > kKeyForce > kKeyStatus`),
+                    // priority order (`kKeyMenu > kKeyUseItem > kKeyThrowItem > kKeyForce > kKeyStatus > kKeySearch`),
                     // executing only the highest-priority pending key and discarding the rest.
                     let winner = pending_field_menu_keys.drain(..).min_by_key(|uk| match uk {
                         UiKey::MenuToggle | UiKey::Cancel => 0,
@@ -621,12 +630,20 @@ fn main() {
                         if !app.rt.world.battle.active {
                             let _ = app.press_key(uk);
                         }
+                    } else if do_interact && !app.rt.world.battle.active {
+                        if let Some(g) = app.rt.game.as_mut() {
+                            let _ = g.interact_in_front();
+                        }
                     }
                 } else {
                     // SDLPAL `game.c:70`: `PAL_ClearKeyState()` clears unconsumed presses before
                     // the next frame instead of holding them across multi-frame walk/script steps.
                     pending_field_menu_keys.clear();
+                    pending_interact = false;
                 }
+            }
+            if deferred_interact {
+                pending_interact = true;
             }
             if !deferred_field_menu_keys.is_empty() {
                 pending_field_menu_keys.extend(deferred_field_menu_keys);
