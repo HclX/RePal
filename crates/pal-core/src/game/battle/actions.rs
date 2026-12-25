@@ -1052,7 +1052,14 @@ impl Game {
                     b.add_hidden_exp_count(role, 1, magic_inc);
                     b.add_hidden_exp_count(role, 3, 1);
                 }
-                self.sleep_ms(300);
+                if m.magic_type == 9 {
+                    // Authentic SDLPAL `fight.c:899-912` -> `battle.c:636-641`:
+                    // `PAL_BattleDelay(1, 0, FALSE)` (40 ms) + `PAL_BattleFadeScene()` (1152 ms)
+                    // to fade out the summoned god after its sub-effect finishes.
+                    self.sleep_ms(1192);
+                } else {
+                    self.sleep_ms(300);
+                }
                 None
             }
             _ => None,
