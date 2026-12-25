@@ -267,6 +267,10 @@ impl Game {
                 }
                 // Authentic SDLPAL 0x0005 (`script.c:3269-3296`): clear dialogue, optionally reset
                 // party standing frames if `a[2] != 0`, redraw, and delay `(a[1] ? a[1] : 1) * 60 ms`.
+                // `PAL_ClearDialog` (`text.c:1777-1783`) resets `kDialogCenter` back to `kDialogUpper`.
+                if self.vmc.dialogue.side == 0 {
+                    self.vmc.dialogue = DialogueStyle { side: 1, portrait_id: 0, font_color: 0, last_speaker: Default::default() };
+                }
                 self.emit(HostCmd::HideDialogue);
                 if a[2] != 0 {
                     for m in &mut self.world.party {

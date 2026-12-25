@@ -571,11 +571,11 @@ impl UiState {
                 d.classic_typewriter_chars = Some(shown);
             } else {
                 d.classic_typewriter_chars = None;
-                let wait_ms = d.classic_typewriter_ms.saturating_add(dt_ms).saturating_sub(total_ms);
+                let wait_ms = d.classic_typewriter_ms.saturating_sub(total_ms);
                 d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
             }
         } else {
-            let wait_ms = d.classic_typewriter_ms.saturating_add(dt_ms).saturating_sub(total_ms);
+            let wait_ms = d.classic_typewriter_ms.saturating_sub(total_ms);
             d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
         }
         d.classic_typewriter_chars != prev_chars || d.classic_wait_phase != prev_phase

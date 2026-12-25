@@ -437,6 +437,9 @@ fn main() {
     // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
     // are processed AFTER `PAL_GameUpdate(TRUE)` + `PAL_MakeScene()` on the 10 Hz frame boundary.
     let mut pending_field_menu_keys: Vec<UiKey> = Vec::new();
+    // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1408-1437`): polls `dwKeyPress != 0`
+    // at the end of each `UTIL_Delay(100)` iteration (every 100 ms wait phase tick).
+    let mut pending_dialog_dismiss_key: Option<UiKey> = None;
     let mut prev_fb_pixels: Vec<u8> = Vec::new();
 
     while virtual_ms <= script.max_ms {
@@ -458,7 +461,16 @@ fn main() {
                         );
                         if modal_open {
                             if let Some(uk) = ui_key_for_name(k) {
-                                let _ = app.press_key(uk);
+                                let in_dialog_wait = matches!(app.rt.ui.view, pal_ui::UiView::Dialog)
+                                    && app.rt.ui.dialog.choices.is_empty()
+                                    && app.rt.ui.dialog.classic_typewriter_chars.is_none();
+                                if in_dialog_wait {
+                                    if pending_dialog_dismiss_key.is_none() {
+                                        pending_dialog_dismiss_key = Some(uk);
+                                    }
+                                } else {
+                                    let _ = app.press_key(uk);
+                                }
                             }
                         } else if app.rt.world.battle.active {
                             // SDLPAL `battle.c:748`: keys pressed during battle intro transition
@@ -508,6 +520,11 @@ fn main() {
 
         if virtual_ms >= fade_ms {
             let prev_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
+            let prev_wait_phase = if matches!(app.rt.ui.view, pal_ui::UiView::Dialog) {
+                app.rt.ui.dialog.classic_wait_phase
+            } else {
+                None
+            };
             app.tick(TickInput {
                 held_dir,
                 interact,
@@ -515,6 +532,17 @@ fn main() {
                 steer: None,
             });
             tick_idx += 1;
+            if let Some(uk) = pending_dialog_dismiss_key {
+                if !matches!(app.rt.ui.view, pal_ui::UiView::Dialog)
+                    || !app.rt.ui.dialog.choices.is_empty()
+                    || app.rt.ui.dialog.classic_typewriter_chars.is_some()
+                {
+                    pending_dialog_dismiss_key = None;
+                } else if app.rt.ui.dialog.classic_wait_phase != prev_wait_phase {
+                    pending_dialog_dismiss_key = None;
+                    let _ = app.press_key(uk);
+                }
+            }
             let cur_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
             // Match SDLPAL `PAL_MakeScene()` 10 Hz rendering so Classic no-clear `fb` keeps
             // the exact previous 100 ms frame's pixels inside 1px GOP diamond corner seams.
