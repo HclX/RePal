@@ -263,7 +263,9 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
+                        // `goto out;` back to the field (only System returns to RootMenu).
+                        if self.opened_via_hotkey || self.classic_strict {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -751,7 +753,9 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
+                        // `goto out;` back to the field (only System returns to RootMenu).
+                        if self.opened_via_hotkey || self.classic_strict {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -814,7 +818,9 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
+                        // `goto out;` back to the field (only System returns to RootMenu).
+                        if self.opened_via_hotkey || self.classic_strict {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -918,7 +924,9 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
+                        // `goto out;` back to the field (only System returns to RootMenu).
+                        if self.opened_via_hotkey || self.classic_strict {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
