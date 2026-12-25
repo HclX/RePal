@@ -167,10 +167,24 @@ pub(super) fn draw_dialog(
         let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
         if classic_wor16 {
             // Exact SDLPAL `text.c:1344-1346, 1680-1698` layout for `kDialogCenterWindow`.
+            // Authentic SDLPAL `text.c:1518-1532,1679-1699`: `kDialogCenterWindow` computes
+            // box width including the ASCII `"` highlight toggles (encoded as `『`/`』`, each
+            // counting as 1 half-width unit via `PAL_CharWidth('"') >> 3`), then strips them when
+            // drawing the text.
             let len: i32 = trimmed_all
                 .chars()
-                .map(|c| if c.is_ascii() { 1 } else { 2 })
+                .map(|c| {
+                    if c.is_ascii() || c == '『' || c == '』' {
+                        1
+                    } else {
+                        2
+                    }
+                })
                 .sum();
+            let stripped: String = trimmed_all
+                .chars()
+                .filter(|&c| c != '『' && c != '』')
+                .collect();
             let n_len = ((len + 1) / 2).max(1);
             let bx = 160 - len * 4;
             let by = 40;
@@ -178,7 +192,7 @@ pub(super) fn draw_dialog(
             draw_pal_single_line_box_with_shadow(fb, cache, bx, by, n_len, 0, s, hd);
             let tx = bx + 8 + ((len & 1) << 2);
             let ty = by + 10;
-            fonts.draw_text(fb, tx, ty, trimmed_all, 16, Color::BLACK);
+            fonts.draw_text(fb, tx, ty, &stripped, 16, Color::BLACK);
         } else {
             let est_px = if ui.lang.is_en() {
                 (trimmed_all.chars().count() as i32) * 6 + 18
