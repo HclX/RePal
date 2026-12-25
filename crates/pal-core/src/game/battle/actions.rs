@@ -1124,23 +1124,35 @@ impl Game {
                     b.add_hidden_exp_count(role, 3, 1);
                 }
                 if m.magic_type == 9 {
-                    // Authentic SDLPAL `fight.c:899-912` -> `battle.c:636-641`:
-                    // keep the summoned god and `sBackgroundColorShift` alive through the first
-                    // 1152 ms `PAL_BattleFadeScene()` (`fFade`) + `PAL_BattleDelay(1, 0, FALSE)`
-                    // (40 ms), then clear them in stage 101 (or `flow.rs` `ActQueue` on victory)
-                    // before the second 1152 ms fade-out.
-                    self.sleep_ms(1192);
+                    // Authentic SDLPAL `fight.c:759,889-912,4321-4322` -> `battle.c:636-641`:
+                    // `fFade` (`1152 ms`) only runs when an enemy was KO'ed; when all enemies
+                    // survive, only wait `PostMagicAnim (160) + Delay(5) (200) + Delay(1) (40) = 400 ms`
+                    // before clearing the summoned god and running its single `1152 ms` fade-out.
+                    let enemy_ko = self
+                        .battle
+                        .as_ref()
+                        .map(|b| b.enemies.iter().any(|e| e.hp <= 0 && !e.reward_collected))
+                        .unwrap_or(false);
+                    self.sleep_ms(if enemy_ko { 1192 } else { 400 });
                     return Some(101);
                 }
                 self.sleep_ms(300);
                 None
             }
             101 => {
-                if let Some(b) = self.battle.as_mut() {
+                let victory = if let Some(b) = self.battle.as_mut() {
                     b.fire = None;
                     b.bg_color_shift = 0;
+                    b.all_enemies_dead()
+                } else {
+                    false
+                };
+                // On victory, `flow.rs` `ActQueue` immediately runs the final `1152 ms`
+                // `PAL_BattleFadeScene()` before `Phase::Rewards`, so only sleep here when
+                // enemies remain alive.
+                if !victory {
+                    self.sleep_ms(1152);
                 }
-                self.sleep_ms(1152);
                 None
             }
             99 => {

@@ -81,7 +81,9 @@ impl Game {
             }
             if b.sleep > 0 {
                 b.sleep -= 1;
-                return None;
+                if b.sleep > 0 {
+                    return None;
+                }
             }
         }
         for _ in 0..64 {
@@ -541,13 +543,14 @@ impl Game {
                     if let Some(b) = self.battle.as_mut() {
                         // Authentic SDLPAL `fight.c:899-912`: clear any remaining summon sprite
                         // and `sBackgroundColorShift` and run its 1152 ms `PAL_BattleFadeScene()`
-                        // before `PAL_BattleWon()`.
-                        if b.fire.is_some() || b.bg_color_shift != 0 {
+                        // before `PAL_BattleWon()`. Non-summon `b.fire` must not trigger an extra fade.
+                        if b.fire.as_ref().map(|f| f.is_summon).unwrap_or(false) || b.bg_color_shift != 0 {
                             b.fire = None;
                             b.bg_color_shift = 0;
                             b.sleep = ms_to_ticks(1152);
                             return None;
                         }
+                        b.fire = None;
                         b.outcome = Some(BattleOutcome::Victory);
                     }
                     self.set_phase(Phase::Rewards);
