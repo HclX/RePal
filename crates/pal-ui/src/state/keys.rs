@@ -536,8 +536,8 @@ impl UiState {
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
                             if usable && consumable && !target_all {
-                                let target_idx = self.active_role_idx.min(state.party.len() - 1);
-                                self.view = UiView::FieldItemTarget { item_id, target_idx };
+                                // Authentic SDLPAL `uigame.c:1311`: `PAL_ItemUseMenu` defaults to slot 0.
+                                self.view = UiView::FieldItemTarget { item_id, target_idx: 0 };
                                 UiAction::None
                             } else {
                                 UiAction::UseItem {
@@ -553,6 +553,12 @@ impl UiState {
                 }
             }
             UiView::FieldItemTarget { item_id, mut target_idx } => {
+                // Authentic SDLPAL `uigame.c:1467-1470`: once item count hits 0,
+                // any keypress exits `PAL_ItemUseMenu` back to `ItemGrid`.
+                if state.inventory.get(&item_id).copied().unwrap_or(0) == 0 {
+                    self.view = UiView::ItemGrid;
+                    return UiAction::None;
+                }
                 let n = state.party.len().max(1);
                 target_idx = target_idx.min(n - 1);
                 match key {

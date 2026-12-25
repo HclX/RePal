@@ -1091,9 +1091,12 @@ impl PalRuntime {
                 true
             }
             UiAction::UseItem { item_id, role_idx } => {
-                self.ui.set_view(UiView::None);
+                let in_target = matches!(self.ui.view, UiView::FieldItemTarget { .. });
                 let r = party_role(g, role_idx);
-                g.menu_open = false;
+                if !in_target {
+                    self.ui.set_view(UiView::None);
+                    g.menu_open = false;
+                }
                 g.use_item(item_id, Some(r));
                 true
             }
