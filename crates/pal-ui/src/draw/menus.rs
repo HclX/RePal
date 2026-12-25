@@ -116,11 +116,7 @@ pub(super) fn draw_root_menu(
         let ry = by + 13 + (i as i32) * 18;
         let sel = ui.root_cursor == i;
         let color = if sel {
-            if ui.classic_strict {
-                ui.classic_selected_color()
-            } else if interactive {
-                Color::GOLD_HI
-            } else if classic_wor16 {
+            if !interactive && classic_wor16 {
                 fb.classic_palette
                     .as_ref()
                     .map(|p| {
@@ -128,6 +124,10 @@ pub(super) fn draw_root_menu(
                         Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
                     })
                     .unwrap_or(Color::rgba(252, 200, 112, 255))
+            } else if ui.classic_strict {
+                ui.classic_selected_color()
+            } else if interactive {
+                Color::GOLD_HI
             } else {
                 CONFIRMED_GREEN
             }
