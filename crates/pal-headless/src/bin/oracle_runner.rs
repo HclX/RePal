@@ -200,9 +200,11 @@ fn dump_snapshot(
     virtual_ms: u32,
     tick_idx: u32,
     prev_fb_pixels: &[u8],
+    teleport_defer_fb: Option<&[u8]>,
 ) {
-    // SDLPAL `play.c:548`: `PAL_MakeScene()` runs before `0x006E` (`party_walk_step`) updates
-    // `gpGlobals->viewport`, so the visual frame stays on the pre-step viewport for 100 ms.
+    // SDLPAL `play.c:548`: `PAL_MakeScene()` runs before `0x006E` (`party_walk_step`) or
+    // same-scene `party_set_pos` teleports update `gpGlobals->viewport`, so the visual frame
+    // stays on the pre-step viewport for 100 ms.
     let defer_006e = !app.rt.ui.is_modal_open()
         && app
             .rt
@@ -211,8 +213,13 @@ fn dump_snapshot(
             .is_some_and(|g| g.party_walk_step_frame == Some(g.auto_frame_num()));
     app.render_settled_frame();
     let png_path = out_dir.join(format!("frame_{}.png", label));
-    let export_res = if defer_006e && prev_fb_pixels.len() == app.rt.compositor.fb.pixels.len() {
-        let mut tmp = prev_fb_pixels.to_vec();
+    let swap_src = if !app.rt.ui.is_modal_open() {
+        teleport_defer_fb.or_else(|| defer_006e.then_some(prev_fb_pixels))
+    } else {
+        None
+    };
+    let export_res = if let Some(src) = swap_src.filter(|s| s.len() == app.rt.compositor.fb.pixels.len()) {
+        let mut tmp = src.to_vec();
         std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
         let res = app.export_png(&png_path);
         std::mem::swap(&mut app.rt.compositor.fb.pixels, &mut tmp);
@@ -515,6 +522,9 @@ fn main() {
     let mut prev_in_dialog_wait = false;
     let mut just_entered_wait_prev_tick = false;
     let mut prev_fb_pixels: Vec<u8> = Vec::new();
+    let mut pre_tick_fb: Vec<u8> = Vec::new();
+    let mut teleport_defer_fb: Vec<u8> = Vec::new();
+    let mut teleport_defer_frame: Option<u32> = None;
 
     while virtual_ms <= script.max_ms {
         let interact = false;
@@ -602,7 +612,10 @@ fn main() {
         }
 
         for label in pending_captures {
-            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx, &prev_fb_pixels);
+            let cur_af = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
+            let tp_fb = (teleport_defer_frame == Some(cur_af) && !teleport_defer_fb.is_empty())
+                .then_some(teleport_defer_fb.as_slice());
+            dump_snapshot(&mut app, &out_dir, &label, virtual_ms, tick_idx, &prev_fb_pixels, tp_fb);
         }
 
         let mut held_dir: i8 = -1;
@@ -618,6 +631,11 @@ fn main() {
 
         if virtual_ms >= fade_ms {
             let prev_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
+            let prev_fade_alpha = app.rt.world.fade_alpha;
+            if !hd_mode && !app.rt.ui.is_modal_open() && !app.rt.world.battle.active {
+                pre_tick_fb.clear();
+                pre_tick_fb.extend_from_slice(&app.rt.compositor.fb.pixels);
+            }
             let prev_wait_phase = if matches!(app.rt.ui.view, pal_ui::UiView::Dialog) {
                 app.rt.ui.dialog.classic_wait_phase
             } else {
@@ -643,6 +661,30 @@ fn main() {
             }
             let cur_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
             let cur_scene_id = app.rt.game.as_ref().map(|g| g.world.scene_id).unwrap_or(0);
+            if teleport_defer_frame.is_some_and(|f| f != cur_auto_frame) {
+                teleport_defer_frame = None;
+                teleport_defer_fb.clear();
+            }
+            let live_fading = app
+                .rt
+                .game
+                .as_ref()
+                .is_some_and(|g| g.is_fading_out() || g.vmc.need_fade_in || g.world.view.fade_alpha > 0.0);
+            if !app.rt.ui.is_modal_open()
+                && !app.rt.world.battle.active
+                && prev_fade_alpha <= 0.0
+                && app.rt.world.fade_alpha <= 0.0
+                && !live_fading
+            {
+                if cur_scene_id != prev_scene_id && !pre_tick_fb.is_empty() {
+                    teleport_defer_frame = Some(cur_auto_frame);
+                    teleport_defer_fb.clear();
+                    teleport_defer_fb.extend_from_slice(&pre_tick_fb);
+                }
+            } else {
+                teleport_defer_frame = None;
+                teleport_defer_fb.clear();
+            }
             if cur_scene_id != prev_scene_id || app.rt.world.fade_alpha >= 0.999 {
                 // SDLPAL `game.c:68-70`: `PAL_LoadResources()` is immediately followed by
                 // `PAL_ClearKeyState()`, so keys pressed during the preceding `PAL_FadeOut`
