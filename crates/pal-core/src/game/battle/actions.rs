@@ -545,6 +545,8 @@ impl Game {
                     target_enemy: true,
                     is_summon: m.magic_type == 9,
                     summon_sprite,
+                    summon_x_offset: m.x_offset,
+                    summon_y_offset: m.y_offset,
                 });
                 // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
                 // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.
@@ -809,6 +811,8 @@ impl Game {
                             target_enemy: m.target_enemy,
                             is_summon: true,
                             summon_sprite,
+                            summon_x_offset: m.x_offset,
+                            summon_y_offset: m.y_offset,
                         });
                         let ms = if s_step == 1 {
                             // Authentic SDLPAL `fight.c:3152` -> `battle.c:636-641`:
@@ -849,6 +853,8 @@ impl Game {
                         target_enemy: m.target_enemy,
                         is_summon: true,
                         summon_sprite,
+                        summon_x_offset: m.x_offset,
+                        summon_y_offset: m.y_offset,
                     });
                     let off_ms = ((sub_speed + 5) * 10).max(40) as u32;
                     self.sleep_ms(off_ms);
@@ -881,6 +887,8 @@ impl Game {
                     target_enemy: m.target_enemy,
                     is_summon: false,
                     summon_sprite,
+                    summon_x_offset: 0,
+                    summon_y_offset: 0,
                 });
                 // Authentic SDLPAL `fight.c:2729-2730`: `(wSpeed + 5) * 10 ms` per frame.
                 let off_ms = ((m.speed.max(0) + 5) * 10).max(40) as u32;

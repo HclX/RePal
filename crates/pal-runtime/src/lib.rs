@@ -1405,6 +1405,8 @@ impl PalRuntime {
             target_enemy: f.target_enemy,
             is_summon: f.is_summon,
             summon_sprite: f.summon_sprite,
+            summon_x_offset: f.summon_x_offset,
+            summon_y_offset: f.summon_y_offset,
         });
         bv.float_texts = b
             .float_texts

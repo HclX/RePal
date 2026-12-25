@@ -61,6 +61,8 @@ pub struct BattleEffectVisual {
     pub target_enemy: bool,
     pub is_summon: bool,
     pub summon_sprite: Option<u16>,
+    pub summon_x_offset: i32,
+    pub summon_y_offset: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2255,8 +2257,8 @@ fn render_battle_with_wave(
                     Some((idx, f[2], f[3]))
                 }
             }) {
-                let dx = 240 * scale - (sw * scale) / 2 + sh_x;
-                let dy = 165 * scale - sh * scale + sh_y;
+                let dx = (240 + fx.summon_x_offset) * scale - (sw * scale) / 2 + sh_x;
+                let dy = (165 + fx.summon_y_offset) * scale - sh * scale + sh_y;
                 blit_atlas_frame_alpha(fb, cache, "f", &sbase, sf_idx, dx, dy, scale, hd, false, fx.alpha);
             }
         }

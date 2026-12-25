@@ -248,6 +248,8 @@ pub struct FireAnim {
     pub target_enemy: bool,
     pub is_summon: bool,
     pub summon_sprite: Option<u16>,
+    pub summon_x_offset: i32,
+    pub summon_y_offset: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
