@@ -120,6 +120,14 @@ pub(super) fn draw_root_menu(
                 ui.classic_selected_color()
             } else if interactive {
                 Color::GOLD_HI
+            } else if classic_wor16 {
+                fb.classic_palette
+                    .as_ref()
+                    .map(|p| {
+                        let c = p.colors[0x2C];
+                        Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+                    })
+                    .unwrap_or(Color::rgba(252, 200, 112, 255))
             } else {
                 CONFIRMED_GREEN
             }
@@ -416,6 +424,14 @@ pub(super) fn draw_system_submenu(
         let color = if sel {
             if interactive {
                 if classic_wor16 { ui.classic_selected_color() } else { Color::GOLD_HI }
+            } else if classic_wor16 {
+                fb.classic_palette
+                    .as_ref()
+                    .map(|p| {
+                        let c = p.colors[0x2C];
+                        Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+                    })
+                    .unwrap_or(Color::rgba(252, 200, 112, 255))
             } else {
                 CONFIRMED_GREEN
             }
