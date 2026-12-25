@@ -512,6 +512,8 @@ fn main() {
     // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1408-1437`): polls `dwKeyPress != 0`
     // at the end of each `UTIL_Delay(100)` iteration (every 100 ms wait phase tick).
     let mut pending_dialog_dismiss_key: Option<UiKey> = None;
+    let mut prev_in_dialog_wait = false;
+    let mut just_entered_wait_prev_tick = false;
     let mut prev_fb_pixels: Vec<u8> = Vec::new();
 
     while virtual_ms <= script.max_ms {
@@ -544,7 +546,12 @@ fn main() {
                                     && app.rt.ui.dialog.choices.is_empty()
                                     && app.rt.ui.dialog.classic_typewriter_chars.is_none();
                                 if in_dialog_wait {
-                                    if pending_dialog_dismiss_key.is_none() {
+                                    // SDLPAL `text.c:1406`: `PAL_DialogWaitForKey` starts with
+                                    // `PAL_ClearKeyState()`, discarding any key whose timestamp
+                                    // falls strictly before wait mode began (e.g. `ev.at_ms` ending
+                                    // in `...50` rounded up to `...60` when wait started in `(50, 60]`).
+                                    let predates_wait = just_entered_wait_prev_tick && ev.at_ms < virtual_ms;
+                                    if !predates_wait && pending_dialog_dismiss_key.is_none() {
                                         pending_dialog_dismiss_key = Some(uk);
                                     }
                                 } else {
@@ -757,6 +764,11 @@ fn main() {
                 grid_menu_exited = true;
             }
             prev_was_grid = cur_is_grid;
+            let cur_in_dialog_wait = matches!(app.rt.ui.view, pal_ui::UiView::Dialog)
+                && app.rt.ui.dialog.choices.is_empty()
+                && app.rt.ui.dialog.classic_typewriter_chars.is_none();
+            just_entered_wait_prev_tick = !prev_in_dialog_wait && cur_in_dialog_wait;
+            prev_in_dialog_wait = cur_in_dialog_wait;
         }
         virtual_ms = virtual_ms.saturating_add(20);
     }
