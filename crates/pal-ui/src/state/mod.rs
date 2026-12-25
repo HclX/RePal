@@ -564,9 +564,11 @@ impl UiState {
         let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
         let total_chars = page_text.chars().filter(|&c| c != '\n').count();
         let delay_ms = d.classic_delay_ms_override.unwrap_or(24u32).max(1);
-        let total_ms = (total_chars as u32) * delay_ms;
+        // Authentic SDLPAL `text.c:1595-1600`: draws char 0 immediately, then sleeps `delay_ms`
+        // after each character, so `N` characters complete after `(N - 1) * delay_ms` (not `N * delay_ms`).
+        let total_ms = (total_chars.saturating_sub(1) as u32) * delay_ms;
         if d.classic_typewriter_chars.is_some() {
-            let shown = (d.classic_typewriter_ms / delay_ms) as usize;
+            let shown = (d.classic_typewriter_ms / delay_ms) as usize + 1;
             if shown < total_chars {
                 d.classic_typewriter_chars = Some(shown);
             } else {
