@@ -666,7 +666,11 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
-                        self.view = UiView::BattleHud(BattleSubPhase::SelectMagic);
+                        self.view = UiView::BattleHud(if self.classic_strict {
+                            BattleSubPhase::CommandWheel
+                        } else {
+                            BattleSubPhase::SelectMagic
+                        });
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -709,7 +713,11 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
-                        self.view = UiView::BattleHud(BattleSubPhase::SelectMagic);
+                        self.view = UiView::BattleHud(if self.classic_strict {
+                            BattleSubPhase::CommandWheel
+                        } else {
+                            BattleSubPhase::SelectMagic
+                        });
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -913,7 +921,11 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
-                        self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+                        self.view = UiView::BattleHud(if self.classic_strict {
+                            BattleSubPhase::CommandWheel
+                        } else {
+                            BattleSubPhase::SelectItem
+                        });
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -964,7 +976,11 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
-                        self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+                        self.view = UiView::BattleHud(if self.classic_strict {
+                            BattleSubPhase::CommandWheel
+                        } else {
+                            BattleSubPhase::SelectItem
+                        });
                         UiAction::None
                     }
                     UiKey::Confirm => {
