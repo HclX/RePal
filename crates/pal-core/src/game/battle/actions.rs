@@ -724,9 +724,69 @@ impl Game {
                     19
                 };
                 self.emit(HostCmd::PlaySfx(sfx));
-                Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF { 1 } else { 15 })
+                if m.magic_type == 9 {
+                    // Authentic SDLPAL `fight.c:3120-3128`: 10-frame player brighten (`400 ms`).
+                    self.sleep_ms(400);
+                    return Some(1);
+                }
+                Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF {
+                    1
+                } else {
+                    15
+                })
             }
             1..=14 => {
+                let is_summon = m.magic_type == 9;
+                if is_summon {
+                    // Authentic SDLPAL `fight.c:3140-3186`: play summon god sprite (`f[summon_effect+10]`)
+                    // first at `(wSpeed + 5) * 10 ms` per frame, then chain into `OffMagicAnim` (`fire_id`).
+                    let sub_fire_id = self.resolve_fire_effect_id(&m);
+                    let summon_sprite = (m.summon_effect >= 0).then_some((m.summon_effect + 10) as u16);
+                    let b = self.battle.as_mut().unwrap();
+                    let t = b
+                        .enemies
+                        .get(target)
+                        .filter(|e| e.hp > 0)
+                        .map(|_| target)
+                        .or_else(|| b.first_alive_enemy());
+                    let (x, y) = t.map(|i| (b.enemies[i].x, b.enemies[i].y)).unwrap_or((110, 95));
+                    if stage <= 5 {
+                        b.heroes[h].pose = HeroPose::CastPrep;
+                        b.heroes[h].pose_ticks = 14;
+                        b.fire = Some(FireAnim {
+                            fire_id: 0xFFFF,
+                            frame: (stage - 1) as u16,
+                            x: 160,
+                            y: 100,
+                            target_all: m.target_all,
+                            target_enemy: m.target_enemy,
+                            is_summon: true,
+                            summon_sprite,
+                        });
+                        let ms = if stage == 1 {
+                            // Authentic SDLPAL `fight.c:3152`: `PAL_BattleFadeScene()` (`12 * 40 = 480 ms`).
+                            480
+                        } else {
+                            ((m.speed.max(0) + 5) * 10).max(40) as u32
+                        };
+                        self.sleep_ms(ms);
+                        return Some(stage + 1);
+                    }
+                    b.heroes[h].pose = HeroPose::CastRelease;
+                    b.heroes[h].pose_ticks = 14;
+                    b.fire = Some(FireAnim {
+                        fire_id: sub_fire_id.max(0) as u16,
+                        frame: (stage - 6) as u16,
+                        x: if m.target_all { 160 } else { x },
+                        y: if m.target_all { 100 } else { y },
+                        target_all: m.target_all,
+                        target_enemy: m.target_enemy,
+                        is_summon: true,
+                        summon_sprite,
+                    });
+                    self.sleep_ms(45);
+                    return Some(if stage >= 14 { 15 } else { stage + 1 });
+                }
                 let frame = (stage - 1) as u16;
                 let fire_id = self.resolve_fire_effect_id(&m);
                 let b = self.battle.as_mut().unwrap();
@@ -744,22 +804,18 @@ impl Game {
                     let hh = b.heroes.get(target).unwrap_or(&b.heroes[h]);
                     (hh.x, hh.y)
                 };
-                let is_summon = m.magic_type == 9;
-                let summon_sprite =
-                    (is_summon && m.summon_effect >= 0).then_some((m.summon_effect + 10) as u16);
+                let summon_sprite = None;
                 b.fire = Some(FireAnim {
                     fire_id: fire_id.max(0) as u16,
                     frame,
-                    x: if is_summon { 160 } else { x },
-                    y: if is_summon { 100 } else { y },
+                    x,
+                    y,
                     target_all: m.target_all,
                     target_enemy: m.target_enemy,
-                    is_summon,
+                    is_summon: false,
                     summon_sprite,
                 });
-                // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
-                // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.
-                self.sleep_ms(if m.magic_type == 9 { 120 } else { 45 });
+                self.sleep_ms(45);
                 Some(stage + 1)
             }
             15 => {

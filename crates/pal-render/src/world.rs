@@ -2221,7 +2221,11 @@ fn render_battle_with_wave(
                 if n == 0 {
                     None
                 } else {
-                    let idx = fx.frame.min(n - 1);
+                    let idx = if fx.fire_id != 0xFFFF {
+                        n - 1
+                    } else {
+                        fx.frame.min(n - 1)
+                    };
                     let f = m.frames[idx];
                     Some((idx, f[2], f[3]))
                 }
@@ -2231,6 +2235,7 @@ fn render_battle_with_wave(
                 blit_atlas_frame_alpha(fb, cache, "f", &sbase, sf_idx, dx, dy, scale, hd, false, fx.alpha);
             }
         }
+        if fx.fire_id != 0xFFFF {
         if hd && fx.is_summon {
             // Dramatic dark sky veil + golden flash pulse for Summon Spirits in HD mode only
             // (1995 DOS / SDLPAL Classic mode does not draw a flat veil or golden flash).
@@ -2279,6 +2284,7 @@ fn render_battle_with_wave(
             let dx = tx * scale - (fw * scale) / 2 + sh_x;
             let dy = ty * scale - (fh * scale) / 2 + sh_y;
             blit_atlas_frame_alpha(fb, cache, "fire", &base, actual_frame, dx, dy, scale, hd, false, fx.alpha);
+        }
         }
     }
 
