@@ -176,11 +176,11 @@ impl UiState {
                 _ => UiAction::None,
             },
             UiView::Dialog => {
-                // Authentic SDLPAL `text.c:1602-1608`: `kKeySearch | kKeyMenu` while typing skips to full page.
+                // Authentic SDLPAL `text.c:1602-1608`: `kKeySearch | kKeyMenu` while typing skips
+                // to the full page after the current `UTIL_Delay(delay_ms)` slice finishes.
                 if self.classic_strict && self.dialog.classic_typewriter_chars.is_some() {
                     if matches!(key, UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle) {
-                        self.dialog.classic_typewriter_chars = None;
-                        self.dialog.classic_wait_phase = Some(0);
+                        self.dialog.classic_skip_pending = true;
                     }
                     return UiAction::None;
                 }
@@ -193,6 +193,7 @@ impl UiState {
                             self.dialog.classic_typewriter_chars = Some(1);
                             self.dialog.classic_typewriter_ms = 16;
                             self.dialog.classic_wait_phase = None;
+                            self.dialog.classic_skip_pending = false;
                         }
                     }
                     return UiAction::None;

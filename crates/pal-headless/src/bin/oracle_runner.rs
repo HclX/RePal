@@ -520,7 +520,6 @@ fn main() {
         let mut deferred_field_menu_keys: Vec<UiKey> = Vec::new();
         let mut deferred_interact = false;
         let mut deferred_dir_updates: Vec<(usize, bool)> = Vec::new();
-        let mut dialog_dismiss_queued_this_tick = false;
         for ev in &mut script.events {
             if !ev.fired && virtual_ms >= ev.at_ms {
                 ev.fired = true;
@@ -547,7 +546,6 @@ fn main() {
                                 if in_dialog_wait {
                                     if pending_dialog_dismiss_key.is_none() {
                                         pending_dialog_dismiss_key = Some(uk);
-                                        dialog_dismiss_queued_this_tick = true;
                                     }
                                 } else {
                                     handle_press_key(&mut app, uk, &saves_dir, script.seed);
@@ -631,9 +629,7 @@ fn main() {
                     || app.rt.ui.dialog.classic_typewriter_chars.is_some()
                 {
                     pending_dialog_dismiss_key = None;
-                } else if !dialog_dismiss_queued_this_tick
-                    && app.rt.ui.dialog.classic_wait_phase != prev_wait_phase
-                {
+                } else if app.rt.ui.dialog.classic_wait_phase != prev_wait_phase {
                     pending_dialog_dismiss_key = None;
                     handle_press_key(&mut app, uk, &saves_dir, script.seed);
                 }

@@ -132,6 +132,10 @@ pub struct DialogModel {
     pub classic_wait_phase: Option<u8>,
     /// Optional per-character typewriter delay override in ms from YAML `typewriter_delay`.
     pub classic_delay_ms_override: Option<u32>,
+    /// True after `kKeySearch | kKeyMenu` pressed mid-typewriter (`text.c:1602-1608`), waiting for
+    /// the current `UTIL_Delay(delay_ms)` slice to finish before setting `fUserSkip` and entering
+    /// `PAL_DialogWaitForKey`.
+    pub classic_skip_pending: bool,
 }
 
 /// Snapshot of the opposite speaker's last dialogue line, kept visible on-screen in authentic
@@ -585,9 +589,29 @@ impl UiState {
         } else {
             (total_chars as u32) * delay_ms
         };
-        // If typewriter was skipped early by a keypress (`keys.rs:182`), snap elapsed time to
-        // `total_ms` so the `0xF9..=0xFE` wait-cursor cycle advances immediately at 100 ms cadence
-        // instead of stalling until `classic_typewriter_ms` catches up to `total_ms`.
+        // If typewriter was skipped early by a keypress (`keys.rs:182`), wait for the current
+        // `UTIL_Delay(delay_ms)` character sleep to finish (`text.c:1600-1608`) before jumping
+        // to the full page and entering `PAL_DialogWaitForKey`'s `UTIL_Delay(100)` loop.
+        if d.classic_skip_pending && d.classic_typewriter_chars.is_some() {
+            let prev_ms = d.classic_typewriter_ms;
+            let char_end = ((prev_ms / delay_ms) + 1) * delay_ms;
+            let next_ms = prev_ms.saturating_add(dt_ms);
+            if is_center_notice || next_ms >= char_end {
+                d.classic_skip_pending = false;
+                d.classic_typewriter_chars = None;
+                let rem_wait = if is_center_notice {
+                    0
+                } else {
+                    next_ms.saturating_sub(char_end)
+                };
+                d.classic_typewriter_ms = total_ms.saturating_add(rem_wait);
+                d.classic_wait_phase = Some(((rem_wait / 100) % 6) as u8);
+            } else {
+                d.classic_typewriter_ms = next_ms;
+            }
+            return d.classic_typewriter_chars != prev_chars || d.classic_wait_phase != prev_phase;
+        }
+        // Fallback if `classic_typewriter_chars` was cleared directly without `classic_skip_pending`.
         if d.classic_typewriter_chars.is_none() && d.classic_typewriter_ms < total_ms {
             d.classic_typewriter_ms = total_ms;
         }
@@ -700,6 +724,7 @@ impl UiState {
             classic_typewriter_ms: if self.classic_strict { 16 } else { 0 },
             classic_wait_phase: None,
             classic_delay_ms_override: None,
+            classic_skip_pending: false,
         };
         self.set_view(UiView::Dialog);
     }
