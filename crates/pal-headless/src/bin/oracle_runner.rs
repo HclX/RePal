@@ -391,6 +391,7 @@ fn main() {
     let _ = fs::create_dir_all(&out_dir);
 
     let mut app = HeadlessApp::new(&assets_dir, hd_mode);
+    app.play_rng_realtime = true;
     app.rt.ui.classic_strict = classic_strict;
     if !hd_mode {
         if let (Some(map_p), Some(fon_p)) = (&wor16_map, &wor16_fon) {
