@@ -689,7 +689,9 @@ impl Game {
                 {
                     let b = self.battle.as_mut().unwrap();
                     b.set_banner(format!("hero#{h}:{actor_name}"), "magic", spell_name, 38);
-                    b.dim_bg = true;
+                    // Authentic SDLPAL `fight.c:3120-3146`: summon spells (`magic_type == 9`) keep the
+                    // battlefield bright during the initial color-shift loop instead of instantly dimming it.
+                    b.dim_bg = m.magic_type != 9;
                     b.heroes[h].pose = HeroPose::CastPrep;
                     b.heroes[h].pose_ticks = 14;
                 }

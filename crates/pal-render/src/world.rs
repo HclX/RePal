@@ -2071,8 +2071,9 @@ fn render_battle_with_wave(
         apply_wave_fx(fb, w, hd);
     }
 
-    // Subtle dramatic backdrop dimming during spell casting (authentic SDLPAL magic mood)
-    if battle.dim_bg {
+    // Subtle dramatic backdrop dimming during spell casting in HD mode only
+    // (1995 DOS / SDLPAL Classic mode does not apply a flat dark veil over the battlefield).
+    if hd && battle.dim_bg {
         fb.fill_rect(
             0,
             0,
@@ -2208,8 +2209,9 @@ fn render_battle_with_wave(
 
     // Draw active spell/attack fire VFX overlay (`graphics/fire/fire_XXX`)
     if let Some(fx) = &battle.active_effect {
-        if fx.is_summon {
-            // Dramatic dark sky veil + golden flash pulse for Summon Spirits (酒神/剑神/雷神/山神/雪妖)
+        if hd && fx.is_summon {
+            // Dramatic dark sky veil + golden flash pulse for Summon Spirits in HD mode only
+            // (1995 DOS / SDLPAL Classic mode does not draw a flat veil or golden flash).
             fb.fill_rect(0, 0, fb.width as i32, fb.height as i32, Color::rgba(4, 6, 18, 92));
             if fx.frame == 7 || fx.frame == 8 {
                 fb.fill_rect(0, 0, fb.width as i32, fb.height as i32, Color::rgba(255, 240, 190, 68));
