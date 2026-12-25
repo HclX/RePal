@@ -560,7 +560,6 @@ impl UiState {
         let d = &mut self.dialog;
         let prev_chars = d.classic_typewriter_chars;
         let prev_phase = d.classic_wait_phase;
-        d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
         let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
         let is_unnamed = d.speaker.is_empty() && d.portrait_rgm.is_none();
         let trimmed = page_text.trim();
@@ -579,6 +578,13 @@ impl UiState {
         } else {
             (total_chars.saturating_sub(1) as u32) * delay_ms
         };
+        // If typewriter was skipped early by a keypress (`keys.rs:182`), snap elapsed time to
+        // `total_ms` so the `0xF9..=0xFE` wait-cursor cycle advances immediately at 100 ms cadence
+        // instead of stalling until `classic_typewriter_ms` catches up to `total_ms`.
+        if d.classic_typewriter_chars.is_none() && d.classic_typewriter_ms < total_ms {
+            d.classic_typewriter_ms = total_ms;
+        }
+        d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
         if d.classic_typewriter_chars.is_some() {
             let shown = (d.classic_typewriter_ms / delay_ms) as usize + 1;
             if !is_center_notice && shown < total_chars {

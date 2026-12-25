@@ -130,6 +130,9 @@ pub struct VmContext {
     /// True when the current foreground `SceneEnter` ran a blocking `PAL_FadeIn` (600 ms), so
     /// `PAL_DelayUntil(dwTime)` returns immediately afterward instead of waiting `AUTO_TICKS`.
     pub ran_fade_in: bool,
+    /// True when an `FgKind::Event` finished outside `game.tick()` (e.g. inside `fg_reply` on
+    /// dialogue dismissal) so the next tick still runs the immediate `PAL_UpdateParty()` step.
+    pub just_finished_event: bool,
     pub pending_scene_enter: bool,
     /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
     /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).
@@ -990,6 +993,7 @@ impl Game {
         self.vmc.using_item = false;
         self.vmc.need_fade_in = false;
         self.vmc.ran_fade_in = false;
+        self.vmc.just_finished_event = false;
     }
 
     /// Switch to `scene_id`, ask the host for its assets and optionally run its enter script.
@@ -1081,10 +1085,12 @@ impl Game {
         if self.world.view.shake_ticks > 0 {
             self.world.view.shake_ticks -= 1;
         }
+        let was_event_reply = std::mem::take(&mut self.vmc.just_finished_event);
         if self.fg.is_some() {
             let was_event = matches!(self.fg.as_ref().map(|t| &t.kind), Some(FgKind::Event(_)));
             let was_fade_in = self.vmc.ran_fade_in;
             self.run_foreground_tick();
+            self.vmc.just_finished_event = false;
             if was_fade_in && self.fg.is_none() && !self.in_title && !self.menu_open {
                 // SDLPAL `game.c:75-85` + `scene.c:509-514`: `PAL_FadeIn` blocked ~600 ms
                 // inside `PAL_MakeScene()`, so `dwTime` is already past and the next
@@ -1104,6 +1110,15 @@ impl Game {
                 self.check_proximity_triggers();
                 self.move_cd = MOVE_TICKS;
             }
+            return;
+        }
+        if was_event_reply && !self.in_title && !self.menu_open && input.held_dir >= 0 {
+            self.auto_cd = AUTO_TICKS;
+            self.auto_walk.clear();
+            self.pending_click_event = 0;
+            self.held_step(input.held_dir as u8);
+            self.check_proximity_triggers();
+            self.move_cd = MOVE_TICKS;
             return;
         }
         if self.in_title || self.menu_open {

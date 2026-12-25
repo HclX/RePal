@@ -573,6 +573,7 @@ impl Game {
             // SDLPAL `play.c:504`: `UTIL_Delay(50)` after `PAL_RunTriggerScript()` (3 ticks = 60 ms
             // on the 50 Hz clock, not a full 100 ms `FRAME_TIME`).
             self.auto_cd = self.auto_cd.min(3);
+            self.vmc.just_finished_event = true;
         }
         match t.kind {
             FgKind::SceneEnter(_) => {}
