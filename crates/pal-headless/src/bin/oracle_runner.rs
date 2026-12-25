@@ -443,6 +443,7 @@ fn main() {
     // aligns `dwTime` to the exact 20 ms tick grid (`exit_ms + FRAME_TIME`), so a subsequent menu key
     // arriving on an exact 10 Hz boundary belongs to the *next* `PAL_StartFrame()`.
     let mut prev_was_grid = false;
+    let mut prev_scene_id = app.rt.game.as_ref().map(|g| g.world.scene_id).unwrap_or(0);
     let mut grid_menu_exited = false;
     // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1408-1437`): polls `dwKeyPress != 0`
     // at the end of each `UTIL_Delay(100)` iteration (every 100 ms wait phase tick).
@@ -570,6 +571,15 @@ fn main() {
                 }
             }
             let cur_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
+            let cur_scene_id = app.rt.game.as_ref().map(|g| g.world.scene_id).unwrap_or(0);
+            if cur_scene_id != prev_scene_id || app.rt.world.fade_alpha >= 0.999 {
+                // SDLPAL `game.c:68-70`: `PAL_LoadResources()` is immediately followed by
+                // `PAL_ClearKeyState()`, so keys pressed during the preceding `PAL_FadeOut`
+                // (up to the black transition before `PAL_FadeIn`) never leak into the new scene.
+                prev_scene_id = cur_scene_id;
+                pending_field_menu_keys.clear();
+                pending_interact = false;
+            }
             // Match SDLPAL `PAL_MakeScene()` 10 Hz rendering so Classic no-clear `fb` keeps
             // the exact previous 100 ms frame's pixels inside 1px GOP diamond corner seams.
             if !hd_mode && tick_idx % 5 == 0 && !app.rt.ui.is_modal_open() {
