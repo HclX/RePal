@@ -1113,7 +1113,7 @@ impl Game {
             return;
         }
         if was_event_reply && !self.in_title && !self.menu_open && input.held_dir >= 0 {
-            self.auto_cd = AUTO_TICKS;
+            self.auto_cd = 1;
             self.auto_walk.clear();
             self.pending_click_event = 0;
             self.held_step(input.held_dir as u8);
