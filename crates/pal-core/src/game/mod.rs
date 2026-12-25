@@ -127,6 +127,9 @@ impl TickInput {
 pub struct VmContext {
     pub dialogue: DialogueStyle,
     pub need_fade_in: bool,
+    /// True when the current foreground `SceneEnter` ran a blocking `PAL_FadeIn` (600 ms), so
+    /// `PAL_DelayUntil(dwTime)` returns immediately afterward instead of waiting `AUTO_TICKS`.
+    pub ran_fade_in: bool,
     pub pending_scene_enter: bool,
     /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
     /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).
@@ -986,6 +989,7 @@ impl Game {
         self.vmc.pending_item_triggered_event = 0;
         self.vmc.using_item = false;
         self.vmc.need_fade_in = false;
+        self.vmc.ran_fade_in = false;
     }
 
     /// Switch to `scene_id`, ask the host for its assets and optionally run its enter script.

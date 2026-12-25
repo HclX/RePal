@@ -547,12 +547,14 @@ impl Game {
     fn finish_foreground(&mut self) {
         if self.vmc.need_fade_in {
             self.vmc.need_fade_in = false;
+            self.vmc.ran_fade_in = true;
             if let Some(t) = self.fg.as_mut() {
                 // SDLPAL `scene.c:509-514`: run deferred PAL_FadeIn (600 ms) before returning control.
                 t.wait = Wait::Timeline(fade_in_steps().into_iter().collect());
                 return;
             }
         }
+        let ran_fade_in = std::mem::take(&mut self.vmc.ran_fade_in);
         let Some(t) = self.fg.take() else { return };
         if self.world.view.fade_alpha > 0.0 {
             self.world.view.fade_alpha = 0.0;
@@ -563,10 +565,10 @@ impl Game {
         self.sync_obstacles(0);
         if matches!(t.kind, FgKind::SceneEnter(_)) || matches!(t.phase, Phase::SceneEnter) {
             self.world.view.fade_alpha = 0.0;
-            // SDLPAL `game.c:80` / `play.c:538`: a seamless SceneEnter sets `fEnteringScene = TRUE`
-            // so `PAL_StartFrame()` returns early and waits a full `FRAME_TIME` (100 ms) before
-            // the next overworld step.
-            self.auto_cd = crate::game::AUTO_TICKS;
+            // SDLPAL `game.c:75-85` / `play.c:538`:
+            // - After a blocking `PAL_FadeIn` (600 ms), `dwTime` is already in the past -> run immediately (`0`).
+            // - After a seamless `SceneEnter` (no fade), `PAL_StartFrame()` returns early -> wait `FRAME_TIME` (`AUTO_TICKS`).
+            self.auto_cd = if ran_fade_in { 0 } else { crate::game::AUTO_TICKS };
         } else if matches!(t.kind, FgKind::Event(_)) {
             // SDLPAL `play.c:504`: `UTIL_Delay(50)` after `PAL_RunTriggerScript()` (3 ticks = 60 ms
             // on the 50 Hz clock, not a full 100 ms `FRAME_TIME`).
