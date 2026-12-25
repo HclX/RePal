@@ -92,11 +92,17 @@ impl Game {
                 e.y += step_dy;
             }
         } else {
+            let old_dir = lead.dir;
             let grid = &self.grid;
             self.world.step_party_to_checked(sx, sy, dir, |fx, fy| {
                 let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
                 grid.is_party_blocked(tx, ty, th)
             });
+            // Authentic SDLPAL `PAL_PartyWalkTo` (`script.c:151-162`): `rgTrail[0].wDirection`
+            // records the OLD `wPartyDirection` before updating facing to `dir`.
+            if let Some(t0) = self.world.trail.front_mut() {
+                t0.2 = old_dir;
+            }
         }
         false
     }
