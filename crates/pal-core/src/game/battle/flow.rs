@@ -24,8 +24,11 @@ impl Game {
             }
             if b.enemy_fire_ticks > 0 {
                 b.enemy_fire_ticks -= 1;
-                if let Some(f) = b.fire.as_mut() {
-                    f.frame = f.frame.saturating_add(1);
+                if b.enemy_fire_ticks % 2 == 0 {
+                    if let Some(f) = b.fire.as_mut() {
+                        let n = fire_effect_frame_count(f.fire_id as i32).max(1) as u16;
+                        f.frame = (f.frame.saturating_add(1)) % n;
+                    }
                 }
                 if b.enemy_fire_ticks == 0 {
                     b.fire = None;
@@ -1154,11 +1157,32 @@ impl Game {
                         };
                         let ename = self.enemy_display_name(eid, &ename_hans, &ename_hant);
                         let mname = self.magic_display_name(m.obj_id);
+                        let (mf, af, aw) = {
+                            let e = &self.battle.as_ref().unwrap().enemies[i];
+                            (e.magic_frames.max(0), e.attack_frames.max(0), e.act_wait_frames.max(0))
+                        };
+                        // Authentic SDLPAL `fight.c:4695-4720, 2885-2960`:
+                        // windup frames + `PAL_BattleShowEnemyMagicAnim` duration (`l * (speed + 5) * 10 ms`).
+                        let windup_frames = 1
+                            + mf * aw
+                            + if mf == 0 { 1 } else { 0 }
+                            + if m.sfx_delay == 0 { (af + 1) * aw } else { 0 };
+                        let n_fire = fire_effect_frame_count(m.fire_effect_id);
+                        let et = m.total_frames as i16 as i32;
+                        let d = m.sfx_delay.max(0).min((n_fire - 1).max(0));
+                        let sh = m.shake.max(0);
+                        let anim_frames = if m.fire_effect_id > 0 && n_fire > 0 {
+                            ((n_fire - d) * et + n_fire + sh).clamp(1, 120)
+                        } else {
+                            0
+                        };
+                        let frame_ms = ((m.speed + 5) * 10).max(16) as u32;
+                        let total_ms = (windup_frames * 40) as u32 + anim_frames as u32 * frame_ms;
                         {
                             let b = self.battle.as_mut().unwrap();
                             b.enemies[i].pose = EnemyPose::Magic;
-                            b.enemies[i].pose_ticks = 12;
-                            b.set_banner(format!("enemy#{i}:{ename}"), "magic", mname, 48);
+                            b.enemies[i].pose_ticks = ms_to_ticks(total_ms).max(12) as u16;
+                            b.set_banner(format!("enemy#{i}:{ename}"), "magic", mname, ms_to_ticks(total_ms).max(48) as u16);
                             if m.fire_effect_id > 0 {
                                 let (fx, fy) = if m.target_all {
                                     (240, 146)
@@ -1181,10 +1205,11 @@ impl Game {
                                     summon_x_offset: m.x_offset,
                                     summon_y_offset: m.y_offset,
                                 });
-                                b.enemy_fire_ticks = 10;
+                                b.enemy_fire_ticks = ms_to_ticks(total_ms).max(10) as u16;
                                 b.dim_bg = true;
                             }
                         }
+                        self.sleep_ms(total_ms);
                         let succ_l = self.prog.intern(&m.script_success);
                         let pick_role = self
                             .battle
