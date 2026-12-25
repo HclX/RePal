@@ -437,6 +437,11 @@ fn main() {
     // Authentic SDLPAL `PAL_StartFrame()` (`play.c:534-585`): field menu/hotkey presses
     // are processed AFTER `PAL_GameUpdate(TRUE)` + `PAL_MakeScene()` on the 10 Hz frame boundary.
     let mut pending_field_menu_keys: Vec<UiKey> = Vec::new();
+    // SDLPAL `game.c:70-85` + `itemmenu.c:442` / `magicmenu.c:464`: exiting `ItemGrid`/`MagicGrid`
+    // aligns `dwTime` to the exact 20 ms tick grid (`exit_ms + FRAME_TIME`), so a subsequent menu key
+    // arriving on an exact 10 Hz boundary belongs to the *next* `PAL_StartFrame()`.
+    let mut prev_was_grid = false;
+    let mut grid_menu_exited = false;
     // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1408-1437`): polls `dwKeyPress != 0`
     // at the end of each `UTIL_Delay(100)` iteration (every 100 ms wait phase tick).
     let mut pending_dialog_dismiss_key: Option<UiKey> = None;
@@ -445,6 +450,7 @@ fn main() {
     while virtual_ms <= script.max_ms {
         let mut interact = false;
         let mut pending_captures = Vec::new();
+        let mut deferred_field_menu_keys: Vec<UiKey> = Vec::new();
         for ev in &mut script.events {
             if !ev.fired && virtual_ms >= ev.at_ms {
                 ev.fired = true;
@@ -477,7 +483,11 @@ fn main() {
                             // before command UI opens are cleared by `PAL_ClearKeyState()`.
                         } else if is_menu_or_cancel {
                             if let Some(uk) = ui_key_for_name(k) {
-                                pending_field_menu_keys.push(uk);
+                                if grid_menu_exited {
+                                    deferred_field_menu_keys.push(uk);
+                                } else {
+                                    pending_field_menu_keys.push(uk);
+                                }
                             }
                         } else if k == "space" || k == "return" || k == "enter" {
                             interact = true;
@@ -603,6 +613,14 @@ fn main() {
                     pending_field_menu_keys.clear();
                 }
             }
+            if !deferred_field_menu_keys.is_empty() {
+                pending_field_menu_keys.extend(deferred_field_menu_keys);
+            }
+            let cur_is_grid = matches!(app.rt.ui.view, pal_ui::UiView::ItemGrid | pal_ui::UiView::MagicGrid);
+            if prev_was_grid && matches!(app.rt.ui.view, pal_ui::UiView::None) {
+                grid_menu_exited = true;
+            }
+            prev_was_grid = cur_is_grid;
         }
         virtual_ms = virtual_ms.saturating_add(20);
     }
