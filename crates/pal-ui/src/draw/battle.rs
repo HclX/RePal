@@ -49,6 +49,25 @@ pub(super) fn draw_battle_victory(
     hd: bool,
 ) {
     let info = &ui.battle_victory;
+    if ui.classic_strict && !hd {
+        // Authentic SDLPAL `PAL_BattleWon()` (`battle.c:1011-1030`):
+        // "獲得經驗值" (width 5 -> w1=8, ww1=0) box at (83,60), "打敗敵人得 ... 文錢" box at (65,105).
+        let (exp_lbl, beat_lbl, dollar_lbl) = match ui.lang {
+            pal_core::Language::En => ("Gained EXP", "Won", "Wen"),
+            pal_core::Language::ZhHans => ("获得经验值", "打败敌人得", "文钱"),
+            pal_core::Language::ZhHant => ("獲得經驗值", "打敗敵人得", "文錢"),
+        };
+        draw_pal_single_line_box(fb, cache, 83, 60, 8, s, hd);
+        draw_pal_single_line_box(fb, cache, 65, 105, 10, s, hd);
+        fonts.draw_text(fb, 95 * s, 70 * s, exp_lbl, (16 * s) as u16, Color::BLACK);
+        fonts.draw_text(fb, 77 * s, 115 * s, beat_lbl, (16 * s) as u16, Color::BLACK);
+        fonts.draw_text(fb, 197 * s, 115 * s, dollar_lbl, (16 * s) as u16, Color::BLACK);
+        draw_pal_number(fb, cache, info.exp.max(0) as u32, 5, 182, 74, NumColor::Yellow, true, s, hd);
+        let cash_digits = info.cash.max(0).to_string().len() as i32;
+        let cash_x = 162 + ((5 - cash_digits).max(0) * 6) / 2;
+        draw_pal_number(fb, cache, info.cash.max(0) as u32, 5, cash_x, 119, NumColor::Yellow, false, s, hd);
+        return;
+    }
     let has_lv = !info.level_ups.is_empty();
     let top_y = if has_lv { 36 } else { 62 };
 
