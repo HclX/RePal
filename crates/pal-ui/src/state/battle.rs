@@ -28,9 +28,13 @@ impl UiState {
             }) {
                 return UiAction::None;
             }
-            // Authentic SDLPAL `uibattle.c:930-934`: `kKeyStatus` ('S') opens `PAL_PlayerStatus`
-            // from any battle UI sub-phase (CommandWheel, MiscMenu, selectors, etc.).
-            self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
+            // Authentic SDLPAL `uibattle.c:930-934` -> `uigame.c:1090`: `PAL_PlayerStatus()`
+            // always opens on party slot 0 (`iCurrent = 0`), regardless of active battle hero.
+            self.active_role_idx = if self.classic_strict {
+                0
+            } else {
+                hero_idx.min(state.party.len().saturating_sub(1))
+            };
             self.status_from_battle = true;
             self.status_return_phase = phase;
             self.view = UiView::StatusFbp000;
