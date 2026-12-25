@@ -691,7 +691,7 @@ impl Game {
                     self.world.view.crossfade_alpha = 1.0;
                 }
                 Tl::CrossfadeAlpha(a) => self.world.view.crossfade_alpha = a,
-                Tl::AutoTick => self.tick_auto_scripts(),
+                Tl::AutoTick => self.tick_auto_scripts_no_trigger(),
                 Tl::NeedFadeIn(b) => self.vmc.need_fade_in = b,
                 Tl::FadeInIfNeeded => {
                     if self.vmc.need_fade_in && !self.vmc.pending_scene_enter {

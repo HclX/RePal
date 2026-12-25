@@ -577,54 +577,72 @@ impl Game {
         }
     }
 
-    /// Run every current-scene auto script once (SDLPAL `PAL_GameUpdate`, 10 Hz / `100 ms`).
+    /// Run every current-scene auto script once (SDLPAL `PAL_GameUpdate(TRUE)`, 10 Hz / `100 ms`).
     pub(crate) fn tick_auto_scripts(&mut self) {
-        if self.world.chase_disabled_ticks > 0 {
-            self.world.chase_disabled_ticks -= 1;
-        }
-        if self.world.chase_alert_cycles > 0 {
-            self.world.chase_alert_cycles -= 1;
-            if self.world.chase_alert_cycles == 0 {
-                self.world.chase_alert_range = 1;
+        self.tick_auto_scripts_inner(true);
+    }
+
+    /// Run auto-scripts without updating `sVanishTime` / off-screen `sState` restores
+    /// (SDLPAL `PAL_GameUpdate(FALSE)` during cutscene `wait_ticks` / `PAL_Delay`, `play.c:49-168`).
+    pub(crate) fn tick_auto_scripts_no_trigger(&mut self) {
+        self.tick_auto_scripts_inner(false);
+    }
+
+    fn tick_auto_scripts_inner(&mut self, run_triggers: bool) {
+        if run_triggers {
+            if self.world.chase_disabled_ticks > 0 {
+                self.world.chase_disabled_ticks -= 1;
+            }
+            if self.world.chase_alert_cycles > 0 {
+                self.world.chase_alert_cycles -= 1;
+                if self.world.chase_alert_cycles == 0 {
+                    self.world.chase_alert_range = 1;
+                }
             }
         }
         let lead = self.world.leader().clone();
         let cam = crate::render::compute_camera(lead.x, lead.y, 320, 200);
         for id in self.world.current_event_ids() {
             let Some(ev) = self.world.event(id) else { continue };
-            let off_screen = ev.x < cam.cam_x
-                || ev.x > cam.cam_x + 320
-                || ev.y < cam.cam_y
-                || ev.y > cam.cam_y + 320;
-            if ev.vanish_time < 0 {
-                // Authentic SDLPAL `play.c:87-94`: negative `sVanishTime` (`0x004B`) increments
-                // unconditionally toward 0 even on-screen, skipping auto-script and triggers.
-                if let Some(ev) = self.world.event_mut(id) {
-                    ev.vanish_time += 1;
-                }
-                continue;
-            }
-            if ev.vanish_time > 0 {
-                if let Some(ev) = self.world.event_mut(id) {
-                    if ev.state < 0 {
-                        // Authentic SDLPAL `play.c:92`: decrement toward 0; respawn happens
-                        // once `vanish_time == 0` AND off-screen below.
-                        ev.vanish_time -= 1;
-                    } else if ev.vanish_time > 1 || off_screen {
-                        // Legacy compatibility when `vanish_time > 0` without negated `state`.
-                        ev.vanish_time -= 1;
-                    }
-                }
-                continue;
-            }
-            if ev.state < 0 {
-                // Authentic SDLPAL `play.c:96-106`: hidden event (`0x0052`) restores once off-screen.
-                if off_screen {
+            if run_triggers {
+                let off_screen = ev.x < cam.cam_x
+                    || ev.x > cam.cam_x + 320
+                    || ev.y < cam.cam_y
+                    || ev.y > cam.cam_y + 320;
+                if ev.vanish_time < 0 {
+                    // Authentic SDLPAL `play.c:87-94`: negative `sVanishTime` (`0x004B`) increments
+                    // unconditionally toward 0 even on-screen, skipping auto-script and triggers.
                     if let Some(ev) = self.world.event_mut(id) {
-                        ev.state = ev.state.abs();
-                        ev.current_frame = 0;
+                        ev.vanish_time += 1;
                     }
+                    continue;
                 }
+                if ev.vanish_time > 0 {
+                    if let Some(ev) = self.world.event_mut(id) {
+                        if ev.state < 0 {
+                            // Authentic SDLPAL `play.c:92`: decrement toward 0; respawn happens
+                            // once `vanish_time == 0` AND off-screen below.
+                            ev.vanish_time -= 1;
+                        } else if ev.vanish_time > 1 || off_screen {
+                            // Legacy compatibility when `vanish_time > 0` without negated `state`.
+                            ev.vanish_time -= 1;
+                        }
+                    }
+                    continue;
+                }
+                if ev.state < 0 {
+                    // Authentic SDLPAL `play.c:96-106`: hidden event (`0x0052`) restores once off-screen.
+                    if off_screen {
+                        if let Some(ev) = self.world.event_mut(id) {
+                            ev.state = ev.state.abs();
+                            ev.current_frame = 0;
+                        }
+                    }
+                    continue;
+                }
+            } else if ev.vanish_time != 0 || ev.state <= 0 {
+                // SDLPAL `play.c:178`: `PAL_GameUpdate(FALSE)` skips vanish/state updates and only
+                // runs auto-scripts for visible events with `sVanishTime == 0`.
                 continue;
             }
             if ev.state > 0 && !ev.auto.is_none() {
