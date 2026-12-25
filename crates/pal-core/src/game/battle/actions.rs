@@ -756,7 +756,32 @@ impl Game {
                         _ => 5,
                     };
                     let last_summon_step = summon_n_frames.max(2);
-                    let fire_end_step = last_summon_step + 9;
+                    let sub_magic = self
+                        .data
+                        .magics
+                        .values()
+                        .find(|s| s.magic_data_idx == m.fire_effect_id && s.obj_id != m.obj_id);
+                    let sub_speed = sub_magic.map(|s| s.speed).unwrap_or(m.speed);
+                    let sub_total = sub_magic.map(|s| {
+                        let fid = s.fire_effect_id;
+                        let n: i32 = match fid {
+                            12 => 15, // 煉獄真火
+                            13 => 8,  // 斬魔刀
+                            14 => 8,  // 心劍合一
+                            15 => 16, // 風雪冰天
+                            17 => 13, // 泰山壓頂
+                            34 => 11, // 氣吞天下
+                            44 => 16, // 風捲殘雲
+                            46 => 10, // 狂雷
+                            52 => 8,  // 御劍伏魔1
+                            _ => 9,
+                        };
+                        let et = s.total_frames as i16 as i32;
+                        let d = s.sfx_delay.max(0).min(n - 1);
+                        let sh = s.shake.max(0);
+                        ((n - d) * et + n + sh).clamp(1, 64) as u8
+                    }).unwrap_or(9);
+                    let fire_end_step = last_summon_step + sub_total;
                     let sub_fire_id = self.resolve_fire_effect_id(&m);
                     let summon_sprite = (m.summon_effect >= 0).then_some((m.summon_effect + 10) as u16);
                     let b = self.battle.as_mut().unwrap();
@@ -791,9 +816,27 @@ impl Game {
                     }
                     b.heroes[h].pose = HeroPose::CastRelease;
                     b.heroes[h].pose_ticks = 14;
+                    let fi = (s_step - last_summon_step - 1) as i32;
+                    let (n_fire, d_fire) = match sub_fire_id {
+                        12 => (15, 0),
+                        13 => (8, 0),
+                        14 => (8, 0),
+                        15 => (16, 8),
+                        17 => (13, 0),
+                        34 => (11, 0),
+                        44 => (16, 0),
+                        46 => (10, 0),
+                        52 => (8, 0),
+                        _ => (9, 0),
+                    };
+                    let fire_frame = if fi < n_fire {
+                        fi
+                    } else {
+                        ((fi - d_fire) % (n_fire - d_fire).max(1)) + d_fire
+                    } as u16;
                     b.fire = Some(FireAnim {
                         fire_id: sub_fire_id.max(0) as u16,
-                        frame: (s_step - last_summon_step - 1) as u16,
+                        frame: fire_frame,
                         x: if m.target_all { 160 } else { x },
                         y: if m.target_all { 100 } else { y },
                         target_all: m.target_all,
@@ -801,14 +844,7 @@ impl Game {
                         is_summon: true,
                         summon_sprite,
                     });
-                    let sub_speed = self
-                        .data
-                        .magics
-                        .values()
-                        .find(|s| s.magic_data_idx == m.fire_effect_id && s.obj_id != m.obj_id)
-                        .map(|s| s.speed)
-                        .unwrap_or(m.speed);
-                    let off_ms = ((sub_speed.max(0) + 5) * 10).max(40) as u32;
+                    let off_ms = ((sub_speed + 5) * 10).max(40) as u32;
                     self.sleep_ms(off_ms);
                     return Some(if s_step >= fire_end_step { 15 } else { stage + 1 });
                 }
