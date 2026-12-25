@@ -176,9 +176,9 @@ impl UiState {
                 _ => UiAction::None,
             },
             UiView::Dialog => {
-                // Authentic SDLPAL `text.c:1602-1608`: keypress while typing skips to full page.
+                // Authentic SDLPAL `text.c:1602-1608`: `kKeySearch | kKeyMenu` while typing skips to full page.
                 if self.classic_strict && self.dialog.classic_typewriter_chars.is_some() {
-                    if matches!(key, UiKey::Confirm | UiKey::Cancel) {
+                    if matches!(key, UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle) {
                         self.dialog.classic_typewriter_chars = None;
                         self.dialog.classic_wait_phase = Some(0);
                     }
@@ -213,7 +213,7 @@ impl UiState {
                             self.view = UiView::None;
                             UiAction::DialogPickChoice(idx)
                         }
-                        UiKey::Cancel => {
+                        UiKey::Cancel | UiKey::MenuToggle => {
                             self.view = UiView::None;
                             UiAction::DialogPickChoice(n.saturating_sub(1))
                         }
@@ -1152,7 +1152,7 @@ impl UiState {
             }
             UiView::BattleHud(phase) => self.on_battle_key(key, phase, state, battle),
             UiView::BattleVictory => match key {
-                UiKey::Confirm | UiKey::Cancel => {
+                UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle => {
                     self.view = UiView::None;
                     UiAction::DialogAdvance
                 }
