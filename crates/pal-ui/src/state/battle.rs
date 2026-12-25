@@ -479,7 +479,7 @@ impl UiState {
                         }
                         UiAction::None
                     }
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
@@ -520,7 +520,7 @@ impl UiState {
                     self.grid_cursor = count - 1;
                 }
                 match key {
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
@@ -684,7 +684,7 @@ impl UiState {
                         }
                         UiAction::None
                     }
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
@@ -731,7 +731,7 @@ impl UiState {
                         }
                         UiAction::None
                     }
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
@@ -770,7 +770,7 @@ impl UiState {
                     self.grid_cursor = count - 1;
                 }
                 match key {
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
@@ -939,7 +939,7 @@ impl UiState {
                         }
                         UiAction::None
                     }
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
@@ -994,7 +994,7 @@ impl UiState {
                         }
                         UiAction::None
                     }
-                    UiKey::Cancel => {
+                    UiKey::Cancel | UiKey::MenuToggle => {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
