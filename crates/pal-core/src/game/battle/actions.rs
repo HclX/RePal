@@ -931,6 +931,18 @@ impl Game {
                         .map(|x| x.role)
                         .unwrap_or(role);
                     self.vmc.current_target_role = target_role;
+                    if m.magic_type == 8 {
+                        if succ_l != NO_LABEL {
+                            let pos = self
+                                .world
+                                .magic_script_pos
+                                .get(&magic_id)
+                                .copied()
+                                .unwrap_or_else(|| ScriptPos::new(succ_l, 0));
+                            self.request_script_pos(pos, super::super::vm::Caller::MagicSuccess(magic_id));
+                        }
+                        return Some(99);
+                    }
                     self.sleep_ms(300);
                     if succ_l != NO_LABEL {
                         let pos = self
@@ -1065,6 +1077,33 @@ impl Game {
                 } else {
                     self.sleep_ms(300);
                 }
+                None
+            }
+            99 => {
+                // Authentic SDLPAL `fight.c:4226-4232`: `kMagicTypeTrance` (e.g. 夢蛇) runs
+                // 6× `PAL_BattleDelay(1, 0, TRUE)` (`240 ms`) brightening the caster after
+                // `script_success`, followed by `PAL_BattleFadeScene()` (`1152 ms`, stage 100).
+                if !self.battle.as_ref().map(|b| b.active).unwrap_or(false)
+                    || self.vmc.item_script_failed
+                {
+                    self.vmc.item_script_failed = false;
+                    return None;
+                }
+                if let Some(b) = self.battle.as_mut() {
+                    if let Some(hero) = b.heroes.get_mut(h) {
+                        hero.color_shift_ticks = 12;
+                    }
+                }
+                self.sleep_ms(240);
+                Some(100)
+            }
+            100 => {
+                if let Some(b) = self.battle.as_mut() {
+                    if let Some(hero) = b.heroes.get_mut(h) {
+                        hero.color_shift_ticks = 0;
+                    }
+                }
+                self.sleep_ms(1152);
                 None
             }
             _ => None,
