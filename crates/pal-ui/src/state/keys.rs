@@ -447,6 +447,14 @@ impl UiState {
                         self.item_sub_cursor == 0
                     };
                     if is_use {
+                        self.item_grid_equip_mode = false;
+                        self.restore_field_item_cursor(state);
+                        self.view = UiView::ItemGrid;
+                    } else if self.classic_strict {
+                        // Authentic SDLPAL `uigame.c:911-913`: `PAL_GameEquipItem()` opens
+                        // the inventory grid in equip mode (same as the field `W` hotkey),
+                        // NOT the Remake `EquipFbp001` paperdoll.
+                        self.item_grid_equip_mode = true;
                         self.restore_field_item_cursor(state);
                         self.view = UiView::ItemGrid;
                     } else if state.party.len() > 1 {
@@ -536,6 +544,27 @@ impl UiState {
                     UiKey::Confirm => {
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
+                            if self.item_grid_equip_mode {
+                                // Authentic SDLPAL `itemmenu.c` / `uigame.c`: in Equip mode,
+                                // non-equippable items cannot be used or equipped.
+                                let Some(&slot) = self.catalog.item_equip_slot.get(&item_id) else {
+                                    return UiAction::None;
+                                };
+                                let role_id = state
+                                    .party
+                                    .get(self.active_role_idx)
+                                    .map(|p| p.role_id as usize)
+                                    .unwrap_or(0);
+                                let mask = self.catalog.item_equip_mask.get(&item_id).copied().unwrap_or(0);
+                                if mask != 0 && (mask & (1 << role_id)) == 0 {
+                                    return UiAction::None;
+                                }
+                                return UiAction::EquipItem {
+                                    item_id,
+                                    role_idx: self.active_role_idx,
+                                    slot: slot as usize,
+                                };
+                            }
                             let usable = self.catalog.item_usable.get(&item_id).copied().unwrap_or(false);
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
