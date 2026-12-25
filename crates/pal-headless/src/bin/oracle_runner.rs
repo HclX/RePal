@@ -109,6 +109,27 @@ fn parse_script(path: &Path) -> Result<OracleScript, String> {
     Ok(s)
 }
 
+fn handle_press_key(
+    app: &mut pal_headless::HeadlessApp,
+    uk: UiKey,
+    saves_dir: &Option<PathBuf>,
+    seed: u32,
+) {
+    match app.press_key(uk) {
+        pal_ui::UiAction::LoadSlot(slot) | pal_ui::UiAction::LoadOrigSave(slot) => {
+            let base = saves_dir.clone().unwrap_or_else(|| PathBuf::from("DoSPal"));
+            let rpg_path = base.join(format!("{}.rpg", slot + 1));
+            if app.load_rpg_file(&rpg_path).is_ok() {
+                if let Some(g) = app.rt.game.as_mut() {
+                    g.world.rng = pal_core::rng::GameRng::new(seed);
+                }
+                app.rt.ui.view = pal_ui::UiView::None;
+            }
+        }
+        _ => {}
+    }
+}
+
 fn dir_for_key(key: &str) -> Option<usize> {
     // SDLPAL 1995 diagonal mapping: down=0(SW), left=1(NW), up=2(NE), right=3(SE)
     match key {
@@ -425,6 +446,10 @@ fn main() {
         if let Some(g) = app.rt.game.as_mut() {
             g.world.rng = pal_core::rng::GameRng::new(script.seed);
         }
+        pal_runtime::disk::refresh_save_slots_from_vfs(&base, &mut app.vfs, &mut app.rt);
+        for (i, slot) in app.rt.ui.save_slots.iter_mut().enumerate() {
+            slot.exists = base.join(format!("{}.rpg", i + 1)).is_file();
+        }
         eprintln!("[repal-oracle] loaded save {} ({}) seed={}", script.save, rpg_path.display(), script.seed);
     } else if let Err(e) = app.new_game(script.seed) {
         eprintln!("[repal-oracle] ERROR starting new game: {}", e);
@@ -484,7 +509,7 @@ fn main() {
                                         pending_dialog_dismiss_key = Some(uk);
                                     }
                                 } else {
-                                    let _ = app.press_key(uk);
+                                    handle_press_key(&mut app, uk, &saves_dir, script.seed);
                                 }
                             }
                         } else if app.rt.world.battle.active {
@@ -567,7 +592,7 @@ fn main() {
                     pending_dialog_dismiss_key = None;
                 } else if app.rt.ui.dialog.classic_wait_phase != prev_wait_phase {
                     pending_dialog_dismiss_key = None;
-                    let _ = app.press_key(uk);
+                    handle_press_key(&mut app, uk, &saves_dir, script.seed);
                 }
             }
             let cur_auto_frame = app.rt.game.as_ref().map(|g| g.auto_frame_num()).unwrap_or(0);
@@ -623,7 +648,7 @@ fn main() {
                 };
                 if let (Some(wc), Some(uk)) = (want_cursor, uk) {
                     if app.rt.ui.battle_cmd_cursor != wc {
-                        let _ = app.press_key(uk);
+                        handle_press_key(&mut app, uk, &saves_dir, script.seed);
                     }
                 }
             }
@@ -644,7 +669,7 @@ fn main() {
                     });
                     if let Some(uk) = winner {
                         if !app.rt.world.battle.active {
-                            let _ = app.press_key(uk);
+                            handle_press_key(&mut app, uk, &saves_dir, script.seed);
                         }
                     } else if do_interact && !app.rt.world.battle.active {
                         let interacted = app

@@ -360,41 +360,55 @@ pub(super) fn draw_system_submenu(
         40
     };
     let by = 60;
-    let n_cols = if ui.lang.is_en() { 4 } else { 3 };
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() && !ui.replay_mode;
+    let n_cols = if ui.lang.is_en() || classic_wor16 { 4 } else { 3 };
     let mut items = Vec::with_capacity(5);
     if !ui.replay_mode {
         items.push(tr(ui, "儲存進度", "储存进度", "Save Game").to_string());
     }
     items.push(tr(ui, "讀取進度", "读取进度", "Load Game").to_string());
-    items.push(format!(
-        "{}: {}",
-        tr(ui, "音樂", "音乐", "Music"),
-        if ui.music_on { tr(ui, "開", "开", "On") } else { tr(ui, "關", "关", "Off") }
-    ));
-    items.push(format!(
-        "{}: {}",
-        tr(ui, "音效", "音效", "SFX"),
-        if ui.sfx_on { tr(ui, "開", "开", "On") } else { tr(ui, "關", "关", "Off") }
-    ));
+    if classic_wor16 {
+        items.push(tr(ui, "音樂", "音乐", "Music").to_string());
+        items.push(tr(ui, "音效", "音效", "SFX").to_string());
+    } else {
+        items.push(format!(
+            "{}: {}",
+            tr(ui, "音樂", "音乐", "Music"),
+            if ui.music_on { tr(ui, "開", "开", "On") } else { tr(ui, "關", "关", "Off") }
+        ));
+        items.push(format!(
+            "{}: {}",
+            tr(ui, "音效", "音效", "SFX"),
+            if ui.sfx_on { tr(ui, "開", "开", "On") } else { tr(ui, "關", "关", "Off") }
+        ));
+    }
     items.push(tr(ui, "結束遊戲", "结束游戏", "Title Screen").to_string());
 
     let n_rows = (items.len() as i32 - 1).max(1);
     let (bw, _) = draw_pal_box(fb, cache, bx, by, n_rows, n_cols, 0, s, hd);
 
     for (i, label) in items.iter().enumerate() {
-        let ry = by + 13 + (i as i32) * 18;
+        let ry = by + if classic_wor16 { 10 } else { 13 } + (i as i32) * 18;
         let sel = ui.sys_sub_cursor == i;
         let color = if sel {
-            if interactive { Color::GOLD_HI } else { CONFIRMED_GREEN }
+            if interactive {
+                if classic_wor16 { ui.classic_selected_color() } else { Color::GOLD_HI }
+            } else {
+                CONFIRMED_GREEN
+            }
+        } else if classic_wor16 {
+            Color([196, 184, 172, 255])
         } else {
             Color::PAPER_TEXT
         };
+        let font_px = if classic_wor16 { 16 } else { (10 * s) as u16 };
+        let rx = if classic_wor16 { bx + 11 } else { bx + 14 };
         fonts.draw_text_outlined(
             fb,
-            (bx + 14) * s,
+            rx * s,
             ry * s,
             label,
-            (10 * s) as u16,
+            font_px,
             color,
             Color::BLACK,
         );
