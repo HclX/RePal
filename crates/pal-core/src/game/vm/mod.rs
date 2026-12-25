@@ -550,7 +550,7 @@ impl Game {
             self.vmc.ran_fade_in = true;
             if let Some(t) = self.fg.as_mut() {
                 // SDLPAL `scene.c:509-514`: run deferred PAL_FadeIn (600 ms) before returning control.
-                t.wait = Wait::Timeline(fade_in_steps().into_iter().collect());
+                t.wait = Wait::Timeline(fade_in_steps(self.vmc.fade_phase_snapped).into_iter().collect());
                 return;
             }
         }
@@ -703,7 +703,7 @@ impl Game {
                 Tl::FadeInIfNeeded => {
                     if self.vmc.need_fade_in && !self.vmc.pending_scene_enter {
                         self.vmc.need_fade_in = false;
-                        for s in fade_in_steps().into_iter().rev() {
+                        for s in fade_in_steps(self.vmc.fade_phase_snapped).into_iter().rev() {
                             q.push_front(s);
                         }
                     }
@@ -722,12 +722,19 @@ impl Game {
     }
 }
 
-fn fade_in_steps() -> Vec<Tl> {
+fn fade_in_steps(snapped: bool) -> Vec<Tl> {
     // SDLPAL `PAL_FadeOut(1)` ends with a final `UTIL_Delay(10)` at `j == 0` (`palette.c:185`),
-    // so `PAL_FadeIn(..., iDelay=1)` (`palette.c:232-261`) starts 10 ms later — odd `j` on 20 ms ticks.
+    // so `PAL_FadeIn(..., iDelay=1)` (`palette.c:232-261`) starts on odd `j` (`+10 ms` phase)
+    // before any blocking modal snaps the clock to a 100 ms boundary (even `j`).
     let mut v = Vec::with_capacity(63);
     for k in 0..=30 {
-        let j = if k == 0 { 0.0 } else { (k * 2 - 1) as f32 };
+        let j = if k == 0 {
+            0.0
+        } else if snapped {
+            (k * 2) as f32
+        } else {
+            (k * 2 - 1) as f32
+        };
         v.push(Tl::Alpha(1.0 - j / 64.0));
         v.push(Tl::Sleep(1));
     }

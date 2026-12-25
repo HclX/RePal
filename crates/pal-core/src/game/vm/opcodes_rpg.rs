@@ -278,7 +278,7 @@ impl Game {
                     return Flow::Next;
                 }
                 let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
-                q.extend(fade_in_steps());
+                q.extend(fade_in_steps(self.vmc.fade_phase_snapped));
                 Flow::Wait(Wait::Timeline(q))
             }
             "screen_fade_to_scene" => {
@@ -302,7 +302,7 @@ impl Game {
                         q.push_back(Tl::CrossfadeAlpha(alpha));
                     }
                 } else {
-                    q.extend(fade_in_steps());
+                    q.extend(fade_in_steps(self.vmc.fade_phase_snapped));
                 }
                 Flow::Wait(Wait::Timeline(q))
             }
@@ -1335,7 +1335,7 @@ impl Game {
                     return Flow::Next;
                 }
                 let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
-                q.extend(fade_in_steps());
+                q.extend(fade_in_steps(self.vmc.fade_phase_snapped));
                 Flow::Wait(Wait::Timeline(q))
             }
             "screen_backup" => {

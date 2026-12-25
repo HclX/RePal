@@ -137,6 +137,10 @@ pub struct VmContext {
     /// which appends `UTIL_Delay(50)` (`play.c:504`, 3 ticks on the 50 Hz clock) before returning
     /// to the 10 Hz `PAL_StartFrame()` loop.
     pub from_search: bool,
+    /// True once exiting a blocking modal snaps SDLPAL's clock from its post-`PAL_FadeIn`
+    /// `+10 ms` phase to an exact `100 ms` boundary, putting subsequent `PAL_FadeIn` steps on
+    /// even `j` (`0, 2, ..., 60`) instead of odd `j` (`0, 1, 3, ..., 59`).
+    pub fade_phase_snapped: bool,
     pub pending_scene_enter: bool,
     /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
     /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).

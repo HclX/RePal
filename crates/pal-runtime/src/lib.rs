@@ -573,6 +573,7 @@ impl PalRuntime {
         let prev_auto_frame = g.auto_frame_num();
         let prev_fade_alpha = g.world.view.fade_alpha;
         g.menu_open = is_menu_view(&self.ui.view);
+        g.vmc.fade_phase_snapped = self.wave_menu_phase_snapped;
         g.tick(&input);
         if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
             let cur_auto_frame = g.auto_frame_num();
