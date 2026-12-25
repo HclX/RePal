@@ -552,11 +552,10 @@ impl PalRuntime {
             if self.battle_intro_ticks == 0 && self.world.battle.active {
                 let role_id = self.pending_battle_role.take().unwrap_or(0);
                 self.ui.open_battle_for_role(role_id);
-                // SDLPAL `battle.c:746,766,776`: first `PAL_BattleStartFrame()` runs immediately
-                // after the intro transition without waiting another `BATTLE_FRAME_TIME` (40 ms).
+                // Reset the 40 ms `PAL_ApplyWave` sub-tick accumulator when leaving the intro
+                // without an extra `+1` bump (the `battle.c:695` intro call already ran).
                 if let Some(g) = self.game.as_ref() {
                     if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
-                        self.wave_phase_ticks += 1;
                         self.wave_menu_sub_ticks = 0;
                     }
                 }
