@@ -191,7 +191,7 @@ impl UiState {
                         self.dialog.page += 1;
                         if self.classic_strict {
                             self.dialog.classic_typewriter_chars = Some(1);
-                            self.dialog.classic_typewriter_ms = 0;
+                            self.dialog.classic_typewriter_ms = 16;
                             self.dialog.classic_wait_phase = None;
                         }
                     }

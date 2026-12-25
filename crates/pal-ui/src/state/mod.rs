@@ -689,7 +689,9 @@ impl UiState {
             total_pages: 1,
             pages: vec![clean],
             classic_typewriter_chars: if self.classic_strict { Some(1) } else { None },
-            classic_typewriter_ms: 0,
+            // SDLPAL `text.c:1595-1600`: char 1 draws immediately with `step_dialog_typewriter`
+            // lagging one tick in `pal-runtime::tick`; seed 16 ms (2 × 8 ms) to match.
+            classic_typewriter_ms: if self.classic_strict { 16 } else { 0 },
             classic_wait_phase: None,
             classic_delay_ms_override: None,
         };
