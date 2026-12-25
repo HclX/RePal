@@ -365,12 +365,18 @@ impl UiState {
                         1 => {
                             self.battle_memory[role_id].misc_cursor = 1;
                             self.battle_item_filter = BattleItemFilter::All;
-                            let items = self.battle_usable_items(state);
-                            let last_iid = self.battle_memory[role_id].last_item_id;
-                            self.grid_cursor = items
-                                .iter()
-                                .position(|&(id, _)| id == last_iid)
-                                .unwrap_or(0);
+                            if !self.lang.is_en() {
+                                let ids = Self::ordered_inventory_ids(state);
+                                let last_iid = self.battle_memory[role_id].last_item_id;
+                                self.grid_cursor = ids.iter().position(|&id| id == last_iid).unwrap_or(0);
+                            } else {
+                                let items = self.battle_usable_items(state);
+                                let last_iid = self.battle_memory[role_id].last_item_id;
+                                self.grid_cursor = items
+                                    .iter()
+                                    .position(|&(id, _)| id == last_iid)
+                                    .unwrap_or(0);
+                            }
                             self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
                             UiAction::None
                         }
@@ -535,22 +541,12 @@ impl UiState {
                                     .unwrap_or(state.party.len());
                                 if party_len > 1 {
                                     // Default to lowest HP% ally (great UX for 观音咒 / 还魂咒!)
-                                    let best_ally = battle
-                                        .as_ref()
-                                        .and_then(|b| {
-                                            b.heroes
-                                                .iter()
-                                                .enumerate()
-                                                .min_by_key(|(_, h)| {
-                                                    (h.hp as u32 * 1000) / (h.max_hp.max(1) as u32)
-                                                })
-                                                .map(|(i, _)| i)
-                                        })
-                                        .unwrap_or(hero_idx);
-                                    self.battle_ally_cursor = best_ally;
+                                    // Authentic SDLPAL `uibattle.c:661,1340` (`#ifdef PAL_CLASSIC`):
+                                    // default single-target ally cursor to party slot 0.
+                                    self.battle_ally_cursor = 0;
                                     if let Some(b) = battle.as_deref_mut() {
                                         b.selected_enemy = None;
-                                        b.selected_ally = Some(best_ally);
+                                        b.selected_ally = Some(0);
                                     }
                                     self.view = UiView::BattleHud(BattleSubPhase::SelectAllyForMagic(magic_id));
                                     return UiAction::None;
@@ -763,12 +759,31 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Confirm => {
-                        if let Some(&(item_id, _)) = items.get(self.grid_cursor) {
+                        let selected_id = if classic_grid {
+                            Self::ordered_inventory_ids(state).get(self.grid_cursor).copied()
+                        } else {
+                            items.get(self.grid_cursor).map(|&(id, _)| id)
+                        };
+                        if let Some(item_id) = selected_id {
+                            let usable = self.catalog.item_usable.get(&item_id).copied();
+                            let throwable = self.catalog.item_throwable.get(&item_id).copied();
+                            let has_flags = !self.catalog.item_usable.is_empty()
+                                || !self.catalog.item_throwable.is_empty();
+                            if classic_grid && has_flags {
+                                let u = usable.unwrap_or(false);
+                                let t = throwable.unwrap_or(false);
+                                let allowed = match self.battle_item_filter {
+                                    BattleItemFilter::All => u || t,
+                                    BattleItemFilter::UseOnly => u,
+                                    BattleItemFilter::ThrowOnly => t,
+                                };
+                                if !allowed {
+                                    return UiAction::None;
+                                }
+                            }
                             self.battle_memory[role_id].cmd_cursor = 3;
                             self.battle_memory[role_id].misc_cursor = 1;
                             self.battle_memory[role_id].last_item_id = item_id;
-                            let usable = self.catalog.item_usable.get(&item_id).copied();
-                            let throwable = self.catalog.item_throwable.get(&item_id).copied();
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
 
                             let force_throw = self.battle_item_filter == BattleItemFilter::ThrowOnly;
@@ -818,22 +833,12 @@ impl UiState {
                                     .map(|b| b.heroes.len())
                                     .unwrap_or(state.party.len());
                                 if party_len > 1 {
-                                    let best_ally = battle
-                                        .as_ref()
-                                        .and_then(|b| {
-                                            b.heroes
-                                                .iter()
-                                                .enumerate()
-                                                .min_by_key(|(_, h)| {
-                                                    (h.hp as u32 * 1000) / (h.max_hp.max(1) as u32)
-                                                })
-                                                .map(|(i, _)| i)
-                                        })
-                                        .unwrap_or(hero_idx);
-                                    self.battle_ally_cursor = best_ally;
+                                    // Authentic SDLPAL `uibattle.c:661,1340` (`#ifdef PAL_CLASSIC`):
+                                    // default single-target ally cursor to party slot 0.
+                                    self.battle_ally_cursor = 0;
                                     if let Some(b) = battle.as_deref_mut() {
                                         b.selected_enemy = None;
-                                        b.selected_ally = Some(best_ally);
+                                        b.selected_ally = Some(0);
                                     }
                                     self.view = UiView::BattleHud(BattleSubPhase::SelectAllyForItem(item_id));
                                     return UiAction::None;
@@ -885,7 +890,9 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
-                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                        // Authentic SDLPAL `uibattle.c:695-720,1577`: `kBattleMenuThrowItemSelect`
+                        // stays set when entering enemy target selection, so Cancel returns to SelectItem.
+                        self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -936,7 +943,9 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
-                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                        // Authentic SDLPAL `uibattle.c:648-670,1577`: `kBattleMenuUseItemSelect`
+                        // stays set when entering ally target selection, so Cancel returns to SelectItem.
+                        self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
                         UiAction::None
                     }
                     UiKey::Confirm => {

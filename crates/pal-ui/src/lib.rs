@@ -535,17 +535,17 @@ mod tests {
             ..Default::default()
         };
 
-        // Pick 观音咒 (#297) -> enters SelectAllyForMagic defaulting to lowest HP% ally (idx 1 = 赵灵儿)
+        // Pick 观音咒 (#297) -> enters SelectAllyForMagic defaulting to slot 0 (SDLPAL `uibattle.c:1340`)
         ui.open_battle();
         ui.on_key(UiKey::Left, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectMagic));
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForMagic(297)));
-        assert_eq!(battle.selected_ally, Some(1));
+        assert_eq!(battle.selected_ally, Some(0));
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
-            UiAction::BattleCastMagic { magic_id: 297, enemy_idx: 1 }
+            UiAction::BattleCastMagic { magic_id: 297, enemy_idx: 0 }
         );
         assert_eq!(battle.selected_ally, None);
 
@@ -616,7 +616,7 @@ mod tests {
             UiAction::BattleCoop { enemy_idx: 1 }
         );
 
-        // 2. Battle usable item list filters out equipment (#166), heals lowest HP% ally (#71 -> ally 1)
+        // 2. Battle usable item list filters out equipment (#166), defaults ally cursor to slot 0 (SDLPAL `uibattle.c:661`)
         assert_eq!(ui.battle_usable_items(&state).len(), 2);
         ui.open_battle();
         ui.on_key(UiKey::Down, &state, Some(&mut battle));
@@ -625,10 +625,15 @@ mod tests {
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // SelectItem (item 0 = #71)
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForItem(71)));
-        assert_eq!(battle.selected_ally, Some(1));
+        assert_eq!(battle.selected_ally, Some(0));
+        // Cancel returns to SelectItem (SDLPAL keeps `kBattleMenuUseItemSelect` active)
+        assert_eq!(ui.on_key(UiKey::Cancel, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectItem));
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForItem(71)));
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
-            UiAction::BattleUseItemTarget { item_id: 71, target: 1 }
+            UiAction::BattleUseItemTarget { item_id: 71, target: 0 }
         );
 
         // 3. Throwable item (#140) selects enemy target

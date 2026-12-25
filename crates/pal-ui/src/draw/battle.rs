@@ -435,9 +435,9 @@ pub(super) fn draw_battle_hud(
             }
         }
         BattleSubPhase::SelectItem => {
-            if s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() {
+            if !ui.lang.is_en() {
                 // Authentic SDLPAL battle item picker shares `PAL_ItemSelectMenu` (`itemmenu.c`)
-                // 3x7 brocade box, `ITEMBOX` at `(5, 132)`, and yellow WOR16 description.
+                // 3x7 brocade box, `ITEMBOX` at `(5, 132)`, and yellow description across HD and Classic.
                 super::grids::draw_item_grid_ex(fb, cache, fonts, ui, state, s, hd, true);
                 return;
             }
