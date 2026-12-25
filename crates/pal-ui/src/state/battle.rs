@@ -310,8 +310,10 @@ impl UiState {
                     if hero_idx > first_active_hero {
                         UiAction::BattleCancelAuto
                     } else if self.classic_strict {
-                        // Authentic SDLPAL `uibattle.c:1171-1265`: Cancel on the first active hero
-                        // is a no-op (does not open the Misc submenu).
+                        // Authentic SDLPAL `uibattle.c:606,1225-1275`: `kKeyMenu` on the first
+                        // active hero sets `kBattleUIWait`, and `PAL_BattleUIPlayerReady()`
+                        // re-initializes `wSelectedAction = 0`.
+                        self.battle_cmd_cursor = 0;
                         UiAction::None
                     } else {
                         self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
@@ -321,8 +323,9 @@ impl UiState {
                 }
                 UiKey::MenuToggle => {
                     if self.classic_strict {
-                        // Authentic SDLPAL `uibattle.c`: `kKeyMenu` (Alt/Esc) on the command wheel
-                        // does not open the Misc submenu.
+                        // Authentic SDLPAL `uibattle.c:606,1225-1275`: `kKeyMenu` (Alt/Esc) on the
+                        // command wheel resets via `kBattleUIWait` -> `PAL_BattleUIPlayerReady()`.
+                        self.battle_cmd_cursor = 0;
                         UiAction::None
                     } else {
                         self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
