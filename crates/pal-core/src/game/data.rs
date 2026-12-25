@@ -162,7 +162,11 @@ pub struct MagicDef {
     pub sfx_id: u16,
     #[serde(rename = "type")]
     pub magic_type: i32,
+    pub magic_data_idx: i32,
     pub summon_effect: i32,
+    pub speed: i32,
+    pub x_offset: i32,
+    pub y_offset: i32,
     pub desc: String,
     pub desc_hant: String,
 }

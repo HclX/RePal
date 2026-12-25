@@ -8,6 +8,23 @@ impl Game {
     /// - Silenced / out-of-MP offensive magic -> Attack; defensive/healing magic -> Defend
     /// - Out-of-stock throwable item -> Attack; out-of-stock usable item -> Defend
     /// - Invalid/unhealthy Coop -> Attack
+    /// For summon spells (`magic_type == 9`), SDLPAL `fight.c:3098-3106` treats `wEffect`
+    /// (`m.fire_effect_id`) as a `magic_data_idx` pointing to the sub-effect magic (e.g.
+    /// 劍神 `89` -> `御剑伏魔1` -> `fire_052`).
+    fn resolve_fire_effect_id(&self, m: &crate::game::data::MagicDef) -> i32 {
+        if m.magic_type == 9 && m.fire_effect_id >= 0 {
+            if let Some(sub) = self
+                .data
+                .magics
+                .values()
+                .find(|s| s.magic_data_idx == m.fire_effect_id && s.obj_id != m.obj_id)
+            {
+                return sub.fire_effect_id;
+            }
+        }
+        m.fire_effect_id
+    }
+
     pub(super) fn validate_hero_cmd(&self, h: usize, role: usize, cmd: BattleCmd) -> BattleCmd {
         match cmd {
             BattleCmd::Magic { magic, target } => {
@@ -500,6 +517,7 @@ impl Game {
             }
             1..=14 => {
                 let frame = (stage - 1) as u16;
+                let fire_id = self.resolve_fire_effect_id(&m);
                 let b = self.battle.as_mut().unwrap();
                 for &hi in &contributors {
                     b.heroes[hi].pose = if stage >= 6 {
@@ -516,14 +534,17 @@ impl Game {
                     .map(|_| target)
                     .or_else(|| b.first_alive_enemy());
                 let (x, y) = t.map(|i| (b.enemies[i].x, b.enemies[i].y)).unwrap_or((110, 95));
+                let summon_sprite = (m.magic_type == 9 && m.summon_effect >= 0)
+                    .then_some((m.summon_effect + 10) as u16);
                 b.fire = Some(FireAnim {
-                    fire_id: m.fire_effect_id as u16,
+                    fire_id: fire_id.max(0) as u16,
                     frame,
                     x,
                     y,
                     target_all: m.target_all,
                     target_enemy: true,
                     is_summon: m.magic_type == 9,
+                    summon_sprite,
                 });
                 // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
                 // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.
@@ -707,6 +728,7 @@ impl Game {
             }
             1..=14 => {
                 let frame = (stage - 1) as u16;
+                let fire_id = self.resolve_fire_effect_id(&m);
                 let b = self.battle.as_mut().unwrap();
                 if stage >= 6 {
                     b.heroes[h].pose = HeroPose::CastRelease;
@@ -723,14 +745,17 @@ impl Game {
                     (hh.x, hh.y)
                 };
                 let is_summon = m.magic_type == 9;
+                let summon_sprite =
+                    (is_summon && m.summon_effect >= 0).then_some((m.summon_effect + 10) as u16);
                 b.fire = Some(FireAnim {
-                    fire_id: m.fire_effect_id as u16,
+                    fire_id: fire_id.max(0) as u16,
                     frame,
                     x: if is_summon { 160 } else { x },
                     y: if is_summon { 100 } else { y },
                     target_all: m.target_all,
                     target_enemy: m.target_enemy,
                     is_summon,
+                    summon_sprite,
                 });
                 // Authentic SDLPAL `fight.c:3120-3186`: summon magic includes color-shift fade
                 // (400 ms), `PAL_BattleFadeScene` (~480 ms), and summon frames before the hit effect.

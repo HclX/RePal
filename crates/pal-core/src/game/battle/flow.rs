@@ -1136,6 +1136,8 @@ impl Game {
                                     target_all: m.target_all,
                                     target_enemy: false,
                                     is_summon: m.magic_type == 9,
+                                    summon_sprite: (m.magic_type == 9 && m.summon_effect >= 0)
+                                        .then_some((m.summon_effect + 10) as u16),
                                 });
                                 b.enemy_fire_ticks = 10;
                                 b.dim_bg = true;

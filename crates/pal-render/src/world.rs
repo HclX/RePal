@@ -58,6 +58,7 @@ pub struct BattleEffectVisual {
     pub target_all: bool,
     pub target_enemy: bool,
     pub is_summon: bool,
+    pub summon_sprite: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2209,6 +2210,27 @@ fn render_battle_with_wave(
 
     // Draw active spell/attack fire VFX overlay (`graphics/fire/fire_XXX`)
     if let Some(fx) = &battle.active_effect {
+        if let Some(sid) = fx.summon_sprite {
+            // Authentic SDLPAL `fight.c:3140-3182`: render summoned god sprite (`f[summon_effect + 10]`)
+            // anchored at `(240, 165)` bottom-center before/with the sub-effect fire VFX.
+            let sbase = format!("f_{:03}", sid);
+            let skey = atlas_meta_key("f", &sbase);
+            let _ = cache.get_or_request_atlas(&skey);
+            if let Some((sf_idx, sw, sh)) = cache.get_atlas(&skey).and_then(|m| {
+                let n = m.frames.len();
+                if n == 0 {
+                    None
+                } else {
+                    let idx = fx.frame.min(n - 1);
+                    let f = m.frames[idx];
+                    Some((idx, f[2], f[3]))
+                }
+            }) {
+                let dx = 240 * scale - (sw * scale) / 2 + sh_x;
+                let dy = 165 * scale - sh * scale + sh_y;
+                blit_atlas_frame_alpha(fb, cache, "f", &sbase, sf_idx, dx, dy, scale, hd, false, fx.alpha);
+            }
+        }
         if hd && fx.is_summon {
             // Dramatic dark sky veil + golden flash pulse for Summon Spirits in HD mode only
             // (1995 DOS / SDLPAL Classic mode does not draw a flat veil or golden flash).

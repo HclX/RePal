@@ -1396,6 +1396,7 @@ impl PalRuntime {
             target_all: f.target_all,
             target_enemy: f.target_enemy,
             is_summon: f.is_summon,
+            summon_sprite: f.summon_sprite,
         });
         bv.float_texts = b
             .float_texts

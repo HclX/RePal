@@ -245,6 +245,7 @@ pub struct FireAnim {
     pub target_all: bool,
     pub target_enemy: bool,
     pub is_summon: bool,
+    pub summon_sprite: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
