@@ -384,14 +384,18 @@ impl Game {
                 let mut np = Vec::new();
                 for &r in a.iter().take(ins.argc as usize) {
                     if (1..=6).contains(&r) {
-                        // Place newly-formed followers on the guaranteed-walkable leader tile (#170, #249)
-                        // rather than blindly offsetting into walls/cliffs; they fan out naturally via trail.
+                        // Authentic SDLPAL 0x0075 (`script.c:2164-2197`) + 0x0046 (`script.c:1690-1700`):
+                        // preserve existing `rgParty[i]` coordinates/dir/frame when updating roles in place;
+                        // for newly-added slots, seed from `rgTrail[i]` (populated for all 6 slots by 0x0046).
+                        let slot = np.len();
+                        let existing = self.world.party.get(slot);
+                        let trail_pos = self.world.trail.get(slot);
                         np.push(super::super::world::PartyMember {
                             role_id: (r - 1) as u16,
-                            x: prev.x,
-                            y: prev.y,
-                            dir: prev.dir,
-                            frame: 0,
+                            x: existing.map(|m| m.x).or_else(|| trail_pos.map(|t| t.0)).unwrap_or(prev.x),
+                            y: existing.map(|m| m.y).or_else(|| trail_pos.map(|t| t.1)).unwrap_or(prev.y),
+                            dir: existing.map(|m| m.dir).or_else(|| trail_pos.map(|t| t.2)).unwrap_or(prev.dir),
+                            frame: existing.map(|m| m.frame).unwrap_or(0),
                         });
                     }
                 }
