@@ -18,9 +18,14 @@ impl UiState {
             .unwrap_or(hero_idx)
             .min(5);
         if key == UiKey::BattleStatus {
-            // Do not open `PAL_PlayerStatus` mid-effect when a summon/magic animation is playing
-            // (SDLPAL `PAL_BattleFadeScene` does not call `PAL_BattleUIUpdate()`).
-            if battle.as_ref().is_some_and(|b| b.active_effect.is_some()) {
+            // Do not open `PAL_PlayerStatus` mid-effect when a summon/magic/cast-prep animation
+            // is playing (SDLPAL `PAL_BattleDelay` / `PAL_BattleFadeScene` do not call
+            // `PAL_BattleUIUpdate()`).
+            if battle.as_ref().is_some_and(|b| {
+                b.active_effect.is_some()
+                    || b.heroes.iter().any(|h| h.color_shift > 0 || h.flash)
+                    || (self.classic_strict && !b.prompting)
+            }) {
                 return UiAction::None;
             }
             // Authentic SDLPAL `uibattle.c:930-934`: `kKeyStatus` ('S') opens `PAL_PlayerStatus`
