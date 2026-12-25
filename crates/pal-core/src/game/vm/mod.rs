@@ -563,9 +563,10 @@ impl Game {
         self.sync_obstacles(0);
         if matches!(t.kind, FgKind::SceneEnter(_)) || matches!(t.phase, Phase::SceneEnter) {
             self.world.view.fade_alpha = 0.0;
-            // SDLPAL `game.c:85` / `scene.c:509-514`: run `PAL_StartFrame()` immediately
-            // after `SceneEnter` / `PAL_FadeIn` finishes.
-            self.auto_cd = 0;
+            // SDLPAL `game.c:80` / `play.c:538`: a seamless SceneEnter sets `fEnteringScene = TRUE`
+            // so `PAL_StartFrame()` returns early and waits a full `FRAME_TIME` (100 ms) before
+            // the next overworld step.
+            self.auto_cd = crate::game::AUTO_TICKS;
         } else if matches!(t.kind, FgKind::Event(_)) {
             // SDLPAL `play.c:504`: `UTIL_Delay(50)` after `PAL_RunTriggerScript()` (3 ticks = 60 ms
             // on the 50 Hz clock, not a full 100 ms `FRAME_TIME`).
