@@ -334,22 +334,42 @@ fn dump_snapshot(
         .collect();
 
     let mut events_json = Vec::new();
-    let ev_start = app.rt.world.ev_start;
-    let ev_end = app.rt.world.ev_end;
-    for ev in &st.events {
-        let eid = ev.id;
-        if ev_end == 0 || (eid >= ev_start && eid <= ev_end) {
-            events_json.push(json!({
-                "id": ev.id,
-                "x": ev.x,
-                "y": ev.y,
-                "state": ev.state,
-                "vanish_time": ev.vanish_time,
-                "sprite_id": ev.sprite_id,
-                "dir": ev.dir,
-                "frame": ev.current_frame,
-                "trigger_mode": ev.trigger_mode,
-            }));
+    if let Some(g) = pending_scene_game {
+        if let Some(sc) = g.world.scenes.get(&g.world.scene_id) {
+            for ev in &g.world.events {
+                if sc.event_end == 0 || (ev.id >= sc.event_start && ev.id <= sc.event_end) {
+                    events_json.push(json!({
+                        "id": ev.id,
+                        "x": ev.x,
+                        "y": ev.y,
+                        "state": ev.state,
+                        "vanish_time": ev.vanish_time,
+                        "sprite_id": ev.sprite_id,
+                        "dir": ev.direction,
+                        "frame": ev.current_frame,
+                        "trigger_mode": ev.trigger_mode,
+                    }));
+                }
+            }
+        }
+    } else {
+        let ev_start = app.rt.world.ev_start;
+        let ev_end = app.rt.world.ev_end;
+        for ev in &st.events {
+            let eid = ev.id;
+            if ev_end == 0 || (eid >= ev_start && eid <= ev_end) {
+                events_json.push(json!({
+                    "id": ev.id,
+                    "x": ev.x,
+                    "y": ev.y,
+                    "state": ev.state,
+                    "vanish_time": ev.vanish_time,
+                    "sprite_id": ev.sprite_id,
+                    "dir": ev.dir,
+                    "frame": ev.current_frame,
+                    "trigger_mode": ev.trigger_mode,
+                }));
+            }
         }
     }
 
