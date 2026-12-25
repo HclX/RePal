@@ -180,7 +180,8 @@ impl Game {
                         b.heroes[pick].pose_ticks = 10;
                         b.float(tx, (ty - 75).max(10), format!("{dmg}"), BLUE);
                     }
-                    self.sleep_ms(280);
+                    // Authentic SDLPAL `fight.c:3791-3852`: 21 frames * 40ms = 840ms total (stage 0 waited 160ms).
+                    self.sleep_ms(680);
                     return None;
                 }
 
@@ -303,7 +304,12 @@ impl Game {
                 if death_sfx > 0 {
                     self.emit(HostCmd::PlaySfx(death_sfx));
                 }
-                self.sleep_ms(280);
+                // Authentic SDLPAL `fight.c:3668-3754, 2097-2260` (`BATTLE_FRAME_TIME = 40ms`):
+                // stage 0 already waited `PAL_BattleDelay(4)` = 160ms; each hit takes
+                // `PAL_BattleShowPlayerAttackAnim` = 360ms (+ `PAL_BattleDelay(4)` = 160ms for attack-all),
+                // plus `PAL_BattleDelay(3)` = 120ms after the loop.
+                let per_hit_ms = if attack_all { 520 } else { 360 };
+                self.sleep_ms(hits as u32 * per_hit_ms + 120);
                 None
             }
             BattleCmd::Magic { magic, target } => self.battle_magic(h, role, magic, target, stage),

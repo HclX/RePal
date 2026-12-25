@@ -939,8 +939,11 @@ impl Game {
                 b.enemies[i].pose_ticks = 14;
                 b.enemy_target = pick;
                 let sfx = if b.enemies[i].sfx_attack > 0 { b.enemies[i].sfx_attack } else { 9 };
+                // Authentic SDLPAL `fight.c:4987-5005` (`BATTLE_FRAME_TIME = 40ms`).
+                let mf = b.enemies[i].magic_frames.max(0);
+                let windup_frames = mf * 2 + (3 - mf).max(0) + 1;
                 self.emit(HostCmd::PlaySfx(sfx));
-                self.sleep_ms(170);
+                self.sleep_ms((windup_frames * 40) as u32);
                 self.set_phase(Phase::ActQueue(qi, 2));
             }
             2 => {
@@ -1118,7 +1121,14 @@ impl Game {
                         b.float(hx, (hy - 75).max(10), format!("{dmg}"), BLUE);
                     }
                 }
-                self.sleep_ms(260);
+                // Authentic SDLPAL `fight.c:5030-5135` (`BATTLE_FRAME_TIME = 40ms`):
+                // attack frames + 11 post frames (hit, knockback, 3 recoil, reset enemy, reset player, 4 post).
+                let (af, aw) = {
+                    let e = &self.battle.as_ref().unwrap().enemies[i];
+                    (e.attack_frames.max(0), e.act_wait_frames.max(0))
+                };
+                let atk_frames = if af == 0 { 2 } else { (af + 1) * aw };
+                self.sleep_ms(((atk_frames + 11) * 40) as u32);
                 self.set_phase(Phase::ActQueue(qi + 1, 0));
             }
             3 => {

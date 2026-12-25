@@ -90,6 +90,7 @@ pub struct BattleEnemy {
     pub magic_frames: i32,
     pub attack_frames: i32,
     pub idle_anim_speed: i32,
+    pub act_wait_frames: i32,
     pub name: String,
     pub name_hant: String,
     pub hp: i32,
@@ -563,6 +564,7 @@ impl Game {
                 e.magic_frames = d.magic_frames;
                 e.attack_frames = d.attack_frames;
                 e.idle_anim_speed = d.idle_anim_speed;
+                e.act_wait_frames = d.act_wait_frames;
                 e.name = d.name.clone();
                 e.name_hant = d.name_hant.clone();
                 e.max_hp = hp.max(12);

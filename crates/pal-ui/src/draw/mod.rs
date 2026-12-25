@@ -480,6 +480,24 @@ pub fn draw_ui(
         if !hide_bottom_strip {
             draw_battle_party_strip(fb, cache, fonts, b, s, hd);
         }
+        if b.auto_battle {
+            // Authentic SDLPAL `uibattle.c:833-835`: `PAL_DrawText(BATTLEUI_LABEL_AUTO,
+            // PAL_XY(312 - PAL_TextWidth(itemText), 10), MENUITEM_COLOR_CONFIRMED, TRUE, FALSE, FALSE)`.
+            let auto_lbl = tr(ui, "圍攻", "围攻", "Auto");
+            let font_px = if s == 1 && fonts.has_wor16_bitmap() { 16 } else { (14 * s) as u16 };
+            let lw = fonts.measure_text(auto_lbl, font_px);
+            let ax = 312 * s - lw;
+            let ay = 10 * s;
+            let color = fb
+                .classic_palette
+                .as_ref()
+                .map(|p| {
+                    let c = p.colors[0x2C];
+                    Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+                })
+                .unwrap_or(Color::rgba(252, 200, 112, 255));
+            fonts.draw_text_outlined(fb, ax, ay, auto_lbl, font_px, color, Color::BLACK);
+        }
         if ui.toast_text.is_none() {
             if let Some(spell_name) = b.spell_banner.as_deref() {
                 if s == 1 && fonts.has_wor16_bitmap() {

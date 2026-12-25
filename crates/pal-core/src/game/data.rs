@@ -185,6 +185,7 @@ pub struct EnemyDef {
     pub magic_frames: i32,
     pub attack_frames: i32,
     pub idle_anim_speed: i32,
+    pub act_wait_frames: i32,
     pub y_offset: i32,
     pub sfx_attack: i32,
     pub sfx_magic: i32,
