@@ -111,10 +111,22 @@ impl Game {
     /// Returns legacy status (`0 moved, 1 done`).
     pub(super) fn npc_walk_step(&mut self, ev_id: u16, gx: i32, gy: i32, spd: i32) -> i32 {
         let Some(ev) = self.world.event(ev_id) else { return 1 };
+        let dx = gx - ev.x;
+        let dy = gy - ev.y;
+        // Authentic SDLPAL `PAL_NPCWalkTo` (`script.c:72-79`): always assigns facing direction
+        // (including `kDirEast = 3` when already at the target `dx == 0 && dy == 0`).
+        let done_dir = if dy < 0 {
+            if dx < 0 { 1 } else { 2 }
+        } else if dx < 0 {
+            0
+        } else {
+            3
+        };
         let out = npc_walk_to_step(ev.x, ev.y, gx, gy, spd);
         let ev = self.world.event_mut(ev_id).unwrap();
         match out {
             NpcWalkOutcome::Done { x, y } => {
+                ev.direction = done_dir;
                 ev.x = x;
                 ev.y = y;
                 ev.current_frame = 0;
