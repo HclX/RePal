@@ -350,11 +350,16 @@ impl Game {
                     return Flow::End(true);
                 }
                 let ticks = ins.arg_nz(0, 1).clamp(1, 60);
-                let mut q = VecDeque::from([Tl::FadeInIfNeeded]);
-                // Match SDLPAL `case 0x0009` (`script.c:3345-3373`): sleep FRAME_TIME before PAL_GameUpdate.
-                for _ in 0..ticks {
+                // Match SDLPAL `case 0x0009` (`script.c:3345-3373`): sleep FRAME_TIME, call
+                // `PAL_GameUpdate()`, then render (running any deferred `PAL_FadeIn` on the
+                // first iteration after `PAL_GameUpdate`).
+                let mut q = VecDeque::new();
+                for i in 0..ticks {
                     q.push_back(Tl::Sleep(FRAME_TICKS));
                     q.push_back(Tl::AutoTick);
+                    if i == 0 {
+                        q.push_back(Tl::FadeInIfNeeded);
+                    }
                 }
                 Flow::Wait(Wait::Timeline(q))
             }
