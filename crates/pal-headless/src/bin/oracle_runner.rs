@@ -552,22 +552,28 @@ fn main() {
                 app.rt.render_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
-            if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() && !script_busy {
-                // SDLPAL `play.c:551-585`: `g_InputState.dwKeyPress` is dispatched in strict
-                // priority order (`kKeyMenu > kKeyUseItem > kKeyThrowItem > kKeyForce > kKeyStatus`),
-                // executing only the highest-priority pending key and discarding the rest.
-                let winner = pending_field_menu_keys.drain(..).min_by_key(|uk| match uk {
-                    UiKey::MenuToggle | UiKey::Cancel => 0,
-                    UiKey::BattleUseItem => 1,
-                    UiKey::BattleThrowItem => 2,
-                    UiKey::BattleForce => 3,
-                    UiKey::BattleStatus => 4,
-                    _ => 5,
-                });
-                if let Some(uk) = winner {
-                    if !app.rt.world.battle.active {
-                        let _ = app.press_key(uk);
+            if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() {
+                if !script_busy {
+                    // SDLPAL `play.c:551-585`: `g_InputState.dwKeyPress` is dispatched in strict
+                    // priority order (`kKeyMenu > kKeyUseItem > kKeyThrowItem > kKeyForce > kKeyStatus`),
+                    // executing only the highest-priority pending key and discarding the rest.
+                    let winner = pending_field_menu_keys.drain(..).min_by_key(|uk| match uk {
+                        UiKey::MenuToggle | UiKey::Cancel => 0,
+                        UiKey::BattleUseItem => 1,
+                        UiKey::BattleThrowItem => 2,
+                        UiKey::BattleForce => 3,
+                        UiKey::BattleStatus => 4,
+                        _ => 5,
+                    });
+                    if let Some(uk) = winner {
+                        if !app.rt.world.battle.active {
+                            let _ = app.press_key(uk);
+                        }
                     }
+                } else {
+                    // SDLPAL `game.c:70`: `PAL_ClearKeyState()` clears unconsumed presses before
+                    // the next frame instead of holding them across multi-frame walk/script steps.
+                    pending_field_menu_keys.clear();
                 }
             }
         }
