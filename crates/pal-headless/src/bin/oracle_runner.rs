@@ -562,9 +562,9 @@ fn main() {
                 app.rt.render_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
-            if (script_busy || app.rt.ui.is_modal_open()) && !pending_field_menu_keys.is_empty() {
+            if app.rt.ui.is_modal_open() && !pending_field_menu_keys.is_empty() {
                 // SDLPAL `play.c:155` / `text.c:1406,1445` / `game.c:70`: `PAL_ClearKeyState()`
-                // clears pending field hotkeys whenever a script/dialog runs instead of holding
+                // clears pending field hotkeys whenever a dialog/modal opens instead of holding
                 // them for seconds until the foreground chain completes.
                 pending_field_menu_keys.clear();
             }
