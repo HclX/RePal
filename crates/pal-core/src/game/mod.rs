@@ -1078,7 +1078,18 @@ impl Game {
             self.world.view.shake_ticks -= 1;
         }
         if self.fg.is_some() {
+            let was_event = matches!(self.fg.as_ref().map(|t| &t.kind), Some(FgKind::Event(_)));
             self.run_foreground_tick();
+            if was_event && self.fg.is_none() && !self.in_title && !self.menu_open && input.held_dir >= 0 {
+                // SDLPAL `play.c:534-543`: when an event trigger finishes on a `FRAME_TIME` tick,
+                // `PAL_UpdateParty()` runs immediately on that frame instead of waiting another 100 ms.
+                self.auto_cd = AUTO_TICKS;
+                self.auto_walk.clear();
+                self.pending_click_event = 0;
+                self.held_step(input.held_dir as u8);
+                self.check_proximity_triggers();
+                self.move_cd = MOVE_TICKS;
+            }
             return;
         }
         if self.in_title || self.menu_open {
