@@ -17,6 +17,24 @@ impl UiState {
             .map(|p| p.role_id as usize)
             .unwrap_or(hero_idx)
             .min(5);
+        if key == UiKey::BattleAuto {
+            // Authentic SDLPAL `uibattle.c:882-886`: `kKeyAuto` ('A') works from ANY
+            // battle sub-menu, resets `MenuState` to `kBattleMenuMain` (`CommandWheel`),
+            // and toggles auto-attack (`圍攻`).
+            let was_auto = battle.as_ref().is_some_and(|b| b.auto_battle);
+            if let Some(b) = battle.as_deref_mut() {
+                b.selected_enemy = None;
+                b.selected_ally = None;
+            }
+            self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+            self.battle_memory[role_id].cmd_cursor = 3;
+            self.battle_memory[role_id].misc_cursor = 0;
+            return if was_auto {
+                UiAction::BattleCancelAuto
+            } else {
+                UiAction::BattleAuto
+            };
+        }
         if key == UiKey::BattleStatus {
             // Do not open `PAL_PlayerStatus` mid-effect when a summon/magic/cast-prep animation
             // is playing (SDLPAL `PAL_BattleDelay` / `PAL_BattleFadeScene` do not call
@@ -202,12 +220,6 @@ impl UiState {
                         3 if mem.misc_cursor == 2 => UiAction::BattleDefend,
                         _ => UiAction::BattleAttack { enemy_idx: target },
                     }
-                }
-                UiKey::BattleAuto => {
-                    // Authentic SDLPAL 'A' key: Auto-battle (围攻, #274)
-                    self.battle_memory[role_id].cmd_cursor = 3;
-                    self.battle_memory[role_id].misc_cursor = 0;
-                    UiAction::BattleAuto
                 }
                 UiKey::BattleDefend => {
                     // Authentic SDLPAL 'D' key: Defend (防御, #274)
