@@ -336,7 +336,9 @@ impl UiState {
                     UiKey::Cancel | UiKey::MenuToggle | UiKey::Confirm => {
                         if self.status_from_battle {
                             self.status_from_battle = false;
-                            self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                            let ret = self.status_return_phase.clone();
+                            self.status_return_phase = BattleSubPhase::CommandWheel;
+                            self.view = UiView::BattleHud(ret);
                         } else if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;

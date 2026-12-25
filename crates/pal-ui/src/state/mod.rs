@@ -313,6 +313,8 @@ pub struct UiState {
     pub battle_item_filter: BattleItemFilter,
     /// True when `UiView::StatusFbp000` was opened from battle (`S` shortcut, #274) so Cancel returns to BattleHud.
     pub status_from_battle: bool,
+    /// Battle UI sub-phase to restore when exiting `UiView::StatusFbp000` (`uibattle.c:930-934`).
+    pub status_return_phase: BattleSubPhase,
     /// True when a field menu (`ItemGrid`, `EquipFbp001`, `MagicGrid`, `StatusFbp000`) was opened directly
     /// via an SDLPAL field hotkey (`E`/`W`/`F`/`S`, `play.c:558-585`) so Cancel returns straight to the field.
     pub opened_via_hotkey: bool,
@@ -449,6 +451,7 @@ impl UiState {
             battle_ally_cursor: 0,
             battle_item_filter: BattleItemFilter::All,
             status_from_battle: false,
+            status_return_phase: BattleSubPhase::CommandWheel,
             opened_via_hotkey: false,
             classic_strict: false,
             classic_selected_phase: None,

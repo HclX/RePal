@@ -27,6 +27,7 @@ impl UiState {
             // from any battle UI sub-phase (CommandWheel, MiscMenu, selectors, etc.).
             self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
             self.status_from_battle = true;
+            self.status_return_phase = phase;
             self.view = UiView::StatusFbp000;
             return UiAction::None;
         }
