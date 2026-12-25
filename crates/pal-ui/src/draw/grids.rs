@@ -525,6 +525,54 @@ pub(super) fn draw_save_load_slots(
         ui.save_tab
     };
     let slot_count = ui.active_save_list(mode).len();
+    if ui.classic_strict
+        && !hd
+        && matches!(mode, SaveSlotMode::SaveInGame | SaveSlotMode::LoadInGame)
+    {
+        // Authentic SDLPAL `PAL_SaveSlotMenu()` (`uigame.c:199-221`):
+        // 5 fixed single-line boxes at `(195, 7 + 38 * i)` with width 6 and labels
+        // `進度一..進度五` at `(210, 17 + 38 * i)`.
+        let labels = match ui.lang {
+            pal_core::Language::En => ["Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"],
+            pal_core::Language::ZhHans => ["进度一", "进度二", "进度三", "进度四", "进度五"],
+            pal_core::Language::ZhHant => ["進度一", "進度二", "進度三", "進度四", "進度五"],
+        };
+        let classic_wor16 = s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en();
+        let font_px = if classic_wor16 { 16 } else { (10 * s) as u16 };
+        let sel = ui.save_slot_cursor % 5;
+        for (i, label) in labels.iter().enumerate() {
+            let by = 7 + 38 * (i as i32);
+            let (bw, bh) = draw_pal_single_line_box(fb, cache, 195, by, 6, s, hd);
+            let color = if i == sel {
+                if classic_wor16 {
+                    ui.classic_selected_color()
+                } else {
+                    Color::GOLD_HI
+                }
+            } else if classic_wor16 {
+                Color([196, 184, 172, 255])
+            } else {
+                Color::PAPER_TEXT
+            };
+            fonts.draw_text_outlined(
+                fb,
+                210 * s,
+                (17 + 38 * (i as i32)) * s,
+                label,
+                font_px,
+                color,
+                Color::BLACK,
+            );
+            ui.hit_rects.push(HitRect {
+                x: 195,
+                y: by,
+                w: bw,
+                h: bh,
+                tag: HitTag::SaveSlot(i),
+            });
+        }
+        return;
+    }
     let page_size = 5usize;
     let total_slots = slot_count.max(1);
     let total_pages = (total_slots + page_size - 1) / page_size;
