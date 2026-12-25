@@ -220,8 +220,8 @@ impl Game {
                 // In DOS PAL, continuation lines after `pause_yield`/`screen_restore` often omit
                 // the speaker prefix in M.MSG; infer from `portrait_id` (#120) or the preceding
                 // speaker in the same dialogue block (#123), except for `『...』` system notices.
-                if speaker.is_empty() && !is_bracket_notice && !self.classic_strict {
-                    if d.portrait_id > 0 {
+                if speaker.is_empty() && !is_bracket_notice {
+                    if d.portrait_id > 0 && !self.classic_strict {
                         if let Some((hans, hant, en)) = portrait_default_speaker(d.portrait_id) {
                             speaker = self.world.t3(hans, hant, en).to_string();
                         }
