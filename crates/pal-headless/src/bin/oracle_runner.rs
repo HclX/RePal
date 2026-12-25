@@ -451,14 +451,19 @@ fn main() {
         let mut interact = false;
         let mut pending_captures = Vec::new();
         let mut deferred_field_menu_keys: Vec<UiKey> = Vec::new();
+        let mut deferred_dir_updates: Vec<(usize, bool)> = Vec::new();
         for ev in &mut script.events {
             if !ev.fired && virtual_ms >= ev.at_ms {
                 ev.fired = true;
                 match &ev.kind {
                     ScriptEventKind::KeyDown(k) => {
                         if let Some(d) = dir_for_key(k) {
-                            dir_order[d] = order_seq;
-                            order_seq += 1;
+                            if grid_menu_exited && !app.rt.ui.is_modal_open() {
+                                deferred_dir_updates.push((d, true));
+                            } else {
+                                dir_order[d] = order_seq;
+                                order_seq += 1;
+                            }
                         }
                         let modal_open = app.rt.ui.is_modal_open();
                         let is_menu_or_cancel = matches!(
@@ -495,7 +500,11 @@ fn main() {
                     }
                     ScriptEventKind::KeyUp(k) => {
                         if let Some(d) = dir_for_key(k) {
-                            dir_order[d] = 0;
+                            if grid_menu_exited && !app.rt.ui.is_modal_open() {
+                                deferred_dir_updates.push((d, false));
+                            } else {
+                                dir_order[d] = 0;
+                            }
                         }
                     }
                     ScriptEventKind::Capture(label) => {
@@ -621,6 +630,14 @@ fn main() {
             }
             if !deferred_field_menu_keys.is_empty() {
                 pending_field_menu_keys.extend(deferred_field_menu_keys);
+            }
+            for (d, down) in deferred_dir_updates {
+                if down {
+                    dir_order[d] = order_seq;
+                    order_seq += 1;
+                } else {
+                    dir_order[d] = 0;
+                }
             }
             let cur_is_grid = matches!(app.rt.ui.view, pal_ui::UiView::ItemGrid | pal_ui::UiView::MagicGrid);
             if prev_was_grid && matches!(app.rt.ui.view, pal_ui::UiView::None) {
