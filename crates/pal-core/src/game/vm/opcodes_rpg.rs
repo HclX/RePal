@@ -1138,7 +1138,10 @@ impl Game {
                 Flow::Next
             }
             "battle_blow_enemies" => {
-                // SDLPAL 0x006B: sets visual wind knockback parameter `g_Battle.iBlow = (SHORT)a[0]` (never kills).
+                // SDLPAL 0x006B (`script.c:2053`): sets visual wind knockback `g_Battle.iBlow = (SHORT)a[0]`.
+                if let Some(b) = &mut self.battle {
+                    b.blow = a[0] as i16 as i32;
+                }
                 Flow::Next
             }
             "battle_enemies_escape" => {

@@ -844,6 +844,20 @@ impl Game {
                     } else {
                         ((fi - d_fire) % (n_fire - d_fire).max(1)) + d_fire
                     } as u16;
+                    let blow_val = b.blow;
+                    if blow_val != 0 {
+                        let blow = if blow_val > 0 {
+                            self.world.rng.random_long(0, blow_val)
+                        } else {
+                            self.world.rng.random_long(blow_val, 0)
+                        };
+                        for e in &mut b.enemies {
+                            if e.hp > 0 {
+                                e.x += blow;
+                                e.y += blow / 2;
+                            }
+                        }
+                    }
                     b.fire = Some(FireAnim {
                         fire_id: sub_fire_id.max(0) as u16,
                         frame: fire_frame,
@@ -863,6 +877,20 @@ impl Game {
                 let frame = (stage - 1) as u16;
                 let fire_id = self.resolve_fire_effect_id(&m);
                 let b = self.battle.as_mut().unwrap();
+                let blow_val = b.blow;
+                if blow_val != 0 {
+                    let blow = if blow_val > 0 {
+                        self.world.rng.random_long(0, blow_val)
+                    } else {
+                        self.world.rng.random_long(blow_val, 0)
+                    };
+                    for e in &mut b.enemies {
+                        if e.hp > 0 {
+                            e.x += blow;
+                            e.y += blow / 2;
+                        }
+                    }
+                }
                 if stage >= 6 {
                     b.heroes[h].pose = HeroPose::CastRelease;
                     b.heroes[h].pose_ticks = 14;
@@ -1074,6 +1102,7 @@ impl Game {
                 // SDLPAL `fight.c:4328-4329`: Magic +RandomLong(2, 3), MagicPower +1.
                 let magic_inc = self.world.rng.random_long(2, 3) as u32;
                 if let Some(b) = self.battle.as_mut() {
+                    b.blow = 0;
                     b.add_hidden_exp_count(role, 1, magic_inc);
                     b.add_hidden_exp_count(role, 3, 1);
                 }

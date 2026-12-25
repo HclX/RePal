@@ -303,6 +303,8 @@ pub struct BattleCtx {
     /// Transient battle screen-shake ticks & intensity (purely visual).
     pub shake_ticks: u16,
     pub shake_level: u8,
+    /// Visual wind knockback parameter set by opcode `0x006B` (`g_Battle.iBlow`).
+    pub blow: i32,
     enemy_fire_ticks: u16,
     field_elem: [i32; 5],
     phase: Phase,
@@ -365,6 +367,7 @@ impl Default for BattleCtx {
             dim_bg: false,
             shake_ticks: 0,
             shake_level: 0,
+            blow: 0,
             enemy_fire_ticks: 0,
             field_elem: [0; 5],
             phase: Phase::RoundStart,
