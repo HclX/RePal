@@ -927,10 +927,18 @@ impl Game {
             }
             15 => {
                 let b = self.battle.as_mut().unwrap();
-                b.fire = None;
+                if m.magic_type == 9 {
+                    if let Some(f) = b.fire.as_mut() {
+                        f.fire_id = 0xFFFF;
+                    }
+                } else {
+                    b.fire = None;
+                    b.bg_color_shift = 0;
+                }
                 b.dim_bg = false;
-                b.bg_color_shift = 0;
                 if self.world.roles[role].hp <= 0 {
+                    b.fire = None;
+                    b.bg_color_shift = 0;
                     return None;
                 }
                 if !m.target_enemy {
@@ -1114,8 +1122,15 @@ impl Game {
                     // `PAL_BattleDelay(1, 0, FALSE)` (40 ms) + `PAL_BattleFadeScene()` (1152 ms)
                     // to fade out the summoned god after its sub-effect finishes.
                     self.sleep_ms(1192);
-                } else {
-                    self.sleep_ms(300);
+                    return Some(101);
+                }
+                self.sleep_ms(300);
+                None
+            }
+            101 => {
+                if let Some(b) = self.battle.as_mut() {
+                    b.fire = None;
+                    b.bg_color_shift = 0;
                 }
                 None
             }
