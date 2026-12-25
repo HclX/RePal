@@ -784,7 +784,15 @@ impl Game {
                         is_summon: true,
                         summon_sprite,
                     });
-                    self.sleep_ms(45);
+                    let sub_speed = self
+                        .data
+                        .magics
+                        .values()
+                        .find(|s| s.magic_data_idx == m.fire_effect_id && s.obj_id != m.obj_id)
+                        .map(|s| s.speed)
+                        .unwrap_or(m.speed);
+                    let off_ms = ((sub_speed.max(0) + 5) * 10).max(40) as u32;
+                    self.sleep_ms(off_ms);
                     return Some(if stage >= 14 { 15 } else { stage + 1 });
                 }
                 let frame = (stage - 1) as u16;
@@ -815,7 +823,9 @@ impl Game {
                     is_summon: false,
                     summon_sprite,
                 });
-                self.sleep_ms(45);
+                // Authentic SDLPAL `fight.c:2729-2730`: `(wSpeed + 5) * 10 ms` per frame.
+                let off_ms = ((m.speed.max(0) + 5) * 10).max(40) as u32;
+                self.sleep_ms(off_ms);
                 Some(stage + 1)
             }
             15 => {
