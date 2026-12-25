@@ -421,6 +421,10 @@ impl Game {
         if all_enemies_dead {
             b.outcome = Some(BattleOutcome::Victory);
             self.set_phase(Phase::Rewards);
+            // Authentic SDLPAL `fight.c:889-894` -> `battle.c:636-641`:
+            // `PAL_BattleFadeScene()` (`12 * 6 * 16 = 1152 ms`) runs after enemy death
+            // before `PAL_BattleWon()` adds EXP/cash and opens the victory box.
+            self.sleep_ms(1152);
         } else if all_heroes_dead {
             b.outcome = Some(BattleOutcome::Defeat);
             self.set_phase(Phase::Finish);
@@ -527,6 +531,9 @@ impl Game {
                 if b.all_enemies_dead() {
                     self.battle.as_mut().unwrap().outcome = Some(BattleOutcome::Victory);
                     self.set_phase(Phase::Rewards);
+                    // Authentic SDLPAL `fight.c:889-894` -> `battle.c:636-641`:
+                    // wait for `PAL_BattleFadeScene()` before `PAL_BattleWon()`.
+                    self.sleep_ms(1152);
                     return None;
                 }
                 // Authentic SDLPAL (`fight.c:1129-1152`): battle is Lost whenever all party
