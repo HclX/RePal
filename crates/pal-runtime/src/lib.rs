@@ -886,7 +886,13 @@ impl PalRuntime {
                     self.toast_ticks = 0;
                     if self.ui.classic_strict {
                         // SDLPAL `battle.c:695`: `PAL_BattleMakeScene()` runs once before the intro delay.
-                        if self.world.screen_wave > 0 && self.world.screen_wave < 256 {
+                        // Read `g.world.screen_wave` directly since `route_cmds()` runs before `flush_projection()`.
+                        let sw = self
+                            .game
+                            .as_ref()
+                            .map(|g| g.world.screen_wave)
+                            .unwrap_or(self.world.screen_wave as i32);
+                        if sw > 0 && sw < 256 {
                             self.wave_phase_ticks += 1;
                             self.wave_menu_sub_ticks = 0;
                         }
