@@ -107,8 +107,16 @@ impl Game {
     }
 
     fn reset_party_frames(&mut self) {
-        for m in &mut self.world.party {
+        let follower_dir = self.world.trail.get(2).map(|t| t.2);
+        for (i, m) in self.world.party.iter_mut().enumerate() {
             m.frame = 0;
+            // Authentic SDLPAL `PAL_UpdatePartyGestures(FALSE)` (`scene.c:763-771`):
+            // standing followers take their facing direction from `rgTrail[2].wDirection`.
+            if i > 0 {
+                if let Some(d) = follower_dir {
+                    m.dir = d;
+                }
+            }
         }
         // Authentic SDLPAL `PAL_UpdatePartyGestures(FALSE)` (`scene.c:779-780`):
         // flip bit 1 so the next walk alternates which foot leads off.
