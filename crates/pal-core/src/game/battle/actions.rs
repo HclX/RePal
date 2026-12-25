@@ -806,8 +806,9 @@ impl Game {
                             summon_sprite,
                         });
                         let ms = if s_step == 1 {
-                            // Authentic SDLPAL `fight.c:3152`: `PAL_BattleFadeScene()` (`12 * 40 = 480 ms`).
-                            480
+                            // Authentic SDLPAL `fight.c:3152` -> `battle.c:636-641`:
+                            // `PAL_BattleFadeScene()` (`12 * 6 * 16 = 1152 ms`).
+                            1152
                         } else {
                             ((m.speed.max(0) + 5) * 10).max(40) as u32
                         };
