@@ -608,11 +608,17 @@ impl Game {
                 if *cd > 0 && (!consume || { *cd -= 1; *cd > 0 }) {
                     false
                 } else {
+                    let already_at_goal = {
+                        let lead = self.world.leader();
+                        lead.x == *gx && lead.y == *gy
+                    };
                     let finished = self.walk_party_iteration(*gx, *gy, *speed, *ride, guard);
-                    // Authentic SDLPAL `PAL_PartyWalkTo` & `PAL_PartyRideEventObject` both call
-                    // `PAL_GameUpdate(FALSE)` once per `FRAME_TIME` (100 ms) step so companion
-                    // auto-scripts (e.g. Zhang Sige rowing alongside the boat) animate in lockstep.
-                    self.tick_auto_scripts();
+                    if !already_at_goal {
+                        // Authentic SDLPAL `PAL_PartyWalkTo` & `PAL_PartyRideEventObject` call
+                        // `PAL_GameUpdate(FALSE)` once per `FRAME_TIME` (100 ms) step inside the
+                        // `while (xOffset != 0 || yOffset != 0)` loop; skip for zero-distance walks.
+                        self.tick_auto_scripts();
+                    }
                     if !finished {
                         *cd = *interval;
                     }
