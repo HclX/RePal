@@ -291,8 +291,10 @@ impl Game {
                 }
                 let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
                 if self.world.view.fade_alpha < 0.1 {
-                    let speed = ins.arg_or(0, 1).clamp(0, 8) as u32;
-                    let ticks_per_step = (speed + 1).clamp(1, 5);
+                    // SDLPAL `VIDEO_FadeScreen` (`video.c:1572-1586`): 12 * 6 * (wSpeed + 1) * 10 ms
+                    // = 3 * (wSpeed + 1) ticks (at 20 ms/tick) per 1/12 alpha step.
+                    let speed = ins.arg_or(0, 0).clamp(0, 8) as u32;
+                    let ticks_per_step = ((speed + 1) * 3).clamp(1, 30);
                     q.push_back(Tl::CrossfadeStart);
                     for i in 1..=12 {
                         let alpha = (12 - i) as f32 / 12.0;
