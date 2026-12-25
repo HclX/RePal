@@ -183,6 +183,8 @@ pub struct Game {
     cmds: Vec<HostCmd>,
     pub vmc: VmContext,
     pub battle: Option<BattleCtx>,
+    /// When true, skip RePal's surgical `MAP.MKF` wall-hole patches for exact 1995 DOS / SDLPAL parity.
+    pub classic_strict: bool,
     pub tick_count: u64,
     pub in_title: bool,
     pub menu_open: bool,
@@ -245,6 +247,7 @@ impl Game {
             cmds: Vec::new(),
             vmc: VmContext::default(),
             battle: None,
+            classic_strict: false,
             tick_count: 0,
             in_title: true,
             menu_open: false,
@@ -510,7 +513,9 @@ impl Game {
         let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
         match CollisionGrid::from_raw_map64k(raw_map) {
             Some(mut g) => {
-                Self::apply_known_map_wall_patches(map_id, &mut g);
+                if !self.classic_strict {
+                    Self::apply_known_map_wall_patches(map_id, &mut g);
+                }
                 self.base_grid = g.clone();
                 self.grid = g;
                 true
@@ -530,7 +535,9 @@ impl Game {
         let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
         match CollisionGrid::from_raw_map64k_with_visuals(raw_map, frame0_is_void, opaque_frames) {
             Some(mut g) => {
-                Self::apply_known_map_wall_patches(map_id, &mut g);
+                if !self.classic_strict {
+                    Self::apply_known_map_wall_patches(map_id, &mut g);
+                }
                 self.base_grid = g.clone();
                 self.grid = g;
                 true

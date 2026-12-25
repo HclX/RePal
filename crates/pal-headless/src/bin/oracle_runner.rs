@@ -109,6 +109,35 @@ fn parse_script(path: &Path) -> Result<OracleScript, String> {
     Ok(s)
 }
 
+fn apply_classic_strict_collision(app: &mut pal_headless::HeadlessApp, classic_strict: bool) {
+    if !classic_strict {
+        return;
+    }
+    let map_id = if let Some(g) = app.rt.game.as_mut() {
+        g.classic_strict = true;
+        g.world.current_scene().map(|s| s.map_id)
+    } else {
+        None
+    };
+    if let Some(mid) = map_id {
+        let key = format!("maps/map_{mid:03}.bin");
+        if let Ok(bytes) = app.vfs.read_bytes(&key) {
+            if let Some(g) = app.rt.game.as_mut() {
+                if let Some(vf) = g.gop_visual_flags.get(&mid).cloned() {
+                    let _ = g.set_map_collision_with_visuals(
+                        &bytes,
+                        vf.frame0_is_void,
+                        &vf.opaque_frames,
+                    );
+                } else {
+                    let _ = g.set_map_collision(&bytes);
+                }
+                g.sync_scene_obstacles();
+            }
+        }
+    }
+}
+
 fn handle_press_key(
     app: &mut pal_headless::HeadlessApp,
     uk: UiKey,
@@ -123,6 +152,8 @@ fn handle_press_key(
                 if let Some(g) = app.rt.game.as_mut() {
                     g.world.rng = pal_core::rng::GameRng::new(seed);
                 }
+                let cs = app.rt.ui.classic_strict;
+                apply_classic_strict_collision(app, cs);
                 app.rt.ui.view = pal_ui::UiView::None;
             }
         }
@@ -446,6 +477,7 @@ fn main() {
         if let Some(g) = app.rt.game.as_mut() {
             g.world.rng = pal_core::rng::GameRng::new(script.seed);
         }
+        apply_classic_strict_collision(&mut app, classic_strict);
         pal_runtime::disk::refresh_save_slots_from_vfs(&base, &mut app.vfs, &mut app.rt);
         for (i, slot) in app.rt.ui.save_slots.iter_mut().enumerate() {
             slot.exists = base.join(format!("{}.rpg", i + 1)).is_file();
