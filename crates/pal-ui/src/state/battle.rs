@@ -24,17 +24,13 @@ impl UiState {
             if battle.as_ref().is_some_and(|b| {
                 b.active_effect.is_some()
                     || b.heroes.iter().any(|h| h.color_shift > 0 || h.flash)
-                    || (self.classic_strict && !b.prompting)
+                    || !b.prompting
             }) {
                 return UiAction::None;
             }
             // Authentic SDLPAL `uibattle.c:930-934` -> `uigame.c:1090`: `PAL_PlayerStatus()`
             // always opens on party slot 0 (`iCurrent = 0`), regardless of active battle hero.
-            self.active_role_idx = if self.classic_strict {
-                0
-            } else {
-                hero_idx.min(state.party.len().saturating_sub(1))
-            };
+            self.active_role_idx = 0;
             self.status_from_battle = true;
             self.status_return_phase = phase;
             self.view = UiView::StatusFbp000;
@@ -75,7 +71,7 @@ impl UiState {
                                 .or_else(|| b.enemies.iter().position(|e| e.alive));
                             if let Some(idx) = target {
                                 self.battle_enemy_cursor = idx;
-                                if self.classic_strict && alive_count <= 1 {
+                                if alive_count <= 1 {
                                     // Authentic SDLPAL `uibattle.c:1463`: skip target prompt
                                     // when only 1 enemy remains; commit attack immediately.
                                     self.battle_memory[role_id].cmd_cursor = 0;
@@ -122,7 +118,7 @@ impl UiState {
                                     .or_else(|| b.enemies.iter().position(|e| e.alive));
                                 if let Some(idx) = target {
                                     self.battle_enemy_cursor = idx;
-                                    if self.classic_strict && alive_count <= 1 {
+                                    if alive_count <= 1 {
                                         // Authentic SDLPAL `uibattle.c:1120-1140`: skip target
                                         // prompt for single-enemy Coop magic; commit immediately.
                                         self.battle_memory[role_id].cmd_cursor = 2;
@@ -139,7 +135,7 @@ impl UiState {
                         UiAction::None
                     }
                     _ => {
-                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
+                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % 5;
                         self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
                         UiAction::None
                     }
@@ -186,7 +182,7 @@ impl UiState {
                         2 if state.party.len() > 1 && alive_heroes > 1 => {
                             UiAction::BattleCoop { enemy_idx: target }
                         }
-                        3 if mem.misc_cursor == 0
+                        3 if mem.misc_cursor == 1
                             && mem.last_item_id > 0
                             && state.inventory.get(&mem.last_item_id).copied().unwrap_or(0) > 0 =>
                         {
@@ -203,26 +199,26 @@ impl UiState {
                                 }
                             }
                         }
-                        3 if mem.misc_cursor == 1 => UiAction::BattleDefend,
+                        3 if mem.misc_cursor == 2 => UiAction::BattleDefend,
                         _ => UiAction::BattleAttack { enemy_idx: target },
                     }
                 }
                 UiKey::BattleAuto => {
                     // Authentic SDLPAL 'A' key: Auto-battle (围攻, #274)
                     self.battle_memory[role_id].cmd_cursor = 3;
-                    self.battle_memory[role_id].misc_cursor = 2;
+                    self.battle_memory[role_id].misc_cursor = 0;
                     UiAction::BattleAuto
                 }
                 UiKey::BattleDefend => {
                     // Authentic SDLPAL 'D' key: Defend (防御, #274)
                     self.battle_memory[role_id].cmd_cursor = 3;
-                    self.battle_memory[role_id].misc_cursor = 1;
+                    self.battle_memory[role_id].misc_cursor = 2;
                     UiAction::BattleDefend
                 }
                 UiKey::BattleUseItem => {
                     // Authentic SDLPAL 'E' key: open battle Use Item picker (#274)
                     self.battle_item_filter = BattleItemFilter::UseOnly;
-                    if self.classic_strict && !self.lang.is_en() {
+                    if !self.lang.is_en() {
                         let n = state.inventory.values().filter(|&&q| q > 0).count();
                         if n > 0 && self.grid_cursor >= n {
                             self.grid_cursor = n - 1;
@@ -238,7 +234,7 @@ impl UiState {
                 UiKey::BattleThrowItem => {
                     // Authentic SDLPAL 'W' key: open battle Throw Item picker (#274)
                     self.battle_item_filter = BattleItemFilter::ThrowOnly;
-                    if self.classic_strict && !self.lang.is_en() {
+                    if !self.lang.is_en() {
                         let n = state.inventory.values().filter(|&&q| q > 0).count();
                         if n > 0 && self.grid_cursor >= n {
                             self.grid_cursor = n - 1;
@@ -328,34 +324,24 @@ impl UiState {
                         .unwrap_or(0);
                     if hero_idx > first_active_hero {
                         UiAction::BattleCancelAuto
-                    } else if self.classic_strict {
+                    } else {
                         // Authentic SDLPAL `uibattle.c:606,1225-1275`: `kKeyMenu` on the first
                         // active hero sets `kBattleUIWait`, and `PAL_BattleUIPlayerReady()`
                         // re-initializes `wSelectedAction = 0`.
                         self.battle_cmd_cursor = 0;
                         UiAction::None
-                    } else {
-                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
-                        self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
-                        UiAction::None
                     }
                 }
                 UiKey::MenuToggle => {
-                    if self.classic_strict {
-                        // Authentic SDLPAL `uibattle.c:606,1225-1275`: `kKeyMenu` (Alt/Esc) on the
-                        // command wheel resets via `kBattleUIWait` -> `PAL_BattleUIPlayerReady()`.
-                        self.battle_cmd_cursor = 0;
-                        UiAction::None
-                    } else {
-                        self.battle_misc_cursor = self.battle_memory[role_id].misc_cursor % if self.classic_strict { 5 } else { 4 };
-                        self.view = UiView::BattleHud(BattleSubPhase::MiscMenu);
-                        UiAction::None
-                    }
+                    // Authentic SDLPAL `uibattle.c:606,1225-1275`: `kKeyMenu` (Alt/Esc) on the
+                    // command wheel resets via `kBattleUIWait` -> `PAL_BattleUIPlayerReady()`.
+                    self.battle_cmd_cursor = 0;
+                    UiAction::None
                 }
                 _ => UiAction::None,
             },
             BattleSubPhase::MiscMenu => {
-                let n_misc = if self.classic_strict { 5 } else { 4 };
+                let n_misc = 5;
                 match key {
                     UiKey::Up | UiKey::Left => {
                         self.battle_misc_cursor = (self.battle_misc_cursor + n_misc - 1) % n_misc;
@@ -369,81 +355,45 @@ impl UiState {
                         self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
-                    UiKey::Confirm => {
-                        if self.classic_strict {
-                            match self.battle_misc_cursor {
-                                0 => {
-                                    self.battle_memory[role_id].cmd_cursor = 3;
-                                    self.battle_memory[role_id].misc_cursor = 0;
-                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                                    UiAction::BattleAuto
-                                }
-                                1 => {
-                                    self.battle_memory[role_id].misc_cursor = 1;
-                                    self.battle_item_filter = BattleItemFilter::All;
-                                    let items = self.battle_usable_items(state);
-                                    let last_iid = self.battle_memory[role_id].last_item_id;
-                                    self.grid_cursor = items
-                                        .iter()
-                                        .position(|&(id, _)| id == last_iid)
-                                        .unwrap_or(0);
-                                    self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
-                                    UiAction::None
-                                }
-                                2 => {
-                                    self.battle_memory[role_id].cmd_cursor = 3;
-                                    self.battle_memory[role_id].misc_cursor = 2;
-                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                                    UiAction::BattleDefend
-                                }
-                                3 => {
-                                    self.battle_memory[role_id].cmd_cursor = 3;
-                                    self.battle_memory[role_id].misc_cursor = 3;
-                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                                    UiAction::BattleFlee
-                                }
-                                _ => {
-                                    self.battle_memory[role_id].misc_cursor = 4;
-                                    self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
-                                    self.status_from_battle = true;
-                                    self.view = UiView::StatusFbp000;
-                                    UiAction::None
-                                }
-                            }
-                        } else {
-                            match self.battle_misc_cursor {
-                                0 => {
-                                    self.battle_item_filter = BattleItemFilter::All;
-                                    let items = self.battle_usable_items(state);
-                                    let last_iid = self.battle_memory[role_id].last_item_id;
-                                    self.grid_cursor = items
-                                        .iter()
-                                        .position(|&(id, _)| id == last_iid)
-                                        .unwrap_or(0);
-                                    self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
-                                    UiAction::None
-                                }
-                                1 => {
-                                    self.battle_memory[role_id].cmd_cursor = 3;
-                                    self.battle_memory[role_id].misc_cursor = 1;
-                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                                    UiAction::BattleDefend
-                                }
-                                2 => {
-                                    self.battle_memory[role_id].cmd_cursor = 3;
-                                    self.battle_memory[role_id].misc_cursor = 2;
-                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                                    UiAction::BattleAuto
-                                }
-                                _ => {
-                                    self.battle_memory[role_id].cmd_cursor = 3;
-                                    self.battle_memory[role_id].misc_cursor = 3;
-                                    self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
-                                    UiAction::BattleFlee
-                                }
-                            }
+                    UiKey::Confirm => match self.battle_misc_cursor {
+                        0 => {
+                            self.battle_memory[role_id].cmd_cursor = 3;
+                            self.battle_memory[role_id].misc_cursor = 0;
+                            self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                            UiAction::BattleAuto
                         }
-                    }
+                        1 => {
+                            self.battle_memory[role_id].misc_cursor = 1;
+                            self.battle_item_filter = BattleItemFilter::All;
+                            let items = self.battle_usable_items(state);
+                            let last_iid = self.battle_memory[role_id].last_item_id;
+                            self.grid_cursor = items
+                                .iter()
+                                .position(|&(id, _)| id == last_iid)
+                                .unwrap_or(0);
+                            self.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+                            UiAction::None
+                        }
+                        2 => {
+                            self.battle_memory[role_id].cmd_cursor = 3;
+                            self.battle_memory[role_id].misc_cursor = 2;
+                            self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                            UiAction::BattleDefend
+                        }
+                        3 => {
+                            self.battle_memory[role_id].cmd_cursor = 3;
+                            self.battle_memory[role_id].misc_cursor = 3;
+                            self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                            UiAction::BattleFlee
+                        }
+                        _ => {
+                            self.battle_memory[role_id].misc_cursor = 4;
+                            self.active_role_idx = hero_idx.min(state.party.len().saturating_sub(1));
+                            self.status_from_battle = true;
+                            self.view = UiView::StatusFbp000;
+                            UiAction::None
+                        }
+                    },
                     _ => UiAction::None,
                 }
             }
@@ -504,7 +454,7 @@ impl UiState {
                 }
             }
             BattleSubPhase::SelectMagic => {
-                let classic_3col = self.classic_strict && !self.lang.is_en();
+                let classic_3col = !self.lang.is_en();
                 let mut magics: Vec<u16> = state
                     .roles
                     .get(role_id)
@@ -688,11 +638,7 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
-                        self.view = UiView::BattleHud(if self.classic_strict {
-                            BattleSubPhase::CommandWheel
-                        } else {
-                            BattleSubPhase::SelectMagic
-                        });
+                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -735,11 +681,7 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
-                        self.view = UiView::BattleHud(if self.classic_strict {
-                            BattleSubPhase::CommandWheel
-                        } else {
-                            BattleSubPhase::SelectMagic
-                        });
+                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -757,7 +699,7 @@ impl UiState {
                 }
             }
             BattleSubPhase::SelectItem => {
-                let classic_grid = self.classic_strict && !self.lang.is_en();
+                let classic_grid = !self.lang.is_en();
                 let cols = if classic_grid { 3usize } else { 2usize };
                 let page_stride = if classic_grid { 21usize } else { 14usize };
                 let items = self.battle_usable_items(state);
@@ -823,7 +765,7 @@ impl UiState {
                     UiKey::Confirm => {
                         if let Some(&(item_id, _)) = items.get(self.grid_cursor) {
                             self.battle_memory[role_id].cmd_cursor = 3;
-                            self.battle_memory[role_id].misc_cursor = 0;
+                            self.battle_memory[role_id].misc_cursor = 1;
                             self.battle_memory[role_id].last_item_id = item_id;
                             let usable = self.catalog.item_usable.get(&item_id).copied();
                             let throwable = self.catalog.item_throwable.get(&item_id).copied();
@@ -943,11 +885,7 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_enemy = None;
                         }
-                        self.view = UiView::BattleHud(if self.classic_strict {
-                            BattleSubPhase::CommandWheel
-                        } else {
-                            BattleSubPhase::SelectItem
-                        });
+                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -998,11 +936,7 @@ impl UiState {
                         if let Some(b) = battle.as_deref_mut() {
                             b.selected_ally = None;
                         }
-                        self.view = UiView::BattleHud(if self.classic_strict {
-                            BattleSubPhase::CommandWheel
-                        } else {
-                            BattleSubPhase::SelectItem
-                        });
+                        self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
                     UiKey::Confirm => {

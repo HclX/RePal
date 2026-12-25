@@ -194,24 +194,28 @@ pub(super) fn draw_dialog(
             let ty = by + 10;
             fonts.draw_text(fb, tx, ty, &stripped, 16, Color::BLACK);
         } else {
+            let stripped: String = trimmed_all
+                .chars()
+                .filter(|&c| c != '『' && c != '』')
+                .collect();
             let est_px = if ui.lang.is_en() {
-                (trimmed_all.chars().count() as i32) * 6 + 18
+                (stripped.chars().count() as i32) * 6 + 18
             } else {
-                (trimmed_all.chars().count() as i32) * 11 + 20
+                (stripped.chars().count() as i32) * 11 + 20
             };
             let n_len = ((est_px + 15) / 16).clamp(4, 17);
             let box_w = 16 + n_len * 16;
             let bx = (320 - box_w) / 2;
             let by = 84;
-            let (_, bh) = draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
+            let (_, bh) = draw_pal_single_line_box_with_shadow(fb, cache, bx, by, n_len, 0, s, hd);
             fonts.draw_text_centered(
                 fb,
                 (bx + box_w / 2) * s,
                 (by + 11) * s,
-                trimmed_all,
+                &stripped,
                 (10 * s) as u16,
-                Color::GOLD_HI,
-                Some(Color::BLACK),
+                Color::BLACK,
+                None,
             );
             let _ = bh;
         }
@@ -496,8 +500,7 @@ fn draw_borderless_dialog_pane(
         } else {
             Color::PAPER_TEXT
         };
-        if classic_wor16
-            && !is_system_notice_text(trimmed, is_unnamed)
+        if !is_system_notice_text(trimmed, is_unnamed)
             && line.contains('『')
             && line.contains('』')
         {
@@ -506,12 +509,13 @@ fn draw_borderless_dialog_pane(
             let yellow = Color([252, 220, 132, 255]);
             let mut in_hl = false;
             let mut seg = String::new();
-            let mut cx = body_x;
+            let mut cx = body_x * s;
+            let dy = cur_y * s;
             for ch in line.chars() {
                 if ch == '『' {
                     if !seg.is_empty() {
                         let col = if in_hl { yellow } else { line_color };
-                        fonts.draw_text_outlined(fb, cx, cur_y, &seg, font_px, col, Color::BLACK);
+                        fonts.draw_text_outlined(fb, cx, dy, &seg, font_px, col, Color::BLACK);
                         cx += fonts.measure_text(&seg, font_px);
                         seg.clear();
                     }
@@ -519,7 +523,7 @@ fn draw_borderless_dialog_pane(
                 } else if ch == '』' {
                     if !seg.is_empty() {
                         let col = if in_hl { yellow } else { line_color };
-                        fonts.draw_text_outlined(fb, cx, cur_y, &seg, font_px, col, Color::BLACK);
+                        fonts.draw_text_outlined(fb, cx, dy, &seg, font_px, col, Color::BLACK);
                         cx += fonts.measure_text(&seg, font_px);
                         seg.clear();
                     }
@@ -530,10 +534,10 @@ fn draw_borderless_dialog_pane(
             }
             if !seg.is_empty() {
                 let col = if in_hl { yellow } else { line_color };
-                fonts.draw_text_outlined(fb, cx, cur_y, &seg, font_px, col, Color::BLACK);
+                fonts.draw_text_outlined(fb, cx, dy, &seg, font_px, col, Color::BLACK);
                 cx += fonts.measure_text(&seg, font_px);
             }
-            last_line_end = (cx + 3, cur_y + 1);
+            last_line_end = (cx / s.max(1) + 3, cur_y + 1);
             cur_y += line_h;
             continue;
         }

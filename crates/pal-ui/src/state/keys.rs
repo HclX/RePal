@@ -178,7 +178,7 @@ impl UiState {
             UiView::Dialog => {
                 // Authentic SDLPAL `text.c:1602-1608`: `kKeySearch | kKeyMenu` while typing skips
                 // to the full page after the current `UTIL_Delay(delay_ms)` slice finishes.
-                if self.classic_strict && self.dialog.classic_typewriter_chars.is_some() {
+                if self.dialog.classic_typewriter_chars.is_some() {
                     if matches!(key, UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle) {
                         self.dialog.classic_skip_pending = true;
                     }
@@ -187,15 +187,11 @@ impl UiState {
                 // Multi-page dialogue pagination: advance through pages before showing choices or dismissing.
                 // Authentic SDLPAL `text.c:1433`: `PAL_DialogWaitForKey` breaks on any keypress (`dwKeyPress != 0`).
                 if self.dialog.page + 1 < self.dialog.total_pages {
-                    if matches!(key, UiKey::Confirm | UiKey::Cancel) || self.classic_strict {
-                        self.dialog.page += 1;
-                        if self.classic_strict {
-                            self.dialog.classic_typewriter_chars = Some(1);
-                            self.dialog.classic_typewriter_ms = 16;
-                            self.dialog.classic_wait_phase = None;
-                            self.dialog.classic_skip_pending = false;
-                        }
-                    }
+                    self.dialog.page += 1;
+                    self.dialog.classic_typewriter_chars = Some(1);
+                    self.dialog.classic_typewriter_ms = 16;
+                    self.dialog.classic_wait_phase = None;
+                    self.dialog.classic_skip_pending = false;
                     return UiAction::None;
                 }
                 if !self.dialog.choices.is_empty() {
@@ -220,14 +216,10 @@ impl UiState {
                         }
                         _ => UiAction::None,
                     }
-                } else if matches!(key, UiKey::Confirm | UiKey::Cancel) || self.classic_strict {
-                    if self.classic_strict {
-                        self.snapshot_prev_dialog();
-                    }
+                } else {
+                    self.snapshot_prev_dialog();
                     self.view = UiView::None;
                     UiAction::DialogAdvance
-                } else {
-                    UiAction::None
                 }
             }
             UiView::RootMenu => {
@@ -266,12 +258,8 @@ impl UiState {
                     UiKey::Cancel | UiKey::MenuToggle => {
                         // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
                         // `goto out;` back to the field (only System returns to RootMenu).
-                        if self.opened_via_hotkey || self.classic_strict {
-                            self.opened_via_hotkey = false;
-                            self.view = UiView::None;
-                        } else {
-                            self.view = UiView::RootMenu;
-                        }
+                        self.opened_via_hotkey = false;
+                        self.view = UiView::None;
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -294,7 +282,7 @@ impl UiState {
             }
             UiView::StatusFbp000 => {
                 let n = state.party.len().max(1);
-                if self.classic_strict && !self.status_from_battle {
+                if !self.status_from_battle {
                     // Authentic SDLPAL `PAL_PlayerStatus` (`uigame.c:1010-1011, 1269-1285`):
                     // Up/Left at first member, Down/Right/Confirm at last member, or Menu/Cancel
                     // exits straight back to the field (`goto out;`).
@@ -432,39 +420,21 @@ impl UiState {
                 UiKey::Cancel | UiKey::MenuToggle => {
                     // Authentic SDLPAL `uigame.c:1021-1025`: `PAL_InventoryMenu(); goto out;`
                     // exits straight back to the field instead of returning to RootMenu.
-                    if self.opened_via_hotkey || self.classic_strict {
-                        self.opened_via_hotkey = false;
-                        self.view = UiView::None;
-                    } else {
-                        self.view = UiView::RootMenu;
-                    }
+                    self.opened_via_hotkey = false;
+                    self.view = UiView::None;
                     UiAction::None
                 }
                 UiKey::Confirm => {
-                    // Authentic SDLPAL `uigame.c:901-902`: Equip (0) is on top, Use (1) below.
-                    let is_use = if self.classic_strict {
-                        self.item_sub_cursor == 1
-                    } else {
-                        self.item_sub_cursor == 0
-                    };
-                    if is_use {
+                    // Authentic SDLPAL `uigame.c:901-913`: Equip (0) is on top and opens the
+                    // inventory grid in equip mode; Use (1) is below.
+                    if self.item_sub_cursor == 1 {
                         self.item_grid_equip_mode = false;
                         self.restore_field_item_cursor(state);
                         self.view = UiView::ItemGrid;
-                    } else if self.classic_strict {
-                        // Authentic SDLPAL `uigame.c:911-913`: `PAL_GameEquipItem()` opens
-                        // the inventory grid in equip mode (same as the field `W` hotkey),
-                        // NOT the Remake `EquipFbp001` paperdoll.
+                    } else {
                         self.item_grid_equip_mode = true;
                         self.restore_field_item_cursor(state);
                         self.view = UiView::ItemGrid;
-                    } else if state.party.len() > 1 {
-                        self.role_cursor = 0;
-                        self.view = UiView::RoleSelect(RoleSelectTarget::Equip);
-                    } else {
-                        self.active_role_idx = 0;
-                        self.equip_slot_cursor = 0;
-                        self.view = UiView::EquipFbp001;
                     }
                     UiAction::None
                 }
@@ -487,12 +457,8 @@ impl UiState {
                             self.field_item_memory = item_id;
                         }
                         self.item_grid_equip_mode = false;
-                        if self.opened_via_hotkey || self.classic_strict {
-                            self.opened_via_hotkey = false;
-                            self.view = UiView::None;
-                        } else {
-                            self.view = UiView::ItemSubmenu;
-                        }
+                        self.opened_via_hotkey = false;
+                        self.view = UiView::None;
                         UiAction::None
                     }
                     UiKey::Left => {
@@ -569,7 +535,7 @@ impl UiState {
                             let usable = self.catalog.item_usable.get(&item_id).copied().unwrap_or(false);
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
-                            if usable && consumable && !target_all && (self.classic_strict || state.party.len() > 1) {
+                            if usable && consumable && !target_all {
                                 let target_idx = self.active_role_idx.min(state.party.len() - 1);
                                 self.view = UiView::FieldItemTarget { item_id, target_idx };
                                 UiAction::None
@@ -632,12 +598,8 @@ impl UiState {
                 let page_jump = cols * 7;
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey || self.classic_strict {
-                            self.opened_via_hotkey = false;
-                            self.view = UiView::None;
-                        } else {
-                            self.view = UiView::RootMenu;
-                        }
+                        self.opened_via_hotkey = false;
+                        self.view = UiView::None;
                         UiAction::None
                     }
                     UiKey::Left => {
@@ -693,7 +655,6 @@ impl UiState {
                             let target_all = self.catalog.magic_target_all.get(&magic_id).copied().unwrap_or(false);
                             let mp_cost = self.catalog.magic_mp_cost.get(&magic_id).copied().unwrap_or(0);
                             if !target_all
-                                && (self.classic_strict || state.party.len() > 1)
                                 && state.roles[role_id].mp >= mp_cost
                             {
                                 // Default to lowest-HP% living party member (or active caster if all full HP).
@@ -1037,13 +998,10 @@ impl UiState {
                     UiKey::Cancel | UiKey::MenuToggle => {
                         self.view = match mode {
                             SaveSlotMode::LoadFromTitle => UiView::Title,
-                            _ if self.classic_strict => {
-                                // Authentic SDLPAL `uigame.c:582-612,1031`: returning from
-                                // `PAL_SaveSlotMenu()` inside `PAL_SystemMenu()` (even on cancel)
-                                // returns TRUE to `PAL_InGameMenu()` and closes straight to field.
-                                UiView::None
-                            }
-                            _ => UiView::SystemSubmenu,
+                            // Authentic SDLPAL `uigame.c:582-612,1031`: returning from
+                            // `PAL_SaveSlotMenu()` inside `PAL_SystemMenu()` (even on cancel)
+                            // returns TRUE to `PAL_InGameMenu()` and closes straight to field.
+                            _ => UiView::None,
                         };
                         UiAction::None
                     }

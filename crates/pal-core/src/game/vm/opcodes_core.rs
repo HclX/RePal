@@ -221,12 +221,7 @@ impl Game {
                 // the speaker prefix in M.MSG; infer from `portrait_id` (#120) or the preceding
                 // speaker in the same dialogue block (#123), except for `『...』` system notices.
                 if speaker.is_empty() && !is_bracket_notice {
-                    if d.portrait_id > 0 && !self.classic_strict {
-                        if let Some((hans, hant, en)) = portrait_default_speaker(d.portrait_id) {
-                            speaker = self.world.t3(hans, hant, en).to_string();
-                        }
-                    }
-                    if speaker.is_empty() && (!d.last_speaker.0.is_empty() || !d.last_speaker.1.is_empty()) {
+                    if !d.last_speaker.0.is_empty() || !d.last_speaker.1.is_empty() {
                         speaker = if self.world.lang.is_en() {
                             self.data
                                 .i18n_en

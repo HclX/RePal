@@ -294,7 +294,7 @@ pub(super) fn draw_item_grid_ex(
     in_battle: bool,
 ) {
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
-    let items: Vec<(u16, u16)> = if classic_wor16 && !state.inventory_order.is_empty() {
+    let items: Vec<(u16, u16)> = if !state.inventory_order.is_empty() {
         let mut out = Vec::with_capacity(state.inventory.len());
         for &id in &state.inventory_order {
             if let Some(&q) = state.inventory.get(&id) {
@@ -334,7 +334,7 @@ pub(super) fn draw_item_grid_ex(
         );
     } else {
         let cols = if ui.lang.is_en() { 2usize } else { 3usize };
-        let rows_per_page = if classic_wor16 && !ui.lang.is_en() { 7usize } else { 6usize };
+        let rows_per_page = if !ui.lang.is_en() { 7usize } else { 6usize };
         let per_page = cols * rows_per_page;
         let col_w = if ui.lang.is_en() { 146 } else if classic_wor16 { 100 } else { 99 };
         let font_px = if classic_wor16 && !ui.lang.is_en() {
@@ -354,7 +354,7 @@ pub(super) fn draw_item_grid_ex(
             let col = (slot % cols) as i32;
             let row = (slot / cols) as i32;
             let cx = if classic_wor16 { 15 + col * col_w } else { 14 + col * col_w };
-            let cy = if classic_wor16 { 12 + row * 18 } else { 13 + row * 19 };
+            let cy = if classic_wor16 { 12 + row * 18 } else { 10 + row * 17 };
             let sel = idx == ui.grid_cursor;
             let name = ui.catalog.item_name(item_id);
             let usable = if in_battle {
@@ -396,7 +396,7 @@ pub(super) fn draw_item_grid_ex(
                 Color::BLACK,
             );
             // SDLPAL `itemmenu.c:211`: only display amount when qty > 1.
-            if !classic_wor16 || qty > 1 {
+            if qty > 1 {
                 let ny = if classic_wor16 { cy + 5 } else { cy + 3 };
                 draw_pal_number(fb, cache, qty as u32, 2, cx + num_dx, ny, NumColor::Cyan, true, s, hd);
             }

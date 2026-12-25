@@ -2073,24 +2073,12 @@ fn render_battle_with_wave(
             Color::rgba(18, 22, 28, 255),
         );
     }
-    // Authentic SDLPAL `battle.c:59-85`: shift low palette nibble then wave only the FBP background.
-    if !hd && battle.bg_color_shift != 0 {
+    // Authentic SDLPAL `battle.c:59-85`: shift palette ramp (or HD RGB equivalent) then wave FBP background.
+    if battle.bg_color_shift != 0 {
         fb.apply_pal_color_shift(battle.bg_color_shift);
     }
     if let Some(w) = world {
         apply_wave_fx(fb, w, hd);
-    }
-
-    // Subtle dramatic backdrop dimming during spell casting in HD mode only
-    // (1995 DOS / SDLPAL Classic mode does not apply a flat dark veil over the battlefield).
-    if hd && battle.dim_bg {
-        fb.fill_rect(
-            0,
-            0,
-            fb.width as i32,
-            fb.height as i32,
-            Color::rgba(6, 8, 18, 108),
-        );
     }
 
     // Draw enemies Y-sorted by foot depth (`enemy.y` ascending, tie-broken by `-enemy.x` per
@@ -2140,7 +2128,7 @@ fn render_battle_with_wave(
         let dy = enemy.y * scale - fh * scale + sh_y;
         let target_flash =
             enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
-        if ((enemy.flash && enemy.alive) || target_flash) && !hd && fb.classic_palette.is_some() {
+        if (enemy.flash && enemy.alive) || target_flash {
             // Authentic SDLPAL `fight.c:2201,2206,3233,5237` / `uibattle.c:1508`:
             // enemy hit flash uses `PAL_RLEBlitWithColorShift(..., 6)`, target blink uses `7`.
             let shift = if enemy.flash { 6 } else { 7 };
@@ -2218,7 +2206,7 @@ fn render_battle_with_wave(
                 88,
             );
         }
-        if (hero.color_shift > 0 || hero.flash) && !hd && fb.classic_palette.is_some() {
+        if hero.color_shift > 0 || hero.flash {
             // Authentic SDLPAL `fight.c:3842,3943,4883,5080`: player hit flash uses `iColorShift = 6`.
             let shift = if hero.flash { 6 } else { hero.color_shift };
             blit_atlas_frame_pal_color_shift(

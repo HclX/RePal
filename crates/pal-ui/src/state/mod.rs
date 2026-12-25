@@ -564,7 +564,7 @@ impl UiState {
     /// Advance the `classic_strict` dialogue typewriter (`text.c:885,1600`, `iDelayTime * 8 = 24 ms/char`)
     /// and subsequent `0xF9..=0xFE` wait-cursor palette rotation (`text.c:1410-1425`).
     pub fn step_dialog_typewriter(&mut self, dt_ms: u32) -> bool {
-        if !self.classic_strict || self.view != UiView::Dialog {
+        if self.view != UiView::Dialog {
             return false;
         }
         let d = &mut self.dialog;
@@ -718,10 +718,10 @@ impl UiState {
             page: 0,
             total_pages: 1,
             pages: vec![clean],
-            classic_typewriter_chars: if self.classic_strict { Some(1) } else { None },
+            classic_typewriter_chars: Some(1),
             // SDLPAL `text.c:1595-1600`: char 1 draws immediately with `step_dialog_typewriter`
             // lagging one tick in `pal-runtime::tick`; seed 16 ms (2 × 8 ms) to match.
-            classic_typewriter_ms: if self.classic_strict { 16 } else { 0 },
+            classic_typewriter_ms: 16,
             classic_wait_phase: None,
             classic_delay_ms_override: None,
             classic_skip_pending: false,

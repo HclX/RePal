@@ -328,12 +328,11 @@ pub(super) fn draw_item_submenu(
     let n_cols = if ui.lang.is_en() { 2 } else { 1 };
     let (bw, _) = draw_pal_box(fb, cache, bx, by, 1, n_cols, 0, s, hd);
 
-    let item_sub_labels = if classic_wor16 {
+    let item_sub_labels = [
         // Authentic SDLPAL `uigame.c:901-902`: Equip on top, Use below.
-        [tr(ui, "裝備", "装备", "Equip"), tr(ui, "使用", "使用", "Use")]
-    } else {
-        [tr(ui, "使用", "使用", "Use"), tr(ui, "裝備", "装备", "Equip")]
-    };
+        tr(ui, "裝備", "装备", "Equip"),
+        tr(ui, "使用", "使用", "Use"),
+    ];
     for (i, label) in item_sub_labels.iter().enumerate() {
         let ry = by + 13 + (i as i32) * 18;
         let sel = ui.item_sub_cursor == i;

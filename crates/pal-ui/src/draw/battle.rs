@@ -212,7 +212,7 @@ pub(super) fn draw_battle_hud(
         } else {
             (hero.x - 4, (hero.y - 68).max(8))
         };
-        let arrow = if ui.classic_strict && !b.target_blink {
+        let arrow = if !b.target_blink {
             SPR_CURSOR_RED_DOWN
         } else {
             SPR_CURSOR_DOWN
@@ -281,55 +281,36 @@ pub(super) fn draw_battle_hud(
         BattleSubPhase::CommandWheel => {}
         BattleSubPhase::MiscMenu => {
             let n_cols = if ui.lang.is_en() { 3 } else { 1 };
-            let classic = ui.classic_strict;
             // Authentic SDLPAL `uibattle.c:368-376` (`#ifdef PAL_CLASSIC`):
             // 5 rows at `(2, 20)`: 圍攻 / 道具 / 防禦 / 逃跑 / 狀態.
-            let misc_labels: Vec<&str> = if classic {
-                vec![
-                    tr(ui, "圍攻", "围攻", "Auto"),
-                    tr(ui, "道具", "道具", "Item"),
-                    tr(ui, "防禦", "防御", "Defend"),
-                    tr(ui, "逃跑", "逃跑", "Flee"),
-                    tr(ui, "狀態", "状态", "Status"),
-                ]
+            let misc_labels = [
+                tr(ui, "圍攻", "围攻", "Auto"),
+                tr(ui, "道具", "道具", "Item"),
+                tr(ui, "防禦", "防御", "Defend"),
+                tr(ui, "逃跑", "逃跑", "Flee"),
+                tr(ui, "狀態", "状态", "Status"),
+            ];
+            let (bw, _) = draw_pal_box(fb, cache, 2, 20, 4, n_cols, 0, s, hd);
+            let sel_col = ui.classic_selected_color();
+            let unsel_col = Color::rgba(196, 184, 172, 255);
+            let font_px = if s == 1 && fonts.has_wor16_bitmap() {
+                16
             } else {
-                vec![
-                    tr(ui, "物品", "物品", "Item"),
-                    tr(ui, "防禦", "防御", "Defend"),
-                    tr(ui, "圍攻", "围攻", "Auto"),
-                    tr(ui, "逃跑", "逃跑", "Flee"),
-                ]
+                (11 * s) as u16
             };
-            let box_rows = if classic { 4 } else { 3 };
-            let (bw, _) = draw_pal_box(fb, cache, 2, 20, box_rows, n_cols, 0, s, hd);
-            let sel_col = if classic { ui.classic_selected_color() } else { Color::GOLD_HI };
-            let font_px = if classic { (16 * s) as u16 } else { (11 * s) as u16 };
             for (i, label) in misc_labels.iter().enumerate() {
-                let ry = (if classic { 32 } else { 33 }) + (i as i32) * 18;
+                let ry = 32 + (i as i32) * 18;
                 let sel = ui.battle_misc_cursor == i;
-                if classic {
-                    // SDLPAL `uibattle.c:371-375`: `PAL_XY(16, 32 + i * 18)`, `MENUITEM_COLOR = 0x4F`.
-                    let unsel_col = Color::rgba(196, 184, 172, 255);
-                    fonts.draw_text_outlined(
-                        fb,
-                        16 * s,
-                        ry * s,
-                        label,
-                        font_px,
-                        if sel { sel_col } else { unsel_col },
-                        Color::BLACK,
-                    );
-                } else {
-                    fonts.draw_text_centered(
-                        fb,
-                        (2 + bw / 2 - 4) * s,
-                        ry * s,
-                        label,
-                        font_px,
-                        if sel { sel_col } else { Color::PAPER_TEXT },
-                        Some(Color::BLACK),
-                    );
-                }
+                // SDLPAL `uibattle.c:371-375`: `PAL_XY(16, 32 + i * 18)`, `MENUITEM_COLOR = 0x4F`.
+                fonts.draw_text_outlined(
+                    fb,
+                    16 * s,
+                    ry * s,
+                    label,
+                    font_px,
+                    if sel { sel_col } else { unsel_col },
+                    Color::BLACK,
+                );
                 ui.hit_rects.push(HitRect {
                     x: 10,
                     y: ry - 2,
@@ -346,7 +327,7 @@ pub(super) fn draw_battle_hud(
             // Authentic SDLPAL `PAL_CLASSIC` (#119): target selection flashes the enemy sprite
             // directly (`target_blink`) with no top-center target banner box.
         }
-        BattleSubPhase::SelectAllyForMagic(id) | BattleSubPhase::SelectAllyForItem(id) => {
+        BattleSubPhase::SelectAllyForMagic(_id) | BattleSubPhase::SelectAllyForItem(_id) => {
             if let Some(sel_idx) = b.selected_ally {
                 if let Some(hero) = b.heroes.get(sel_idx) {
                     let arrow = if b.target_blink { SPR_CURSOR_YELLOW_UP } else { SPR_CURSOR_UP };
@@ -361,26 +342,6 @@ pub(super) fn draw_battle_hud(
                         s,
                         hd,
                     );
-                    if !ui.classic_strict {
-                        let skill_name = match phase {
-                            BattleSubPhase::SelectAllyForMagic(_) => ui.catalog.magic_name(id),
-                            _ => ui.catalog.item_name(id),
-                        };
-                        let label = format!("{} → {}", skill_name, hero.name);
-                        let n_len = ((label.chars().count() as i32 * 10 + 18) / 16).clamp(5, 15);
-                        let box_w = 16 + n_len * 16;
-                        let bx = (320 - box_w) / 2;
-                        draw_pal_single_line_box(fb, cache, bx, 6, n_len, s, hd);
-                        fonts.draw_text_centered(
-                            fb,
-                            160 * s,
-                            17 * s,
-                            &label,
-                            (10 * s) as u16,
-                            CONFIRMED_GREEN,
-                            Some(Color::BLACK),
-                        );
-                    }
                 }
             }
         }

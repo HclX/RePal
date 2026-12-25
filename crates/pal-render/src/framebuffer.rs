@@ -704,10 +704,6 @@ impl Framebuffer {
         dh: i32,
         color_shift: i32,
     ) {
-        let Some(pal) = self.classic_palette.as_deref() else {
-            self.blit_region_flash(src, src_w, src_h, sx, sy, sw, sh, dx, dy, dw, dh);
-            return;
-        };
         if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || src_w == 0 || src_h == 0 {
             return;
         }
@@ -720,6 +716,8 @@ impl Framebuffer {
         }
         let fb_w = self.width as usize;
         let sw_u = src_w as usize;
+        let pal_opt = self.classic_palette.as_deref();
+        let delta = color_shift * 14;
         for py in dst_y0..dst_y1 {
             let v = sy + ((py - dy) as i64 * sh as i64 / dh as i64) as i32;
             if v < 0 || v >= src_h as i32 {
@@ -736,21 +734,28 @@ impl Framebuffer {
                 if si + 3 >= src.len() || src[si + 3] < 64 {
                     continue;
                 }
-                let key = (((src[si] & 0xFC) as u32) << 16)
-                    | (((src[si + 1] & 0xFC) as u32) << 8)
-                    | ((src[si + 2] & 0xFC) as u32);
-                let out_rgb = if let Some(&idx) = pal.rgb_to_idx.get(&key) {
-                    let b = ((idx & 0x0F) as i32 + color_shift).clamp(0, 0x0F) as u8;
-                    let shifted = (b | (idx & 0xF0)) as usize;
-                    pal.colors[shifted]
-                } else {
-                    key
-                };
                 let di = (dst_row + px as usize) * 4;
-                self.pixels[di] = (out_rgb >> 16) as u8;
-                self.pixels[di + 1] = ((out_rgb >> 8) & 0xFF) as u8;
-                self.pixels[di + 2] = (out_rgb & 0xFF) as u8;
-                self.pixels[di + 3] = 255;
+                if let Some(pal) = pal_opt {
+                    let key = (((src[si] & 0xFC) as u32) << 16)
+                        | (((src[si + 1] & 0xFC) as u32) << 8)
+                        | ((src[si + 2] & 0xFC) as u32);
+                    let out_rgb = if let Some(&idx) = pal.rgb_to_idx.get(&key) {
+                        let b = ((idx & 0x0F) as i32 + color_shift).clamp(0, 0x0F) as u8;
+                        let shifted = (b | (idx & 0xF0)) as usize;
+                        pal.colors[shifted]
+                    } else {
+                        key
+                    };
+                    self.pixels[di] = (out_rgb >> 16) as u8;
+                    self.pixels[di + 1] = ((out_rgb >> 8) & 0xFF) as u8;
+                    self.pixels[di + 2] = (out_rgb & 0xFF) as u8;
+                    self.pixels[di + 3] = 255;
+                } else {
+                    self.pixels[di] = (src[si] as i32 + delta).clamp(0, 255) as u8;
+                    self.pixels[di + 1] = (src[si + 1] as i32 + delta).clamp(0, 255) as u8;
+                    self.pixels[di + 2] = (src[si + 2] as i32 + delta).clamp(0, 255) as u8;
+                    self.pixels[di + 3] = 255;
+                }
             }
         }
     }
@@ -762,6 +767,12 @@ impl Framebuffer {
             return;
         }
         let Some(pal) = self.classic_palette.as_deref() else {
+            let delta = color_shift * 14;
+            for px in self.pixels.chunks_exact_mut(4) {
+                px[0] = (px[0] as i32 + delta).clamp(0, 255) as u8;
+                px[1] = (px[1] as i32 + delta).clamp(0, 255) as u8;
+                px[2] = (px[2] as i32 + delta).clamp(0, 255) as u8;
+            }
             return;
         };
         for px in self.pixels.chunks_exact_mut(4) {
