@@ -727,7 +727,7 @@ impl Game {
                 if m.magic_type == 9 {
                     // Authentic SDLPAL `fight.c:3120-3128`: 10-frame player brighten (`400 ms`).
                     self.sleep_ms(400);
-                    return Some(1);
+                    return Some(20);
                 }
                 Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF {
                     1
@@ -735,11 +735,28 @@ impl Game {
                     15
                 })
             }
-            1..=14 => {
+            1..=14 | 20..=98 => {
                 let is_summon = m.magic_type == 9;
                 if is_summon {
                     // Authentic SDLPAL `fight.c:3140-3186`: play summon god sprite (`f[summon_effect+10]`)
-                    // first at `(wSpeed + 5) * 10 ms` per frame, then chain into `OffMagicAnim` (`fire_id`).
+                    // through all `n_frames - 1` frames at `(wSpeed + 5) * 10 ms` per frame, then
+                    // chain into `OffMagicAnim` (`sub_fire_id`).
+                    // Stages 20.. keep non-summon stage numbers (1..=14, 15, 17) completely unchanged.
+                    let s_step = stage.saturating_sub(19); // 1 = PAL_BattleFadeScene, 2.. = f_XXX frames
+                    let summon_n_frames: u8 = match m.summon_effect {
+                        0 => 4,  // 武神 f_010
+                        1 => 13, // 天劍 f_011
+                        2 => 2,  // 雪妖 f_012
+                        3 => 6,  // 山神 f_013
+                        4 => 2,  // 風神 f_014
+                        5 => 5,  // 酒神 f_015
+                        6 => 3,  // 雷神 f_016
+                        7 => 5,  // 劍神 f_017
+                        8 => 7,  // 火神 f_018
+                        _ => 5,
+                    };
+                    let last_summon_step = summon_n_frames.max(2);
+                    let fire_end_step = last_summon_step + 9;
                     let sub_fire_id = self.resolve_fire_effect_id(&m);
                     let summon_sprite = (m.summon_effect >= 0).then_some((m.summon_effect + 10) as u16);
                     let b = self.battle.as_mut().unwrap();
@@ -750,12 +767,12 @@ impl Game {
                         .map(|_| target)
                         .or_else(|| b.first_alive_enemy());
                     let (x, y) = t.map(|i| (b.enemies[i].x, b.enemies[i].y)).unwrap_or((110, 95));
-                    if stage <= 5 {
+                    if s_step <= last_summon_step {
                         b.heroes[h].pose = HeroPose::CastPrep;
                         b.heroes[h].pose_ticks = 14;
                         b.fire = Some(FireAnim {
                             fire_id: 0xFFFF,
-                            frame: (stage - 1) as u16,
+                            frame: (s_step - 1) as u16,
                             x: 160,
                             y: 100,
                             target_all: m.target_all,
@@ -763,7 +780,7 @@ impl Game {
                             is_summon: true,
                             summon_sprite,
                         });
-                        let ms = if stage == 1 {
+                        let ms = if s_step == 1 {
                             // Authentic SDLPAL `fight.c:3152`: `PAL_BattleFadeScene()` (`12 * 40 = 480 ms`).
                             480
                         } else {
@@ -776,7 +793,7 @@ impl Game {
                     b.heroes[h].pose_ticks = 14;
                     b.fire = Some(FireAnim {
                         fire_id: sub_fire_id.max(0) as u16,
-                        frame: (stage - 6) as u16,
+                        frame: (s_step - last_summon_step - 1) as u16,
                         x: if m.target_all { 160 } else { x },
                         y: if m.target_all { 100 } else { y },
                         target_all: m.target_all,
@@ -793,7 +810,7 @@ impl Game {
                         .unwrap_or(m.speed);
                     let off_ms = ((sub_speed.max(0) + 5) * 10).max(40) as u32;
                     self.sleep_ms(off_ms);
-                    return Some(if stage >= 14 { 15 } else { stage + 1 });
+                    return Some(if s_step >= fire_end_step { 15 } else { stage + 1 });
                 }
                 let frame = (stage - 1) as u16;
                 let fire_id = self.resolve_fire_effect_id(&m);
