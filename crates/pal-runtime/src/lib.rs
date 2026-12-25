@@ -68,6 +68,9 @@ pub struct PalRuntime {
     wave_phase_ticks: u64,
     /// Sub-frame 50 Hz tick accumulator for `PAL_MakeScene()` running at 10 Hz inside `ItemGrid` / `MagicGrid`.
     wave_menu_sub_ticks: u8,
+    /// True once exiting a blocking `ItemGrid`/`MagicGrid`/`StatusFbp000` modal snaps SDLPAL's
+    /// `dwTime` from its post-`PAL_FadeIn` `+10 ms` phase to an exact `100 ms` boundary.
+    wave_menu_phase_snapped: bool,
     /// Pending SDLPAL `PAL_CLASSIC` round-wide hotkey (`fight.c:1772-1800`: `F`/`R`/`Q`) to apply
     /// to all remaining heroes awaiting commands in the current round.
     classic_battle_round_key: Option<UiKey>,
@@ -124,6 +127,7 @@ impl PalRuntime {
             last_render_key: None,
             wave_phase_ticks: 0,
             wave_menu_sub_ticks: 0,
+            wave_menu_phase_snapped: false,
             classic_battle_round_key: None,
             last_battle_hud_key: None,
             ai_thought_scene_id: None,
@@ -584,6 +588,7 @@ impl PalRuntime {
                 // two `PAL_MakeScene()` calls advance `PAL_ApplyWave`'s static index by 2.
                 self.wave_phase_ticks += 2;
                 self.wave_menu_sub_ticks = 0;
+                self.wave_menu_phase_snapped = false;
             } else if self.world.battle.active
                 && self.battle_intro_ticks == 0
                 && !intro_just_ended
@@ -706,9 +711,27 @@ impl PalRuntime {
                 self.wave_phase_ticks += 2;
                 self.wave_menu_sub_ticks = 0;
             } else if navigated || exited_wave_menu || battle_status_edge {
-                self.wave_phase_ticks += 1;
+                // When SDLPAL's `dwTime` is snapped to an exact 100 ms boundary (after exiting
+                // `ItemGrid`/`MagicGrid`/`StatusFbp000`), exiting a wave menu at `sub_ticks >= 4`
+                // finishes `SDL_TICKS_PASSED` and runs one extra `PAL_MakeScene()` before returning.
+                let extra = if exited_wave_menu
+                    && self.wave_menu_sub_ticks >= 4
+                    && self.wave_menu_phase_snapped
+                {
+                    1
+                } else {
+                    0
+                };
+                self.wave_phase_ticks += 1 + extra;
                 self.wave_menu_sub_ticks = 0;
             }
+        }
+        if matches!(
+            prev_view,
+            UiView::ItemGrid | UiView::MagicGrid | UiView::StatusFbp000 | UiView::EquipFbp001
+        ) && matches!(self.ui.view, UiView::None)
+        {
+            self.wave_menu_phase_snapped = true;
         }
         // Authentic SDLPAL `uibattle.c:722-775,1171-1180`: `F` (`BattleForce`) selects magic via
         // `PAL_BattleUIPickAutoMagic(role, 60)` (skipping `cost_mp == 1`, checking `base_damage > 0`,
