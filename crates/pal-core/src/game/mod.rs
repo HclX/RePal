@@ -1134,22 +1134,34 @@ impl Game {
                     self.move_cd = MOVE_TICKS;
                 }
             }
-            if self.fg.is_none() {
+            if self.fg.is_none() && !self.vmc.just_finished_event {
                 self.vmc.from_search = false;
             }
             return;
         }
         if was_event_reply && !self.in_title && !self.menu_open && input.held_dir >= 0 {
-            self.auto_cd = if self.party_walk_step_frame == Some(self.auto_frame_num) {
-                1
+            let was_from_search = std::mem::take(&mut self.vmc.from_search);
+            if was_from_search {
+                // Authentic SDLPAL `play.c:504`: `PAL_Search()` ends with `UTIL_Delay(50)`
+                // (3 ticks = 60 ms on the 50 Hz clock) before returning to `PAL_StartFrame()`.
+                // `was_event_reply` runs on the tick *after* `fg_reply`, so 1 tick has already
+                // elapsed; `auto_cd = 2` yields the same total 3-tick (60 ms) delay as above.
+                self.auto_cd = 2;
+                self.move_cd = 2;
+                self.auto_walk.clear();
+                self.pending_click_event = 0;
             } else {
-                AUTO_TICKS
-            };
-            self.auto_walk.clear();
-            self.pending_click_event = 0;
-            self.held_step(input.held_dir as u8);
-            self.check_proximity_triggers();
-            self.move_cd = MOVE_TICKS;
+                self.auto_cd = if self.party_walk_step_frame == Some(self.auto_frame_num) {
+                    1
+                } else {
+                    AUTO_TICKS
+                };
+                self.auto_walk.clear();
+                self.pending_click_event = 0;
+                self.held_step(input.held_dir as u8);
+                self.check_proximity_triggers();
+                self.move_cd = MOVE_TICKS;
+            }
             return;
         }
         if self.in_title || self.menu_open {
