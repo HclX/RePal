@@ -601,9 +601,12 @@ impl UiState {
                 // `delay_ms` after the final character before entering `PAL_DialogWaitForKey`.
                 d.classic_typewriter_chars = Some(total_chars);
             } else {
+                // Authentic SDLPAL `PAL_DialogWaitForKeyWithMaximumSeconds()` (`text.c:1408-1410`):
+                // starts a fresh `UTIL_Delay(100)` loop at wait_ms = 0 instead of inheriting the
+                // sub-tick remainder past `total_ms`.
                 d.classic_typewriter_chars = None;
-                let wait_ms = d.classic_typewriter_ms.saturating_sub(total_ms);
-                d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
+                d.classic_typewriter_ms = total_ms;
+                d.classic_wait_phase = Some(0);
             }
         } else {
             let wait_ms = d.classic_typewriter_ms.saturating_sub(total_ms);
