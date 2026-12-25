@@ -178,7 +178,7 @@ impl Game {
                         b.heroes[pick].flash = 6;
                         b.heroes[pick].pose = HeroPose::Hurt;
                         b.heroes[pick].pose_ticks = 10;
-                        b.float(tx, ty - 30, format!("-{dmg}"), HERO_HIT);
+                        b.float(tx, (ty - 75).max(10), format!("{dmg}"), BLUE);
                     }
                     self.sleep_ms(280);
                     return None;
@@ -431,7 +431,7 @@ impl Game {
                         death_sfx = e.sfx_death;
                     }
                     let (ex, ey) = (e.x, e.y);
-                    b.float(ex, ey - 30, format!("-{dmg}"), RED);
+                    b.float(ex, (ey - 115).max(10), format!("{dmg}"), BLUE);
                 }
             }
             if death_sfx > 0 {
@@ -632,7 +632,7 @@ impl Game {
                         death_sfx = e.sfx_death;
                     }
                     let (x, y) = (e.x, e.y);
-                    b.float(x, y - 30, format!("-{dmg}"), GOLD);
+                    b.float(x, (y - 115).max(10), format!("{dmg}"), BLUE);
                 }
                 if death_sfx > 0 {
                     self.emit(HostCmd::PlaySfx(death_sfx));
@@ -1104,7 +1104,7 @@ impl Game {
                             death_sfx = e.sfx_death;
                         }
                         let (x, y) = (e.x, e.y);
-                        b.float(x, y - 30, format!("-{dmg}"), GOLD);
+                        b.float(x, (y - 115).max(10), format!("{dmg}"), BLUE);
                     }
                 }
                 if death_sfx > 0 {

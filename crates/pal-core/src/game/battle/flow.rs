@@ -321,7 +321,7 @@ impl Game {
                             if let Some(h) = b.heroes.get_mut(*hidx) {
                                 h.flash = 4;
                                 let (hx, hy) = (h.x, h.y);
-                                b.float(hx, hy - 30, format!("-{dmg}"), GREEN);
+                                b.float(hx, (hy - 75).max(10), format!("{dmg}"), BLUE);
                             }
                         }
                     }
@@ -390,7 +390,7 @@ impl Game {
                         let dmg = prev_hp - new_hp;
                         b.enemies[i].flash = 4;
                         let (ex, ey) = (b.enemies[i].x, b.enemies[i].y);
-                        b.float(ex, ey - 30, format!("-{dmg}"), GREEN);
+                        b.float(ex, (ey - 115).max(10), format!("{dmg}"), BLUE);
                     }
                     // Authentic SDLPAL (`fight.c:1664 -> 756`): emit enemy death SFX on poison KO.
                     if prev_hp > 0 && new_hp == 0 && b.enemies[i].sfx_death > 0 {
@@ -1115,7 +1115,7 @@ impl Game {
                         b.cur_actor = format!("enemy#{i}:{}", b.enemies[i].name);
                         b.cur_action = "attack".to_string();
                         b.cur_skill.clear();
-                        b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
+                        b.float(hx, (hy - 75).max(10), format!("{dmg}"), BLUE);
                     }
                 }
                 self.sleep_ms(260);
@@ -1263,7 +1263,7 @@ impl Game {
                             b.heroes[hidx].flash = 6;
                             b.heroes[hidx].pose = if auto_defend { HeroPose::Defend } else { HeroPose::Hurt };
                             b.heroes[hidx].pose_ticks = 10;
-                            b.float(hx, hy - 30, format!("-{dmg}"), HERO_HIT);
+                            b.float(hx, (hy - 75).max(10), format!("{dmg}"), BLUE);
                         }
                     }
                 }
