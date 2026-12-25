@@ -342,24 +342,26 @@ pub(super) fn draw_battle_hud(
                         s,
                         hd,
                     );
-                    let skill_name = match phase {
-                        BattleSubPhase::SelectAllyForMagic(_) => ui.catalog.magic_name(id),
-                        _ => ui.catalog.item_name(id),
-                    };
-                    let label = format!("{} → {}", skill_name, hero.name);
-                    let n_len = ((label.chars().count() as i32 * 10 + 18) / 16).clamp(5, 15);
-                    let box_w = 16 + n_len * 16;
-                    let bx = (320 - box_w) / 2;
-                    draw_pal_single_line_box(fb, cache, bx, 6, n_len, s, hd);
-                    fonts.draw_text_centered(
-                        fb,
-                        160 * s,
-                        17 * s,
-                        &label,
-                        (10 * s) as u16,
-                        CONFIRMED_GREEN,
-                        Some(Color::BLACK),
-                    );
+                    if !ui.classic_strict {
+                        let skill_name = match phase {
+                            BattleSubPhase::SelectAllyForMagic(_) => ui.catalog.magic_name(id),
+                            _ => ui.catalog.item_name(id),
+                        };
+                        let label = format!("{} → {}", skill_name, hero.name);
+                        let n_len = ((label.chars().count() as i32 * 10 + 18) / 16).clamp(5, 15);
+                        let box_w = 16 + n_len * 16;
+                        let bx = (320 - box_w) / 2;
+                        draw_pal_single_line_box(fb, cache, bx, 6, n_len, s, hd);
+                        fonts.draw_text_centered(
+                            fb,
+                            160 * s,
+                            17 * s,
+                            &label,
+                            (10 * s) as u16,
+                            CONFIRMED_GREEN,
+                            Some(Color::BLACK),
+                        );
+                    }
                 }
             }
         }
