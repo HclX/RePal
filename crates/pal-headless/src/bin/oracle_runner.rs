@@ -501,6 +501,7 @@ fn main() {
     // arriving on an exact 10 Hz boundary belongs to the *next* `PAL_StartFrame()`.
     let mut prev_was_grid = false;
     let mut prev_scene_id = app.rt.game.as_ref().map(|g| g.world.scene_id).unwrap_or(0);
+    let mut prev_script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
     let mut grid_menu_exited = false;
     // Authentic SDLPAL `PAL_DialogWaitForKey` (`text.c:1408-1437`): polls `dwKeyPress != 0`
     // at the end of each `UTIL_Delay(100)` iteration (every 100 ms wait phase tick).
@@ -645,15 +646,18 @@ fn main() {
                 app.rt.render_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
+            let script_just_finished = prev_script_busy && !script_busy;
+            prev_script_busy = script_busy;
             if app.rt.ui.is_modal_open() {
                 // SDLPAL `play.c:155` / `text.c:1406,1445` / `game.c:70`: `PAL_ClearKeyState()`
                 // clears pending field hotkeys/search whenever a dialog/modal opens instead of holding
                 // them for seconds until the foreground chain completes.
                 pending_field_menu_keys.clear();
                 pending_interact = false;
-            } else if script_busy && app.rt.world.fade_alpha <= 0.0 {
+            } else if (script_busy || script_just_finished) && app.rt.world.fade_alpha <= 0.0 {
                 // SDLPAL `play.c:155,505`: non-fade cutscenes clear unconsumed field keys via
-                // `PAL_ClearKeyState()`, while blocking `PAL_FadeIn`/`PAL_FadeOut` preserve them.
+                // `PAL_ClearKeyState()`, including keys queued on the tick the cutscene finishes,
+                // while blocking `PAL_FadeIn`/`PAL_FadeOut` preserve them.
                 pending_field_menu_keys.clear();
                 pending_interact = false;
             }
