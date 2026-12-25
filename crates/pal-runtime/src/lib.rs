@@ -907,6 +907,7 @@ impl PalRuntime {
                     self.world.battle.active_effect = None;
                     self.world.battle.spell_banner = None;
                     self.world.battle.dim_bg = false;
+                    self.world.battle.bg_color_shift = 0;
                     self.world.battle.prompting = false;
                     self.world.battle.float_texts.clear();
                     if matches!(self.ui.view, UiView::BattleHud(_) | UiView::BattleVictory) {
@@ -1229,6 +1230,7 @@ impl PalRuntime {
                 bv.active = false;
                 bv.prompting = false;
                 bv.dim_bg = false;
+                bv.bg_color_shift = 0;
                 bv.spell_banner = None;
                 bv.shake_offset = (0, 0);
                 bv.active_effect = None;
@@ -1243,6 +1245,7 @@ impl PalRuntime {
         bv.prompting = b.prompting.is_some();
         bv.auto_battle = b.is_auto_repeat();
         bv.dim_bg = b.dim_bg;
+        bv.bg_color_shift = b.bg_color_shift;
         bv.spell_banner = b.spell_banner.clone();
         // Clear target cursor whenever not actively choosing an enemy/ally target (#172).
         if !matches!(

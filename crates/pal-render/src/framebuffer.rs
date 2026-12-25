@@ -755,6 +755,30 @@ impl Framebuffer {
         }
     }
 
+    /// Shift the low 4-bit palette ramp index of every framebuffer pixel by `color_shift`,
+    /// clamped to `[0, 15]` (authentic SDLPAL `battle.c:59-77` `sBackgroundColorShift`).
+    pub fn apply_pal_color_shift(&mut self, color_shift: i32) {
+        if color_shift == 0 {
+            return;
+        }
+        let Some(pal) = self.classic_palette.as_deref() else {
+            return;
+        };
+        for px in self.pixels.chunks_exact_mut(4) {
+            let key = (((px[0] & 0xFC) as u32) << 16)
+                | (((px[1] & 0xFC) as u32) << 8)
+                | ((px[2] & 0xFC) as u32);
+            if let Some(&idx) = pal.rgb_to_idx.get(&key) {
+                let b = ((idx & 0x0F) as i32 + color_shift).clamp(0, 0x0F) as u8;
+                let shifted = (b | (idx & 0xF0)) as usize;
+                let out_rgb = pal.colors[shifted];
+                px[0] = (out_rgb >> 16) as u8;
+                px[1] = ((out_rgb >> 8) & 0xFF) as u8;
+                px[2] = (out_rgb & 0xFF) as u8;
+            }
+        }
+    }
+
     /// Blit a region with bright white hit-flash boost (for battle damage impact frames).
     #[allow(clippy::too_many_arguments)]
     pub fn blit_region_flash(

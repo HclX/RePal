@@ -87,6 +87,8 @@ pub struct BattleVisuals {
     pub target_blink: bool,
     pub auto_battle: bool,
     pub dim_bg: bool,
+    /// Battle background low-nibble palette shift (`g_Battle.sBackgroundColorShift`, `battle.c:59-77`).
+    pub bg_color_shift: i32,
     pub spell_banner: Option<String>,
     pub shake_offset: (i32, i32),
     pub active_effect: Option<BattleEffectVisual>,
@@ -2071,7 +2073,10 @@ fn render_battle_with_wave(
             Color::rgba(18, 22, 28, 255),
         );
     }
-    // Authentic SDLPAL `battle.c:85`: wave only the battlefield FBP background, NOT enemies/heroes.
+    // Authentic SDLPAL `battle.c:59-85`: shift low palette nibble then wave only the FBP background.
+    if !hd && battle.bg_color_shift != 0 {
+        fb.apply_pal_color_shift(battle.bg_color_shift);
+    }
     if let Some(w) = world {
         apply_wave_fx(fb, w, hd);
     }

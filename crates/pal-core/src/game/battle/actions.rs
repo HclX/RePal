@@ -800,6 +800,8 @@ impl Game {
                         .or_else(|| b.first_alive_enemy());
                     let (x, y) = t.map(|i| (b.enemies[i].x, b.enemies[i].y)).unwrap_or((110, 95));
                     if s_step <= last_summon_step {
+                        // Authentic SDLPAL `fight.c:3145`: `g_Battle.sBackgroundColorShift = wEffectTimes`.
+                        b.bg_color_shift = m.total_frames as i16 as i32;
                         b.heroes[h].pose = HeroPose::CastPrep;
                         b.heroes[h].pose_ticks = 14;
                         b.fire = Some(FireAnim {
@@ -927,6 +929,7 @@ impl Game {
                 let b = self.battle.as_mut().unwrap();
                 b.fire = None;
                 b.dim_bg = false;
+                b.bg_color_shift = 0;
                 if self.world.roles[role].hp <= 0 {
                     return None;
                 }

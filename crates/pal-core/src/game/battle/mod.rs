@@ -305,6 +305,8 @@ pub struct BattleCtx {
     pub shake_level: u8,
     /// Visual wind knockback parameter set by opcode `0x006B` (`g_Battle.iBlow`).
     pub blow: i32,
+    /// Battle background low-nibble palette shift (`g_Battle.sBackgroundColorShift`, `battle.c:59-77`).
+    pub bg_color_shift: i32,
     enemy_fire_ticks: u16,
     field_elem: [i32; 5],
     phase: Phase,
@@ -368,6 +370,7 @@ impl Default for BattleCtx {
             shake_ticks: 0,
             shake_level: 0,
             blow: 0,
+            bg_color_shift: 0,
             enemy_fire_ticks: 0,
             field_elem: [0; 5],
             phase: Phase::RoundStart,
