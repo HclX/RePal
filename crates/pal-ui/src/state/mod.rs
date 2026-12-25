@@ -158,6 +158,8 @@ pub struct SaveSlotSummary {
     pub label: String,
     pub exists: bool,
     pub detail: String,
+    /// Original 1995 DOS `.rpg` `wSavedTimes` counter (LE `u16` at offset 0; SDLPAL `uigame.c:26-39`).
+    pub saved_times: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -424,6 +426,7 @@ impl UiState {
                 } else {
                     "空".into()
                 },
+                saved_times: 0,
             })
             .collect();
 

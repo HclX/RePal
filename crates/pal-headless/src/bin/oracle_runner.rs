@@ -480,7 +480,13 @@ fn main() {
         apply_classic_strict_collision(&mut app, classic_strict);
         pal_runtime::disk::refresh_save_slots_from_vfs(&base, &mut app.vfs, &mut app.rt);
         for (i, slot) in app.rt.ui.save_slots.iter_mut().enumerate() {
-            slot.exists = base.join(format!("{}.rpg", i + 1)).is_file();
+            let p = base.join(format!("{}.rpg", i + 1));
+            slot.exists = p.is_file();
+            slot.saved_times = fs::read(&p)
+                .ok()
+                .filter(|b| b.len() >= 2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]]) as u32)
+                .unwrap_or(0);
         }
         eprintln!("[repal-oracle] loaded save {} ({}) seed={}", script.save, rpg_path.display(), script.seed);
     } else if let Err(e) = app.new_game(script.seed) {

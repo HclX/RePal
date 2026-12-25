@@ -563,6 +563,21 @@ pub(super) fn draw_save_load_slots(
                 color,
                 Color::BLACK,
             );
+            // Authentic SDLPAL `PAL_SaveSlotMenu()` (`uigame.c:213-220`):
+            // right-aligned 4-digit yellow bitmap `GetSavedTimes(i + 1)` at `(270, 21 + 38 * i)`.
+            let saved_times = ui.save_slots.get(i).map(|sl| sl.saved_times).unwrap_or(0);
+            draw_pal_number(
+                fb,
+                cache,
+                saved_times,
+                4,
+                270,
+                21 + 38 * (i as i32),
+                NumColor::Yellow,
+                true,
+                s,
+                hd,
+            );
             ui.hit_rects.push(HitRect {
                 x: 195,
                 y: by,
