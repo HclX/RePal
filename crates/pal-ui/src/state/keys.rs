@@ -567,16 +567,18 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Left | UiKey::Up => {
+                        // Authentic SDLPAL `uigame.c:1473-1480`: wrap around `0 -> max`.
                         self.view = UiView::FieldItemTarget {
                             item_id,
-                            target_idx: target_idx.saturating_sub(1),
+                            target_idx: (target_idx + n - 1) % n,
                         };
                         UiAction::None
                     }
                     UiKey::Right | UiKey::Down => {
+                        // Authentic SDLPAL `uigame.c:1481-1488`: wrap around `max -> 0`.
                         self.view = UiView::FieldItemTarget {
                             item_id,
-                            target_idx: (target_idx + 1).min(n - 1),
+                            target_idx: (target_idx + 1) % n,
                         };
                         UiAction::None
                     }
