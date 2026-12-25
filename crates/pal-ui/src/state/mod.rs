@@ -662,7 +662,7 @@ impl UiState {
             page: 0,
             total_pages: 1,
             pages: vec![clean],
-            classic_typewriter_chars: if self.classic_strict { Some(0) } else { None },
+            classic_typewriter_chars: if self.classic_strict { Some(1) } else { None },
             classic_typewriter_ms: 0,
             classic_wait_phase: None,
             classic_delay_ms_override: None,

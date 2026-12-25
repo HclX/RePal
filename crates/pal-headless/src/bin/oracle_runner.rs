@@ -631,8 +631,18 @@ fn main() {
                             let _ = app.press_key(uk);
                         }
                     } else if do_interact && !app.rt.world.battle.active {
-                        if let Some(g) = app.rt.game.as_mut() {
-                            let _ = g.interact_in_front();
+                        let interacted = app
+                            .rt
+                            .game
+                            .as_mut()
+                            .is_some_and(|g| g.interact_in_front());
+                        if interacted {
+                            app.rt.route_cmds();
+                            app.rt.project();
+                            if app.rt.ui.is_modal_open() {
+                                app.rt.compositor.mark_ui_dirty();
+                                app.rt.render_frame();
+                            }
                         }
                     }
                 } else {

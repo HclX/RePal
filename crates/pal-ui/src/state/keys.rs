@@ -190,7 +190,7 @@ impl UiState {
                     if matches!(key, UiKey::Confirm | UiKey::Cancel) || self.classic_strict {
                         self.dialog.page += 1;
                         if self.classic_strict {
-                            self.dialog.classic_typewriter_chars = Some(0);
+                            self.dialog.classic_typewriter_chars = Some(1);
                             self.dialog.classic_typewriter_ms = 0;
                             self.dialog.classic_wait_phase = None;
                         }
