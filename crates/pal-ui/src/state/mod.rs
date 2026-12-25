@@ -562,14 +562,26 @@ impl UiState {
         let prev_phase = d.classic_wait_phase;
         d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
         let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
+        let is_unnamed = d.speaker.is_empty() && d.portrait_rgm.is_none();
+        let trimmed = page_text.trim();
+        let is_center_notice = is_unnamed
+            && d.choices.is_empty()
+            && !trimmed.contains('\n')
+            && trimmed.chars().count() <= 26
+            && crate::draw::is_system_notice_text(trimmed, true);
         let total_chars = page_text.chars().filter(|&c| c != '\n').count();
         let delay_ms = d.classic_delay_ms_override.unwrap_or(24u32).max(1);
         // Authentic SDLPAL `text.c:1595-1600`: draws char 0 immediately, then sleeps `delay_ms`
         // after each character, so `N` characters complete after `(N - 1) * delay_ms` (not `N * delay_ms`).
-        let total_ms = (total_chars.saturating_sub(1) as u32) * delay_ms;
+        // `kDialogCenterWindow` system notices draw the entire banner instantaneously (`text.c:1680-1698`).
+        let total_ms = if is_center_notice {
+            0
+        } else {
+            (total_chars.saturating_sub(1) as u32) * delay_ms
+        };
         if d.classic_typewriter_chars.is_some() {
             let shown = (d.classic_typewriter_ms / delay_ms) as usize + 1;
-            if shown < total_chars {
+            if !is_center_notice && shown < total_chars {
                 d.classic_typewriter_chars = Some(shown);
             } else {
                 d.classic_typewriter_chars = None;
