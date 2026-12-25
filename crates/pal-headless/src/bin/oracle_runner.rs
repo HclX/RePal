@@ -583,6 +583,11 @@ fn main() {
                 // them for seconds until the foreground chain completes.
                 pending_field_menu_keys.clear();
                 pending_interact = false;
+            } else if script_busy && app.rt.world.fade_alpha <= 0.0 {
+                // SDLPAL `play.c:155,505`: non-fade cutscenes clear unconsumed field keys via
+                // `PAL_ClearKeyState()`, while blocking `PAL_FadeIn`/`PAL_FadeOut` preserve them.
+                pending_field_menu_keys.clear();
+                pending_interact = false;
             }
             // Authentic SDLPAL `uibattle.c:1032-1056`: `kBattleUISelectMove` polls the continuously
             // held `g_InputState.dir` every frame (not just edge-triggered `dwKeyPress`).
