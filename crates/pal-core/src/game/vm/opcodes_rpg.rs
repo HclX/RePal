@@ -305,27 +305,38 @@ impl Game {
                 Flow::Wait(Wait::Timeline(q))
             }
             "screen_fade_step" => {
-                // SDLPAL 0x0093: negative s16(a[0]) fades OUT to black & sets fNeedToFadeIn; positive fades IN.
+                // SDLPAL `0x0093` -> `PAL_SceneFade(wNumPalette, fNightPalette, (SHORT)a[0])`
+                // (`palette.c:265-386`).
                 if auto {
                     return Flow::Next;
                 }
-                if ins.s16(0) < 0 {
-                    // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160-189`): 600 ms (30 ticks at 20 ms/tick),
-                    // ramping `j` from 60 down to 0 with brightness `j / 64.0`, then snapping to black.
-                    let mut q = VecDeque::with_capacity(64);
-                    for k in 0..30 {
-                        let j = (60 - k * 2) as f32;
-                        q.push_back(Tl::Alpha(1.0 - j / 64.0));
-                        q.push_back(Tl::Sleep(1));
+                let mut step = ins.s16(0) as i32;
+                if step == 0 {
+                    step = 1;
+                }
+                let mut q = VecDeque::new();
+                if step < 0 {
+                    let mut i = 63i32;
+                    while i >= 0 {
+                        q.push_back(Tl::AutoTick);
+                        q.push_back(Tl::Alpha(1.0 - (i as f32) / 64.0));
+                        q.push_back(Tl::Sleep(5));
+                        i += step;
                     }
                     q.push_back(Tl::Alpha(1.0));
                     q.push_back(Tl::NeedFadeIn(true));
-                    Flow::Wait(Wait::Timeline(q))
                 } else {
-                    let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
-                    q.extend(fade_in_steps());
-                    Flow::Wait(Wait::Timeline(q))
+                    q.push_back(Tl::NeedFadeIn(false));
+                    let mut i = 0i32;
+                    while i < 64 {
+                        q.push_back(Tl::AutoTick);
+                        q.push_back(Tl::Alpha(1.0 - (i as f32) / 64.0));
+                        q.push_back(Tl::Sleep(5));
+                        i += step;
+                    }
+                    q.push_back(Tl::Alpha(0.0));
                 }
+                Flow::Wait(Wait::Timeline(q))
             }
             "screen_fade_red" => {
                 if auto {

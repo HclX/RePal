@@ -515,7 +515,7 @@ impl Game {
                 }
             }
         }
-        if matches!(phase, Phase::SceneEnter) {
+        if matches!(phase, Phase::SceneEnter) && !self.vmc.need_fade_in {
             self.world.view.fade_alpha = 0.0;
         }
         if let Some((sid, map_id)) = self.vmc.pending_load_scene.take() {

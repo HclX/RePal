@@ -458,7 +458,7 @@ impl Game {
         for ins in block.iter().skip(ev.trigger.idx as usize) {
             match ins.op {
                 op::SCENE_CHANGE => return true,
-                op::END | op::PAUSE_YIELD | op::REPLACE_AND_YIELD => break,
+                op::END | op::PAUSE_YIELD | op::REPLACE_AND_YIELD | op::SAY | op::BATTLE_START => break,
                 _ => {}
             }
         }
