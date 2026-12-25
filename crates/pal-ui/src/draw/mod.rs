@@ -505,21 +505,29 @@ pub fn draw_ui(
         }
         if ui.toast_text.is_none() {
             if let Some(spell_name) = b.spell_banner.as_deref() {
-                let chars = spell_name.chars().count() as i32;
-                let n_len = ((chars * 10 + 18) / 16).clamp(4, 14);
-                let box_w = 16 + n_len * 16;
-                let bx = (320 - box_w) / 2;
-                let by = 6;
-                draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
-                fonts.draw_text_centered(
-                    fb,
-                    (bx + box_w / 2) * s,
-                    (by + 11) * s,
-                    spell_name,
-                    (10 * s) as u16,
-                    Color::GOLD_HI,
-                    Some(Color::BLACK),
-                );
+                if ui.classic_strict && s == 1 && fonts.has_wor16_bitmap() {
+                    // Authentic SDLPAL `fight.c:552`: `PAL_DrawText(name, PAL_XY(210, 50), 15, TRUE, FALSE, FALSE)`
+                    // (plain shadowed white WOR16 text, no SingleLineBox).
+                    // SDLPAL `PAL_DrawText` shadow: 1px offset in black, then white (`color 15`).
+                    fonts.draw_text(fb, 211, 51, spell_name, 16, Color::BLACK);
+                    fonts.draw_text(fb, 210, 50, spell_name, 16, Color::WHITE);
+                } else {
+                    let chars = spell_name.chars().count() as i32;
+                    let n_len = ((chars * 10 + 18) / 16).clamp(4, 14);
+                    let box_w = 16 + n_len * 16;
+                    let bx = (320 - box_w) / 2;
+                    let by = 6;
+                    draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
+                    fonts.draw_text_centered(
+                        fb,
+                        (bx + box_w / 2) * s,
+                        (by + 11) * s,
+                        spell_name,
+                        (10 * s) as u16,
+                        Color::GOLD_HI,
+                        Some(Color::BLACK),
+                    );
+                }
             }
         }
     }
