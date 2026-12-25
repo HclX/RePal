@@ -547,15 +547,18 @@ impl PalRuntime {
         if self.ui.step_dialog_typewriter(20) {
             self.compositor.mark_ui_dirty();
         }
+        let mut intro_just_ended = false;
         if self.battle_intro_ticks > 0 {
             self.battle_intro_ticks -= 1;
             if self.battle_intro_ticks == 0 && self.world.battle.active {
+                intro_just_ended = true;
                 let role_id = self.pending_battle_role.take().unwrap_or(0);
                 self.ui.open_battle_for_role(role_id);
-                // Reset the 40 ms `PAL_ApplyWave` sub-tick accumulator when leaving the intro
-                // without an extra `+1` bump (the `battle.c:695` intro call already ran).
+                // SDLPAL `battle.c:746,766,776`: first `PAL_BattleStartFrame()` runs immediately
+                // after the intro transition without waiting another `BATTLE_FRAME_TIME` (40 ms).
                 if let Some(g) = self.game.as_ref() {
                     if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
+                        self.wave_phase_ticks += 1;
                         self.wave_menu_sub_ticks = 0;
                     }
                 }
@@ -583,6 +586,7 @@ impl PalRuntime {
                 self.wave_menu_sub_ticks = 0;
             } else if self.world.battle.active
                 && self.battle_intro_ticks == 0
+                && !intro_just_ended
                 && matches!(self.ui.view, UiView::None | UiView::BattleHud(_))
             {
                 // Authentic SDLPAL `battle.c:85,586,771`: `PAL_BattleMakeScene()` calls
