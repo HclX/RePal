@@ -133,6 +133,10 @@ pub struct VmContext {
     /// True when an `FgKind::Event` finished outside `game.tick()` (e.g. inside `fg_reply` on
     /// dialogue dismissal) so the next tick still runs the immediate `PAL_UpdateParty()` step.
     pub just_finished_event: bool,
+    /// True when the active `FgKind::Event` was launched by `PAL_Search()` (`interact_in_front`),
+    /// which appends `UTIL_Delay(50)` (`play.c:504`, 3 ticks on the 50 Hz clock) before returning
+    /// to the 10 Hz `PAL_StartFrame()` loop.
+    pub from_search: bool,
     pub pending_scene_enter: bool,
     /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
     /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).
@@ -1043,6 +1047,9 @@ impl Game {
                 self.start_foreground(FgKind::SceneEnter(sid));
                 self.run_foreground_tick();
             }
+            if self.fg.is_none() {
+                self.vmc.from_search = false;
+            }
             return;
         }
         match r {
@@ -1108,14 +1115,27 @@ impl Game {
                     self.auto_cd = 0;
                 }
             } else if was_event && self.fg.is_none() && !self.in_title && !self.menu_open && input.held_dir >= 0 {
-                // SDLPAL `play.c:534-543`: when an event trigger finishes on a `FRAME_TIME` tick,
-                // `PAL_UpdateParty()` runs immediately on that frame instead of waiting another 100 ms.
-                self.auto_cd = AUTO_TICKS;
-                self.auto_walk.clear();
-                self.pending_click_event = 0;
-                self.held_step(input.held_dir as u8);
-                self.check_proximity_triggers();
-                self.move_cd = MOVE_TICKS;
+                let was_from_search = std::mem::take(&mut self.vmc.from_search);
+                if was_from_search {
+                    // Authentic SDLPAL `play.c:504`: `PAL_Search()` ends with `UTIL_Delay(50)`
+                    // (3 ticks = 60 ms on the 50 Hz clock) before returning to `PAL_StartFrame()`.
+                    self.auto_cd = 3;
+                    self.move_cd = 3;
+                    self.auto_walk.clear();
+                    self.pending_click_event = 0;
+                } else {
+                    // SDLPAL `play.c:534-543`: when a non-search (e.g. touch) event trigger
+                    // finishes on a `FRAME_TIME` tick, `PAL_UpdateParty()` runs immediately.
+                    self.auto_cd = AUTO_TICKS;
+                    self.auto_walk.clear();
+                    self.pending_click_event = 0;
+                    self.held_step(input.held_dir as u8);
+                    self.check_proximity_triggers();
+                    self.move_cd = MOVE_TICKS;
+                }
+            }
+            if self.fg.is_none() {
+                self.vmc.from_search = false;
             }
             return;
         }

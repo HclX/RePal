@@ -304,7 +304,11 @@ impl Game {
                         }
                     }
                 }
-                return self.trigger_event(id);
+                let triggered = self.trigger_event(id);
+                if triggered {
+                    self.vmc.from_search = true;
+                }
+                return triggered;
             }
         }
         false
