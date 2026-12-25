@@ -147,6 +147,8 @@ pub struct BattleHero {
     pub y: i32,
     pub lunge: (i32, i32),
     pub flash: i32,
+    /// Remaining 50 Hz ticks of SDLPAL `iColorShift = 1..=10` summon cast-prep brighten (`fight.c:3120-3128`).
+    pub color_shift_ticks: i32,
     pub pose: HeroPose,
     pub pose_ticks: u16,
     pub atb_pct: u8,

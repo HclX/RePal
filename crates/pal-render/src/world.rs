@@ -39,6 +39,8 @@ pub struct BattleHeroVisual {
     pub mp: u16,
     pub max_mp: u16,
     pub flash: bool,
+    /// Non-zero applies SDLPAL `PAL_RLEBlitWithColorShift` palette brighten (`fight.c:3120-3128`).
+    pub color_shift: i32,
     pub name: String,
     pub avatar_rgm: u16,
     /// Live ATB action readiness (`0..=100`).
@@ -2207,7 +2209,22 @@ fn render_battle_with_wave(
                 88,
             );
         }
-        blit_atlas_frame_ex(fb, cache, "f", &base, hero.frame, dx, dy, scale, hd, hero.flash);
+        if hero.color_shift > 0 && !hero.flash && !hd && fb.classic_palette.is_some() {
+            blit_atlas_frame_pal_color_shift(
+                fb,
+                cache,
+                "f",
+                &base,
+                hero.frame,
+                dx,
+                dy,
+                scale,
+                hd,
+                hero.color_shift,
+            );
+        } else {
+            blit_atlas_frame_ex(fb, cache, "f", &base, hero.frame, dx, dy, scale, hd, hero.flash);
+        }
 
         // Authentic SDLPAL shows only the overhead triangle cursor (no golden bar under feet, #119).
         let _ = (idx, boot_y);

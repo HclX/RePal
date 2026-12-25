@@ -1379,6 +1379,11 @@ impl PalRuntime {
                     mp: u16c(r.mp),
                     max_mp: u16c(r.max_mp.max(1)),
                     flash: h.flash > 0,
+                    color_shift: if h.color_shift_ticks > 0 {
+                        ((20 - h.color_shift_ticks) / 2 + 1).clamp(1, 10)
+                    } else {
+                        0
+                    },
                     name: g.role_display_name(h.role),
                     avatar_rgm: r.avatar_rgm,
                     atb_pct: h.atb_pct,

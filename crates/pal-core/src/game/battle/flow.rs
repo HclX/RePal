@@ -47,6 +47,7 @@ impl Game {
             let phase = b.phase;
             for (hidx, h) in b.heroes.iter_mut().enumerate() {
                 h.flash = (h.flash - 1).max(0);
+                h.color_shift_ticks = (h.color_shift_ticks - 1).max(0);
                 if h.pose_ticks > 0 {
                     h.pose_ticks -= 1;
                     if h.pose_ticks == 0 {

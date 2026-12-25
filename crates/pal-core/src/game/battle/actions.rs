@@ -726,6 +726,11 @@ impl Game {
                 self.emit(HostCmd::PlaySfx(sfx));
                 if m.magic_type == 9 {
                     // Authentic SDLPAL `fight.c:3120-3128`: 10-frame player brighten (`400 ms`).
+                    if let Some(b) = self.battle.as_mut() {
+                        for hero in &mut b.heroes {
+                            hero.color_shift_ticks = 20;
+                        }
+                    }
                     self.sleep_ms(400);
                     return Some(20);
                 }
