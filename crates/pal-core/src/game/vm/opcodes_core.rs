@@ -89,7 +89,10 @@ impl Game {
                             ev.idle_auto = 0;
                         }
                         if ins.lbl[2] != NO_LABEL {
-                            goto(ins.lbl[2])
+                            // SDLPAL 0x0003 (`script.c:3551-3566`): when `wScriptIdleFrameCountAuto`
+                            // reaches `a[1]`, reset and yield so `else_jump` runs on the next frame.
+                            self.update_caller(caller, ScriptPos::new(ins.lbl[2], 0));
+                            Flow::End(true)
                         } else {
                             Flow::Next
                         }
