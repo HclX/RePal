@@ -755,9 +755,9 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
-                        // `goto out;` back to the field (only System returns to RootMenu).
-                        if self.opened_via_hotkey || self.classic_strict {
+                        // Authentic SDLPAL `uigame.c:1031-1035`: cancelling SystemMenu returns
+                        // to RootMenu (does not `goto out;` straight to field).
+                        if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -820,9 +820,7 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
-                        // `goto out;` back to the field (only System returns to RootMenu).
-                        if self.opened_via_hotkey || self.classic_strict {
+                        if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -926,9 +924,7 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
-                        // `goto out;` back to the field (only System returns to RootMenu).
-                        if self.opened_via_hotkey || self.classic_strict {
+                        if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {

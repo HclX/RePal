@@ -361,7 +361,7 @@ pub(super) fn draw_system_submenu(
     };
     let by = 60;
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() && !ui.replay_mode;
-    let n_cols = if ui.lang.is_en() || classic_wor16 { 4 } else { 3 };
+    let n_cols = if ui.lang.is_en() { 4 } else { 3 };
     let mut items = Vec::with_capacity(5);
     if !ui.replay_mode {
         items.push(tr(ui, "儲存進度", "储存进度", "Save Game").to_string());
@@ -388,7 +388,7 @@ pub(super) fn draw_system_submenu(
     let (bw, _) = draw_pal_box(fb, cache, bx, by, n_rows, n_cols, 0, s, hd);
 
     for (i, label) in items.iter().enumerate() {
-        let ry = by + if classic_wor16 { 10 } else { 13 } + (i as i32) * 18;
+        let ry = by + if classic_wor16 { 12 } else { 13 } + (i as i32) * 18;
         let sel = ui.sys_sub_cursor == i;
         let color = if sel {
             if interactive {
@@ -402,7 +402,7 @@ pub(super) fn draw_system_submenu(
             Color::PAPER_TEXT
         };
         let font_px = if classic_wor16 { 16 } else { (10 * s) as u16 };
-        let rx = if classic_wor16 { bx + 11 } else { bx + 14 };
+        let rx = if classic_wor16 { bx + 13 } else { bx + 14 };
         fonts.draw_text_outlined(
             fb,
             rx * s,
