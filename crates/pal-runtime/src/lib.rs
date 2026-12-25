@@ -580,15 +580,19 @@ impl PalRuntime {
                 && prev_fade_alpha > 0.0
                 && prev_fade_alpha < 1.0
                 && g.world.view.fade_alpha == 0.0;
+            if fade_in_ended {
+                // SDLPAL `scene.c:511` + `PAL_GameMain` after `PAL_FadeIn` returns:
+                // reset the 100 ms menu-exit phase snap and advance `PAL_ApplyWave` by 1 in
+                // addition to any `cur_auto_frame` tick that fires on the same exit frame.
+                self.wave_phase_ticks += 1;
+                self.wave_menu_sub_ticks = 0;
+                self.wave_menu_phase_snapped = false;
+            }
             if cur_auto_frame > prev_auto_frame {
                 self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
                 self.wave_menu_sub_ticks = 0;
             } else if fade_in_ended {
-                // SDLPAL `scene.c:511` + `PAL_GameMain` after `PAL_FadeIn` returns:
-                // two `PAL_MakeScene()` calls advance `PAL_ApplyWave`'s static index by 2.
-                self.wave_phase_ticks += 2;
-                self.wave_menu_sub_ticks = 0;
-                self.wave_menu_phase_snapped = false;
+                self.wave_phase_ticks += 1;
             } else if self.world.battle.active
                 && self.battle_intro_ticks == 0
                 && !intro_just_ended
