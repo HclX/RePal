@@ -552,6 +552,33 @@ fn main() {
                 app.rt.render_frame();
             }
             let script_busy = app.rt.game.as_ref().is_some_and(|g| g.is_busy());
+            // Authentic SDLPAL `uibattle.c:1032-1056`: `kBattleUISelectMove` polls the continuously
+            // held `g_InputState.dir` every frame (not just edge-triggered `dwKeyPress`).
+            if matches!(
+                app.rt.ui.view,
+                pal_ui::UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel)
+            ) {
+                let mut best_ord: u64 = 0;
+                let mut bdir: i8 = -1;
+                for (d, &ord) in dir_order.iter().enumerate() {
+                    if ord > best_ord {
+                        best_ord = ord;
+                        bdir = d as i8;
+                    }
+                }
+                let (want_cursor, uk) = match bdir {
+                    0 => (Some(3), Some(UiKey::Down)),
+                    1 => (Some(1), Some(UiKey::Left)),
+                    2 => (Some(0), Some(UiKey::Up)),
+                    3 => (Some(2), Some(UiKey::Right)),
+                    _ => (None, None),
+                };
+                if let (Some(wc), Some(uk)) = (want_cursor, uk) {
+                    if app.rt.ui.battle_cmd_cursor != wc {
+                        let _ = app.press_key(uk);
+                    }
+                }
+            }
             if cur_auto_frame > prev_auto_frame && !pending_field_menu_keys.is_empty() {
                 if !script_busy {
                     // SDLPAL `play.c:551-585`: `g_InputState.dwKeyPress` is dispatched in strict
