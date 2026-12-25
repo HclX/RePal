@@ -566,6 +566,10 @@ impl Game {
             // SDLPAL `game.c:85` / `scene.c:509-514`: run `PAL_StartFrame()` immediately
             // after `SceneEnter` / `PAL_FadeIn` finishes.
             self.auto_cd = 0;
+        } else if matches!(t.kind, FgKind::Event(_)) {
+            // SDLPAL `play.c:504`: `UTIL_Delay(50)` after `PAL_RunTriggerScript()` (3 ticks = 60 ms
+            // on the 50 Hz clock, not a full 100 ms `FRAME_TIME`).
+            self.auto_cd = self.auto_cd.min(3);
         }
         match t.kind {
             FgKind::SceneEnter(_) => {}
