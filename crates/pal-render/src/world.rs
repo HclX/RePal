@@ -2177,6 +2177,13 @@ fn render_battle_with_wave(
         // Selected enemy target indicator is the sprite highlight blink above (`uibattle.c:1498-1510`).
     }
 
+    // Authentic SDLPAL `battle.c:392-405`: while a summoned god sprite (`lpSummonSprite`) is on
+    // screen, it replaces the party heroes in the battle draw list.
+    let summon_replaces_heroes = battle
+        .active_effect
+        .as_ref()
+        .is_some_and(|fx| fx.summon_sprite.is_some());
+    if !summon_replaces_heroes {
     // Draw party heroes (bottom-right diagonal formation)
     for (idx, hero) in battle.heroes.iter().enumerate() {
         let base = format!("f_{:03}", hero.sprite_id);
@@ -2206,6 +2213,7 @@ fn render_battle_with_wave(
         let _ = (idx, boot_y);
 
         // Selected ally target indicator is drawn in pal-ui (`SPR_CURSOR_UP` / `SPR_CURSOR_YELLOW_UP`).
+    }
     }
 
     // Draw active spell/attack fire VFX overlay (`graphics/fire/fire_XXX`)
