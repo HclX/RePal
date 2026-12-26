@@ -2442,6 +2442,73 @@ fn text_mode_issue_278_closed_double_door_blockers_and_visual_sprite_labels() {
     );
 }
 
+/// #124: Fair mode surfaces on-screen, sprite-less persistent read-only landmarks (e.g. Scene 272
+/// Nüwa altar stele ev#4923) as `object` + `'E'` minimap marker with empty hint (no `"sprite=0"`),
+/// while keeping hidden one-shot pickups (`trigger_mode=1`, e.g. Scene 1 ev#5) strictly hidden.
+#[test]
+fn text_mode_issue_124_fair_mode_spriteless_landmarks() {
+    use pal_headless::text_mode::ObsMode;
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found");
+        return;
+    }
+
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        lang: pal_core::Language::ZhHans,
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).expect("boot new game");
+    let mut dbg_engine = TextEngine::with_obs(ObsMode::Debug, 0);
+    let mut fair_engine = TextEngine::with_obs(ObsMode::Fair, 0);
+    dbg_engine.settle_sync(&mut host, 80);
+
+    // Scene 272 altar stele ev#4923 at (896, 1136): sprite_id=0, state=1, tm=2, pure read-only s_9691.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 272 896 1168", false);
+    let look = fair_engine.execute_sync(&mut host, "look", false);
+    assert_unified_envelope(&look.response);
+    let evs = look.response["events"].as_array().unwrap();
+    let stele = evs
+        .iter()
+        .find(|e| e["id"] == 4923)
+        .unwrap_or_else(|| panic!("s272 altar stele ev#4923 must be visible in fair mode: {evs:?}"));
+    assert_eq!(stele["kind"], "object");
+    assert_eq!(stele["hint"], "");
+    assert!(stele.get("interactable").is_none());
+    assert!(stele.get("trigger_mode").is_none());
+
+    let mm = look.response["minimap"].as_object().unwrap();
+    let ox = mm["origin"]["x"].as_i64().unwrap() as i32;
+    let oy = mm["origin"]["y"].as_i64().unwrap() as i32;
+    let c = ((896 - ox) / 16) as usize;
+    let r = ((1136 - oy) / 8) as usize;
+    let ch = mm["grid"][r].as_str().unwrap().as_bytes()[c] as char;
+    assert_eq!(ch, 'E', "altar stele ev#4923 must render as 'E' on fair minimap");
+
+    let talk = fair_engine.execute_sync(&mut host, "talk 4923", false);
+    assert_eq!(
+        talk.response["ok"], true,
+        "fair `talk 4923` must succeed: {}",
+        talk.response
+    );
+
+    // Scene 1 hidden pickup ev#5 (tm=1, item_add) must remain strictly hidden in fair mode.
+    let _ = dbg_engine.execute_sync(&mut host, "/tp 1 1248 336", false);
+    let s1_look = fair_engine.execute_sync(&mut host, "look", false);
+    let s1_evs = s1_look.response["events"].as_array().unwrap();
+    assert!(
+        !s1_evs.iter().any(|e| e["id"] == 5),
+        "hidden tm=1 pickup ev#5 must remain hidden in fair mode: {s1_evs:?}"
+    );
+    let hidden_talk = fair_engine.execute_sync(&mut host, "talk 5", false);
+    assert_eq!(hidden_talk.response["ok"], false);
+    assert_eq!(hidden_talk.response["error_code"], "no_target");
+}
+
 #[test]
 fn text_mode_issue_4_cross_floor_goto_disconnected_no_false_blocker() {
     use pal_headless::text_mode::ObsMode;

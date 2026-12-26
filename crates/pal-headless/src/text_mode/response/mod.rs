@@ -336,6 +336,99 @@ pub fn is_fair_visible_exit(rt: &PalRuntime, ev: &Event, cam_x: i32, cam_y: i32)
     is_exit_or_stair_event(rt, ev, true)
 }
 
+/// Returns `true` if `ev` is an on-screen, sprite-less persistent read-only landmark baked into
+/// the map art (e.g. steles, statues, tombstones, locked doors, signs) that is safe to surface in
+/// `--obs fair` without leaking hidden loot or secret passages (#124, #234, #277).
+///
+/// All four conditions must hold:
+/// 1. `sprite_id == 0`, active (`state > 0`, `vanish_time <= 0`).
+/// 2. `trigger_mode` is `2` or `3` (persistent search; `1` = hidden one-shot pickups stay hidden).
+/// 3. World position is inside the current 320x200 viewport.
+/// 4. Every reachable opcode in `ev.trigger` is pure dialogue/display (`is_pure_inspect_dialogue_script`)
+///    — so secret passages like `s1` `ev#10` (`party_set_pos` / `npc_walk_step`) stay strictly hidden.
+pub fn is_fair_visible_spriteless_landmark(
+    rt: &PalRuntime,
+    ev: &Event,
+    cam_x: i32,
+    cam_y: i32,
+) -> bool {
+    if ev.sprite_id != 0 || ev.state <= 0 || ev.vanish_time > 0 {
+        return false;
+    }
+    if !matches!(ev.trigger_mode, 2 | 3) {
+        return false;
+    }
+    let sx = ev.x - cam_x;
+    let sy = ev.y - cam_y;
+    if !(0..320).contains(&sx) || !(0..200).contains(&sy) {
+        return false;
+    }
+    let Some(g) = rt.game.as_ref() else {
+        return false;
+    };
+    is_pure_inspect_dialogue_script(&g.prog, ev.trigger.label)
+}
+
+/// Returns `true` iff every reachable instruction from `start_label` is pure read-only dialogue
+/// or presentation (`say`, `dialogue_pos_*`, `video_redraw`, `pause_yield`, `replace_and_yield`,
+/// `jump`, `end`), with at least one `say` (`0xFFFF`).
+fn is_pure_inspect_dialogue_script(prog: &pal_core::script::Program, start_label: u32) -> bool {
+    if start_label == 0 {
+        return false;
+    }
+    let mut stack = vec![start_label];
+    let mut visited: Vec<u32> = Vec::with_capacity(8);
+    let mut seen_say = false;
+    while let Some(lbl) = stack.pop() {
+        if lbl == 0 || visited.contains(&lbl) {
+            continue;
+        }
+        if visited.len() >= 8 {
+            return false;
+        }
+        visited.push(lbl);
+        let Some(block) = prog.block(lbl) else {
+            return false;
+        };
+        for op in block.iter().take(32) {
+            match op.op {
+                0x0000 | 0x0001 => break, // end, pause_yield
+                0xFFFF => seen_say = true, // say
+                0x0005 | 0x003B | 0x003C | 0x003D | 0x003E => {} // video_redraw, dialogue_pos_*
+                0x0002 => {
+                    // replace_and_yield: the swapped target must also be pure read-only dialogue
+                    if op.lbl[0] != 0 {
+                        stack.push(op.lbl[0]);
+                    }
+                    break;
+                }
+                0x0003 => {
+                    // jump: both branches (if present) must stay pure read-only dialogue
+                    if op.lbl[0] != 0 {
+                        stack.push(op.lbl[0]);
+                    }
+                    if op.lbl[2] != 0 {
+                        stack.push(op.lbl[2]);
+                    }
+                    if op.a[1] == 0 {
+                        break;
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+    seen_say
+}
+
+/// Whether `ev` is visible to the player in `--obs fair` across listing, minimap, `goto`, and
+/// `talk` (#234, #277, #124).
+pub fn is_fair_visible_event(rt: &PalRuntime, ev: &Event, cam_x: i32, cam_y: i32) -> bool {
+    event_visible_in_viewport(rt, ev, cam_x, cam_y)
+        || (ev.sprite_id == 0 && is_fair_visible_exit(rt, ev, cam_x, cam_y))
+        || is_fair_visible_spriteless_landmark(rt, ev, cam_x, cam_y)
+}
+
 /// Returns `true` iff `start_label` executes ONLY pure stair-walk opcodes (`party_set_dir_frame`,
 /// `party_walk_step`, `wait_ticks`, `video_redraw`, `end`, and unconditional `jump` with counter==0),
 /// with at least one `party_walk_step` (`0x006E`) and zero dialogue/battle/branch/state mutations.
@@ -503,7 +596,12 @@ pub fn describe_event(rt: &PalRuntime, ev: &Event, fair: bool) -> (&'static str,
             "npc" => tr_lang(lang, "NPC", "NPC", "NPC"),
             _ => tr_lang(lang, "物件", "物件", "Object"),
         };
-        return (kind, label, format!("sprite={}", ev.sprite_id));
+        let hint = if ev.sprite_id == 0 {
+            String::new()
+        } else {
+            format!("sprite={}", ev.sprite_id)
+        };
+        return (kind, label, hint);
     }
 
     let mut is_portal = false;
