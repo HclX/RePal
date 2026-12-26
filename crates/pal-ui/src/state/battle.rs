@@ -505,14 +505,14 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= cols {
-                            self.grid_cursor -= cols;
-                        }
+                        // Authentic SDLPAL `itemmenu.c:107-108` / `magicmenu.c:111-112`: clamp to 0.
+                        self.grid_cursor = self.grid_cursor.saturating_sub(cols);
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + cols < count {
-                            self.grid_cursor += cols;
+                        // Authentic SDLPAL `itemmenu.c:109-110` / `magicmenu.c:113-114`: clamp to count - 1.
+                        if count > 0 {
+                            self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
                         }
                         UiAction::None
                     }
@@ -737,14 +737,14 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= cols {
-                            self.grid_cursor -= cols;
-                        }
+                        // Authentic SDLPAL `itemmenu.c:107-108` / `magicmenu.c:111-112`: clamp to 0.
+                        self.grid_cursor = self.grid_cursor.saturating_sub(cols);
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + cols < count {
-                            self.grid_cursor += cols;
+                        // Authentic SDLPAL `itemmenu.c:109-110` / `magicmenu.c:113-114`: clamp to count - 1.
+                        if count > 0 {
+                            self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
                         }
                         UiAction::None
                     }

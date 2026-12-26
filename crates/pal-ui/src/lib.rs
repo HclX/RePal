@@ -423,6 +423,7 @@ mod tests {
         assert_eq!(ui.grid_cursor, 1);
 
         // Multi-party single-target healing magic enters FieldMagicTarget (SDLPAL PAL_InGameMagicMenu)
+        // and always defaults to party slot 0 (`uigame.c:766`).
         state.roles[1].hp = 40;
         state.roles[1].max_hp = 100;
         ui.set_view(UiView::MagicGrid);
@@ -433,17 +434,17 @@ mod tests {
             UiView::FieldMagicTarget {
                 caster_idx: 0,
                 magic_id: 297,
-                target_idx: 1,
+                target_idx: 0,
             }
         );
         // Right/Left switches target; Confirm casts on target_idx
-        ui.on_key(UiKey::Left, &state, None);
+        ui.on_key(UiKey::Right, &state, None);
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, None),
             UiAction::CastMagic {
                 magic_id: 297,
                 role_idx: 0,
-                target_idx: Some(0),
+                target_idx: Some(1),
             }
         );
     }

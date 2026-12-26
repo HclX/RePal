@@ -476,14 +476,14 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= cols {
-                            self.grid_cursor -= cols;
-                        }
+                        // Authentic SDLPAL `itemmenu.c:107-108`: clamp `idx - cols` to `0`.
+                        self.grid_cursor = self.grid_cursor.saturating_sub(cols);
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + cols < count {
-                            self.grid_cursor += cols;
+                        // Authentic SDLPAL `itemmenu.c:109-110`: clamp `idx + cols` to `count - 1`.
+                        if count > 0 {
+                            self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
                         }
                         UiAction::None
                     }
@@ -680,14 +680,14 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= cols {
-                            self.grid_cursor -= cols;
-                        }
+                        // Authentic SDLPAL `magicmenu.c:111-112`: clamp `idx - cols` to `0`.
+                        self.grid_cursor = self.grid_cursor.saturating_sub(cols);
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + cols < count {
-                            self.grid_cursor += cols;
+                        // Authentic SDLPAL `magicmenu.c:113-114`: clamp `idx + cols` to `count - 1`.
+                        if count > 0 {
+                            self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
                         }
                         UiAction::None
                     }
@@ -721,26 +721,12 @@ impl UiState {
                             if !target_all
                                 && state.roles[role_id].mp >= mp_cost
                             {
-                                // Default to lowest-HP% living party member (or active caster if all full HP).
-                                let default_target = state
-                                    .party
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(idx, pm)| {
-                                        let r = &state.roles[(pm.role_id as usize).min(5)];
-                                        if r.hp > 0 && r.hp < r.max_hp {
-                                            Some((idx, (r.hp as f64) / (r.max_hp.max(1) as f64)))
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                                    .map(|(idx, _)| idx)
-                                    .unwrap_or_else(|| self.active_role_idx.min(state.party.len() - 1));
+                                // Authentic SDLPAL `PAL_InGameMagicMenu` (`uigame.c:766`):
+                                // target selection always defaults to party slot 0.
                                 self.view = UiView::FieldMagicTarget {
                                     caster_idx: self.active_role_idx,
                                     magic_id,
-                                    target_idx: default_target,
+                                    target_idx: 0,
                                 };
                                 UiAction::None
                             } else {
