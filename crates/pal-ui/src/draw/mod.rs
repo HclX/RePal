@@ -19,8 +19,8 @@ use battle::{draw_battle_hud, draw_battle_party_strip, draw_battle_victory};
 use dialog::draw_dialog;
 use grids::{draw_item_grid, draw_magic_grid, draw_replay_chapters, draw_save_load_slots, draw_shop};
 use menus::{
-    draw_equip_fbp001, draw_field_target_boxes, draw_item_submenu, draw_remake_submenu,
-    draw_role_select, draw_root_menu, draw_status_fbp000, draw_system_submenu,
+    draw_equip_fbp001, draw_equip_item_target, draw_field_target_boxes, draw_item_submenu,
+    draw_remake_submenu, draw_role_select, draw_root_menu, draw_status_fbp000, draw_system_submenu,
 };
 use overlays::{draw_replay_finished, draw_title, draw_title_options};
 
@@ -551,6 +551,9 @@ pub fn draw_ui(
         }
         UiView::StatusFbp000 => draw_status_fbp000(fb, cache, fonts, ui, state, s, hd),
         UiView::EquipFbp001 => draw_equip_fbp001(fb, cache, fonts, ui, state, s, hd),
+        UiView::EquipItemTarget { item_id, target_idx } => {
+            draw_equip_item_target(fb, cache, fonts, ui, state, item_id, target_idx, s, hd);
+        }
         UiView::MagicGrid => draw_magic_grid(fb, cache, fonts, ui, state, s, hd),
         UiView::FieldMagicTarget { target_idx, .. } => {
             draw_magic_grid(fb, cache, fonts, ui, state, s, hd);
@@ -584,6 +587,7 @@ pub fn draw_ui(
         UiView::MagicGrid
             | UiView::ItemGrid
             | UiView::EquipFbp001
+            | UiView::EquipItemTarget { .. }
             | UiView::FieldMagicTarget { .. }
             | UiView::FieldItemTarget { .. }
     );

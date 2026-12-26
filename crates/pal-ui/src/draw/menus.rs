@@ -917,3 +917,206 @@ pub(super) fn draw_equip_fbp001(
         );
     }
 }
+
+/// Authentic SDLPAL `PAL_EquipItemMenu` (`uigame.c:1794-1963`, `palcfg.c:311-334`) backed by `FBP_001`.
+/// Shown when picking an equippable item from `ItemGrid` in equip mode (`W` or `物品 -> 裝備`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_equip_item_target(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    ui: &mut UiState,
+    state: &GameState,
+    item_id: u16,
+    target_idx: usize,
+    s: i32,
+    hd: bool,
+) {
+    let has_fbp = blit_fbp_fullscreen(fb, cache, 1, hd);
+    if !has_fbp {
+        fb.fill_rect(0, 0, fb.width as i32, fb.height as i32, Color::rgba(28, 22, 16, 245));
+    }
+
+    let classic_wor16 = !hd && fonts.has_wor16_bitmap();
+    let draw_dynamic_labels = !(classic_wor16 && !ui.lang.is_en());
+    let n_party = state.party.len().max(1);
+    let cur = target_idx.min(n_party - 1);
+    let cur_role_id = state
+        .party
+        .get(cur)
+        .map(|p| p.role_id as usize)
+        .unwrap_or(0)
+        .min(5);
+    let role = &state.roles[cur_role_id];
+
+    // Item picture in the top-left image box (`EquipImageBox = (8, 8)`, blit at +8,+8).
+    if item_id > 0 {
+        blit_atlas_frame_fit(
+            fb,
+            cache,
+            "ui",
+            "ball",
+            ui.catalog.item_icon(item_id),
+            16 * s,
+            16 * s,
+            48 * s,
+            48 * s,
+            hd,
+        );
+    }
+
+    // Current equipment of the highlighted party member (`EquipNames` at `(130, 11 + 22*i)`).
+    let equip_labels = [
+        tr(ui, "頭戴", "头戴", "Head"),
+        tr(ui, "披掛", "披挂", "Cloak"),
+        tr(ui, "身穿", "身穿", "Armor"),
+        tr(ui, "手持", "手持", "Weapon"),
+        tr(ui, "腳穿", "脚穿", "Boots"),
+        tr(ui, "配帶", "佩带", "Charm"),
+    ];
+    let is_en = ui.lang.is_en();
+    let lbl_x = if is_en { 82 } else { 92 };
+    let lbl_px = if is_en { (9 * s) as u16 } else { (11 * s) as u16 };
+    let val_x = if is_en { 134 } else { 130 };
+    let val_px = if classic_wor16 {
+        (16 * s) as u16
+    } else if is_en {
+        (9 * s) as u16
+    } else {
+        (10 * s) as u16
+    };
+    let item_color_normal = if classic_wor16 {
+        Color([196, 184, 172, 255])
+    } else {
+        Color::PAPER_TEXT
+    };
+    for slot in 0..6 {
+        let ry = 11 + (slot as i32) * 22;
+        if draw_dynamic_labels {
+            fonts.draw_text_outlined(
+                fb,
+                lbl_x * s,
+                ry * s,
+                equip_labels[slot],
+                lbl_px,
+                Color::GOLD_HI,
+                Color::BLACK,
+            );
+        }
+        let eq_id = role.equipment[slot];
+        if eq_id > 0 {
+            let eq_name = ui.catalog.item_name(eq_id);
+            fonts.draw_text_outlined(fb, val_x * s, ry * s, &eq_name, val_px, item_color_normal, Color::BLACK);
+        } else if !classic_wor16 {
+            fonts.draw_text_outlined(
+                fb,
+                val_x * s,
+                ry * s,
+                tr(ui, "無", "无", "None"),
+                val_px,
+                item_color_normal,
+                Color::BLACK,
+            );
+        }
+    }
+
+    // Stats of the highlighted party member (`EquipStatusValues` at `(260, 14 + 22*i)`).
+    let right_stats = [
+        (tr(ui, "武術", "武术", "ATK"), role.stats[0]),
+        (tr(ui, "靈力", "灵力", "MAG"), role.stats[1]),
+        (tr(ui, "防禦", "防御", "DEF"), role.stats[2]),
+        (tr(ui, "身法", "身法", "AGI"), role.stats[3]),
+        (tr(ui, "吉運", "吉运", "LUK"), role.stats[4]),
+    ];
+    for (i, (label, val)) in right_stats.iter().enumerate() {
+        let ly = 10 + (i as i32) * 22;
+        if draw_dynamic_labels {
+            fonts.draw_text_outlined(fb, 226 * s, ly * s, label, (11 * s) as u16, Color::GOLD_HI, Color::BLACK);
+        }
+        draw_pal_number(
+            fb,
+            cache,
+            (*val).max(0) as u32,
+            4,
+            260,
+            14 + (i as i32) * 22,
+            NumColor::Cyan,
+            true,
+            s,
+            hd,
+        );
+    }
+
+    // Party role list box (`EquipRoleListBox = (2, 95)`, rows = `max_party_idx`, cols = 2 for CJK
+    // matching `PAL_WordMaxWidth(36, 4) - 1` at `uigame.c:1920`, wider for English names).
+    let box_x = 2;
+    let box_y = 95;
+    let n_rows = (n_party as i32 - 1).max(0);
+    let n_cols = if is_en { 4 } else { 2 };
+    let (bw, _) = draw_pal_box(fb, cache, box_x, box_y, n_rows, n_cols, 0, s, hd);
+    let mask = if item_id > 0 {
+        ui.catalog.item_equip_mask.get(&item_id).copied().unwrap_or(0)
+    } else {
+        0
+    };
+    for (i, p) in state.party.iter().enumerate() {
+        let rid = p.role_id as usize;
+        let can_equip = item_id > 0 && (mask == 0 || (mask & (1 << rid)) != 0);
+        let color = if i == cur {
+            if can_equip {
+                if classic_wor16 {
+                    ui.classic_selected_color()
+                } else {
+                    Color::GOLD_HI
+                }
+            } else {
+                Color([212, 108, 92, 255])
+            }
+        } else if can_equip {
+            item_color_normal
+        } else if classic_wor16 {
+            Color([164, 40, 32, 255])
+        } else {
+            Color([140, 128, 118, 255])
+        };
+        let ry = box_y + 13 + (i as i32) * 18;
+        let rname = ui.catalog.role_name(p.role_id).to_string();
+        fonts.draw_text_outlined(
+            fb,
+            (box_x + 13) * s,
+            ry * s,
+            &rname,
+            if classic_wor16 { (16 * s) as u16 } else { (11 * s) as u16 },
+            color,
+            Color::BLACK,
+        );
+        ui.hit_rects.push(HitRect {
+            x: box_x + 6,
+            y: ry - 2,
+            w: (bw - 12).max(48),
+            h: 18,
+            tag: HitTag::RoleSelectItem(i),
+        });
+    }
+
+    // Selected item name (`EquipItemName = (5, 70)`) and amount (`EquipItemAmount = (51, 57)`).
+    if item_id > 0 {
+        let iname = ui.catalog.item_name(item_id);
+        let amt = state.inventory.get(&item_id).copied().unwrap_or(0);
+        let name_color = if classic_wor16 {
+            Color([244, 240, 148, 255])
+        } else {
+            Color::GOLD_HI
+        };
+        fonts.draw_text_outlined(
+            fb,
+            5 * s,
+            70 * s,
+            &iname,
+            if classic_wor16 { (16 * s) as u16 } else { (10 * s) as u16 },
+            name_color,
+            Color::BLACK,
+        );
+        draw_pal_number(fb, cache, amt as u32, 2, 51, 57, NumColor::Cyan, true, s, hd);
+    }
+}

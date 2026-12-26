@@ -35,6 +35,7 @@ pub fn ui_view_id(view: &UiView) -> &'static str {
         UiView::RoleSelect(RoleSelectTarget::Equip) => "role_select_equip",
         UiView::StatusFbp000 => "status",
         UiView::EquipFbp001 => "equip",
+        UiView::EquipItemTarget { .. } => "equip_target",
         UiView::MagicGrid => "magic_grid",
         UiView::FieldMagicTarget { .. } => "field_magic_target",
         UiView::ItemSubmenu => "item_submenu",

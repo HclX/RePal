@@ -732,7 +732,11 @@ impl PalRuntime {
         }
         if matches!(
             prev_view,
-            UiView::ItemGrid | UiView::MagicGrid | UiView::StatusFbp000 | UiView::EquipFbp001
+            UiView::ItemGrid
+                | UiView::MagicGrid
+                | UiView::StatusFbp000
+                | UiView::EquipFbp001
+                | UiView::EquipItemTarget { .. }
         ) && matches!(self.ui.view, UiView::None)
         {
             self.wave_menu_phase_snapped = true;
@@ -1101,10 +1105,31 @@ impl PalRuntime {
                 true
             }
             UiAction::EquipItem {
-                item_id, role_idx, ..
+                item_id,
+                role_idx,
+                slot,
             } => {
+                let equip_target = match self.ui.view {
+                    UiView::EquipItemTarget { target_idx, .. } => Some(target_idx),
+                    _ => None,
+                };
                 let r = party_role(g, role_idx);
-                g.equip_from_menu(r, item_id);
+                let prev_equipped = g
+                    .world
+                    .roles
+                    .get(r)
+                    .and_then(|role| role.equipment.get(slot))
+                    .copied()
+                    .unwrap_or(0);
+                let ok = g.equip_from_menu(r, item_id);
+                // Authentic SDLPAL `uigame.c:1859,2042-2045` & `script.c:809`:
+                // `PAL_EquipItemMenu` stays open holding `wLastUnequippedItem` (0 exits on next key).
+                if let (true, Some(target_idx)) = (ok, equip_target) {
+                    self.ui.set_view(UiView::EquipItemTarget {
+                        item_id: prev_equipped,
+                        target_idx,
+                    });
+                }
                 true
             }
             UiAction::CastMagic {
@@ -1958,6 +1983,14 @@ fn hash_ui_view(h: &mut Fnv64, view: &UiView) {
         }
         UiView::StatusFbp000 => h.u8(6),
         UiView::EquipFbp001 => h.u8(7),
+        UiView::EquipItemTarget {
+            item_id,
+            target_idx,
+        } => {
+            h.u8(27);
+            h.u16(item_id);
+            h.usize(target_idx);
+        }
         UiView::MagicGrid => h.u8(8),
         UiView::FieldMagicTarget {
             caster_idx,

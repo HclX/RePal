@@ -81,6 +81,7 @@ impl UiState {
                         self.root_cursor = 0;
                         self.sys_sub_cursor = 0;
                         self.field_item_memory = 0;
+                        self.field_item_target_cursor = 0;
                         self.view = UiView::None;
                         UiAction::NewGame
                     }
@@ -512,32 +513,31 @@ impl UiState {
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
                             if self.item_grid_equip_mode {
-                                // Authentic SDLPAL `itemmenu.c` / `uigame.c`: in Equip mode,
-                                // non-equippable items cannot be used or equipped.
-                                let Some(&slot) = self.catalog.item_equip_slot.get(&item_id) else {
-                                    return UiAction::None;
-                                };
-                                let role_id = state
-                                    .party
-                                    .get(self.active_role_idx)
-                                    .map(|p| p.role_id as usize)
-                                    .unwrap_or(0);
-                                let mask = self.catalog.item_equip_mask.get(&item_id).copied().unwrap_or(0);
-                                if mask != 0 && (mask & (1 << role_id)) == 0 {
+                                // Authentic SDLPAL `play.c:350-358`, `itemmenu.c:285`, `uigame.c:1853`:
+                                // any equippable item opens `PAL_EquipItemMenu(wItem)` defaulting to
+                                // party slot 0, regardless of whether `active_role_idx` can equip it.
+                                if !self.catalog.item_equip_slot.contains_key(&item_id) {
                                     return UiAction::None;
                                 }
-                                return UiAction::EquipItem {
+                                self.view = UiView::EquipItemTarget {
                                     item_id,
-                                    role_idx: self.active_role_idx,
-                                    slot: slot as usize,
+                                    target_idx: 0,
                                 };
+                                return UiAction::None;
                             }
                             let usable = self.catalog.item_usable.get(&item_id).copied().unwrap_or(false);
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
                             if usable && consumable && !target_all {
-                                // Authentic SDLPAL `uigame.c:1311`: `PAL_ItemUseMenu` defaults to slot 0.
-                                self.view = UiView::FieldItemTarget { item_id, target_idx: 0 };
+                                // Authentic SDLPAL `uigame.c:1311,1320-1323`: static `sSelectedPlayer`
+                                // persists across calls and wraps to 0 only when out of bounds.
+                                let target_idx = if self.field_item_target_cursor < state.party.len() {
+                                    self.field_item_target_cursor
+                                } else {
+                                    0
+                                };
+                                self.field_item_target_cursor = target_idx;
+                                self.view = UiView::FieldItemTarget { item_id, target_idx };
                                 UiAction::None
                             } else {
                                 UiAction::UseItem {
@@ -568,17 +568,21 @@ impl UiState {
                     }
                     UiKey::Left | UiKey::Up => {
                         // Authentic SDLPAL `uigame.c:1473-1480`: wrap around `0 -> max`.
+                        let next_idx = (target_idx + n - 1) % n;
+                        self.field_item_target_cursor = next_idx;
                         self.view = UiView::FieldItemTarget {
                             item_id,
-                            target_idx: (target_idx + n - 1) % n,
+                            target_idx: next_idx,
                         };
                         UiAction::None
                     }
                     UiKey::Right | UiKey::Down => {
                         // Authentic SDLPAL `uigame.c:1481-1488`: wrap around `max -> 0`.
+                        let next_idx = (target_idx + 1) % n;
+                        self.field_item_target_cursor = next_idx;
                         self.view = UiView::FieldItemTarget {
                             item_id,
-                            target_idx: (target_idx + 1) % n,
+                            target_idx: next_idx,
                         };
                         UiAction::None
                     }
@@ -586,6 +590,58 @@ impl UiState {
                         item_id,
                         role_idx: target_idx,
                     },
+                    _ => UiAction::None,
+                }
+            }
+            UiView::EquipItemTarget { item_id, mut target_idx } => {
+                // Authentic SDLPAL `uigame.c:2009-2012`: when `wLastUnequippedItem == 0`,
+                // any keypress exits `PAL_EquipItemMenu` back to `ItemGrid`.
+                if item_id == 0 {
+                    self.view = UiView::ItemGrid;
+                    return UiAction::None;
+                }
+                let n = state.party.len().max(1);
+                target_idx = target_idx.min(n - 1);
+                match key {
+                    UiKey::Cancel | UiKey::MenuToggle => {
+                        self.view = UiView::ItemGrid;
+                        UiAction::None
+                    }
+                    UiKey::Left | UiKey::Up => {
+                        // Authentic SDLPAL `uigame.c:2014-2021`: wrap around `0 -> max`.
+                        self.view = UiView::EquipItemTarget {
+                            item_id,
+                            target_idx: (target_idx + n - 1) % n,
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Right | UiKey::Down => {
+                        // Authentic SDLPAL `uigame.c:2022-2029`: wrap around `max -> 0`.
+                        self.view = UiView::EquipItemTarget {
+                            item_id,
+                            target_idx: (target_idx + 1) % n,
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Confirm => {
+                        let Some(&slot) = self.catalog.item_equip_slot.get(&item_id) else {
+                            return UiAction::None;
+                        };
+                        let role_id = state
+                            .party
+                            .get(target_idx)
+                            .map(|p| p.role_id as usize)
+                            .unwrap_or(0);
+                        let mask = self.catalog.item_equip_mask.get(&item_id).copied().unwrap_or(0);
+                        if mask != 0 && (mask & (1 << role_id)) == 0 {
+                            return UiAction::None;
+                        }
+                        UiAction::EquipItem {
+                            item_id,
+                            role_idx: target_idx,
+                            slot: slot as usize,
+                        }
+                    }
                     _ => UiAction::None,
                 }
             }

@@ -90,6 +90,8 @@ pub enum UiView {
     RoleSelect(RoleSelectTarget),
     StatusFbp000,
     EquipFbp001,
+    /// SDLPAL `PAL_EquipItemMenu` (`uigame.c:1794-2050`): pick which party member equips `item_id`.
+    EquipItemTarget { item_id: u16, target_idx: usize },
     MagicGrid,
     FieldMagicTarget { caster_idx: usize, magic_id: u16, target_idx: usize },
     ItemSubmenu,
@@ -334,6 +336,9 @@ pub struct UiState {
     pub battle_memory: [RoleBattleMemory; 6],
     pub field_magic_memory: [u16; 6],
     pub field_item_memory: u16,
+    /// Authentic SDLPAL `PAL_ItemUseMenu` (`uigame.c:1311`): remembers last selected target slot
+    /// across invocations, resetting to `0` only if `>= party.len()`.
+    pub field_item_target_cursor: usize,
     pub music_on: bool,
     pub sfx_on: bool,
     pub hd_mode: bool,
@@ -466,6 +471,7 @@ impl UiState {
             battle_memory: [RoleBattleMemory::default(); 6],
             field_magic_memory: [0; 6],
             field_item_memory: 0,
+            field_item_target_cursor: 0,
             music_on: true,
             sfx_on: true,
             hd_mode: true,

@@ -68,7 +68,8 @@ impl UiState {
                 let mut changed = false;
                 match &mut self.view {
                     UiView::FieldMagicTarget { target_idx, .. }
-                    | UiView::FieldItemTarget { target_idx, .. } => {
+                    | UiView::FieldItemTarget { target_idx, .. }
+                    | UiView::EquipItemTarget { target_idx, .. } => {
                         if *target_idx != i {
                             *target_idx = i;
                             changed = true;

@@ -1041,4 +1041,116 @@ mod tests {
         assert_eq!(ui.save_marquee_offset_px, 0);
         assert_eq!(ui.save_marquee_tick, 0);
     }
+
+    #[test]
+    fn field_item_target_memory_wrap_and_equip_item_menu() {
+        let mut state = GameState::new();
+        state.party.push(pal_core::state::PartyMember {
+            role_id: 1,
+            x: 0,
+            y: 0,
+            dir: 0,
+            frame: 0,
+        });
+        state.inventory.insert(107, 2);
+        state.inventory.insert(238, 1);
+
+        let mut ui = UiState::new();
+        ui.catalog.item_usable.insert(107, true);
+        ui.catalog.item_consumable.insert(107, true);
+        ui.catalog.item_target_all.insert(107, false);
+        ui.catalog.item_equip_slot.insert(238, 4);
+        ui.catalog.item_equip_mask.insert(238, 1 << 1); // role 1 only
+
+        // FieldItemTarget wraps around and remembers sSelectedPlayer across calls.
+        ui.item_grid_equip_mode = false;
+        ui.grid_cursor = 0;
+        ui.view = UiView::ItemGrid;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 0
+            }
+        );
+        // Up wraps 0 -> 1
+        assert_eq!(ui.on_key(UiKey::Up, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 1
+            }
+        );
+        // Cancel -> ItemGrid, reopen -> remembers slot 1
+        assert_eq!(ui.on_key(UiKey::Cancel, &state, None), UiAction::None);
+        assert_eq!(ui.view, UiView::ItemGrid);
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 1
+            }
+        );
+        // Shrink party to 1 -> resets memory to 0
+        state.party.truncate(1);
+        ui.view = UiView::ItemGrid;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 0
+            }
+        );
+
+        // EquipItemTarget opens even when active_role_idx (0) cannot equip the item.
+        state.party.push(pal_core::state::PartyMember {
+            role_id: 1,
+            x: 0,
+            y: 0,
+            dir: 0,
+            frame: 0,
+        });
+        ui.active_role_idx = 0;
+        ui.item_grid_equip_mode = true;
+        ui.grid_cursor = 1; // item 238
+        ui.view = UiView::ItemGrid;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::EquipItemTarget {
+                item_id: 238,
+                target_idx: 0
+            }
+        );
+        // Role 0 cannot equip 238 -> ignored
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        // Wrap Up -> role 1, Confirm -> EquipItem
+        assert_eq!(ui.on_key(UiKey::Up, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::EquipItemTarget {
+                item_id: 238,
+                target_idx: 1
+            }
+        );
+        assert_eq!(
+            ui.on_key(UiKey::Confirm, &state, None),
+            UiAction::EquipItem {
+                item_id: 238,
+                role_idx: 1,
+                slot: 4,
+            }
+        );
+        // When wLastUnequippedItem == 0, any key exits to ItemGrid
+        ui.view = UiView::EquipItemTarget {
+            item_id: 0,
+            target_idx: 1,
+        };
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(ui.view, UiView::ItemGrid);
+    }
 }

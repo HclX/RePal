@@ -161,9 +161,22 @@ impl Game {
         } else {
             let slot = self.item_slot(item_id).unwrap_or(5);
             let old = self.world.roles[role].equipment[slot];
+            let prev_qty = self.world.inventory.get(&item_id).copied().unwrap_or(0);
+            let old_qty = if old > 0 {
+                self.world.inventory.get(&old).copied().unwrap_or(0)
+            } else {
+                0
+            };
             self.world.remove_item(item_id, 1);
             if old > 0 {
                 self.world.add_item(old, 1);
+                // Authentic SDLPAL `script.c:785-797`: replace in place when swapping 1-for-1
+                // and the previously equipped item wasn't already in inventory.
+                if prev_qty == 1 && old_qty == 0 {
+                    if let Some(pos) = self.world.inventory_order.iter().position(|&id| id == item_id) {
+                        self.world.inventory_order[pos] = old;
+                    }
+                }
             }
             self.world.roles[role].equipment[slot] = item_id;
             self.recompute_equip_effects(role);
