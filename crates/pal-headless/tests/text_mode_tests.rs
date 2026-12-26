@@ -671,7 +671,9 @@ fn text_mode_batch3_regressions_validation_use_goto_lang_hd_and_layer() {
         let k_confirm2 = engine.execute_sync(&mut host, "key confirm", false);
         assert_eq!(k_confirm2.response["ok"], true);
     }
-    let _ = engine.execute_sync(&mut host, "close", false);
+    while host.runtime().ui.is_modal_open() {
+        let _ = engine.execute_sync(&mut host, "close", false);
+    }
 
     // 4. #203: Unreachable `goto` returns `ok: false` and `artifacts.goto.reached == false`.
     let unreachable = engine.execute_sync(&mut host, "goto 0 0", false);

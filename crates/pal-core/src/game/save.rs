@@ -162,7 +162,9 @@ impl Game {
         }
         // Build and validate into a temporary World before aborting/mutating self.world.
         let seed = data.get("rng").and_then(Value::as_u64).unwrap_or(self.world.rng.state as u64) as u32;
-        let next_world = super::world::World::new_game(&self.data, &mut self.prog, seed);
+        let mut next_world = super::world::World::new_game(&self.data, &mut self.prog, seed);
+        // `save_json` stores raw `rng.state`, so restore it directly instead of re-hashing via `GameRng::new`.
+        next_world.rng.state = seed;
         let role_count = next_world.roles.len();
         let parsed_party: Vec<PartyMember> = party
             .iter()

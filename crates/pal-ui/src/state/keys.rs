@@ -180,7 +180,7 @@ impl UiState {
             UiView::Dialog => {
                 // Authentic SDLPAL `text.c:1602-1608`: `kKeySearch | kKeyMenu` while typing skips
                 // to the full page after the current `UTIL_Delay(delay_ms)` slice finishes.
-                if self.dialog.classic_typewriter_chars.is_some() {
+                if self.classic_strict && self.dialog.classic_typewriter_chars.is_some() {
                     if matches!(key, UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle) {
                         self.dialog.classic_skip_pending = true;
                     }
