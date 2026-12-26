@@ -807,6 +807,9 @@ impl Game {
         self.pending_manual_split = false;
         self.auto_cd = 0;
         self.auto_frame_num = 0;
+        self.party_walk_step_frame = None;
+        self.vmc.just_finished_event = false;
+        self.vmc.from_search = false;
         self.npc_walks.clear();
         let sid = self.world.scene_id;
         let label = self.scene_label(sid);
@@ -1004,11 +1007,14 @@ impl Game {
     pub fn abort_foreground(&mut self) {
         self.fg = None;
         self.vmc.pending_scene_enter = false;
+        self.vmc.pending_load_scene = None;
         self.vmc.pending_item_triggered_event = 0;
         self.vmc.using_item = false;
+        self.vmc.item_script_failed = false;
         self.vmc.need_fade_in = false;
         self.vmc.ran_fade_in = false;
         self.vmc.just_finished_event = false;
+        self.vmc.from_search = false;
     }
 
     /// Switch to `scene_id`, ask the host for its assets and optionally run its enter script.
