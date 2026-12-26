@@ -2033,9 +2033,9 @@ mod batch_d1_parity_tests {
         let hp_before = g.battle.as_ref().unwrap().enemies[0].hp;
         g.cmds.clear();
 
-        // Explicit throw via encode_throw_target(0) throws even though `usable == true`
-        // and decrements inventory even though `consumable == false` (`fight.c:4390-4400`).
-        let _ = g.battle_hero_action(
+        // Explicit throw via encode_throw_target(0) throws even though `usable == true`:
+        // stage 0 plays the 640ms windup (`fight.c:4332-4360`) before running/consuming.
+        let next = g.battle_hero_action(
             0,
             BattleCmd::ItemTarget {
                 item: 450,
@@ -2043,9 +2043,21 @@ mod batch_d1_parity_tests {
             },
             0,
         );
+        assert_eq!(next, Some(1));
+        assert_eq!(g.world.inventory.get(&450), Some(&2));
+        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::PlaySfx(10))));
+        // Stage 1 deals damage and decrements inventory even though `consumable == false` (`fight.c:4367`).
+        let done = g.battle_hero_action(
+            0,
+            BattleCmd::ItemTarget {
+                item: 450,
+                target: encode_throw_target(0),
+            },
+            1,
+        );
+        assert_eq!(done, None);
         assert!(g.battle.as_ref().unwrap().enemies[0].hp < hp_before);
         assert_eq!(g.world.inventory.get(&450), Some(&1));
-        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::PlaySfx(10))));
     }
 
     #[test]

@@ -314,14 +314,29 @@ impl Game {
             }
             BattleCmd::Magic { magic, target } => self.battle_magic(h, role, magic, target, stage),
             BattleCmd::Coop { target } => self.battle_coop(h, role, target, stage),
-            BattleCmd::Item { item } => self.battle_use_item(h, role, item, None),
-            BattleCmd::ItemTarget { item, target } => self.battle_use_item(h, role, item, Some(target)),
+            BattleCmd::Item { item } => self.battle_use_item(h, role, item, None, stage),
+            BattleCmd::ItemTarget { item, target } => self.battle_use_item(h, role, item, Some(target), stage),
             BattleCmd::Flee | BattleCmd::Auto => None,
         }
     }
 
     /// Execute an item (consumable heal/revive on chosen ally, or throwable weapon on chosen enemy).
-    fn battle_use_item(&mut self, h: usize, role: usize, item: u16, target: Option<usize>) -> Option<u8> {
+    ///
+    /// Authentic SDLPAL 2-stage timing (`BATTLE_FRAME_TIME = 40ms`):
+    /// - `kBattleActionUseItem` (`fight.c:2292-2338, 4378-4407`):
+    ///   - stage 0: `PAL_BattleDelay(4)` + lunge `(-15, -7)` + sfx 28 + color shift `0..6..0` (`13` frames) = `680ms`
+    ///   - stage 1: run script, consume if `consumable`, post delay `PAL_BattleDelay(8)` = `320ms`
+    /// - `kBattleActionThrowItem` (`fight.c:4332-4376`):
+    ///   - stage 0: lunge `4` frames + show item `2` + pose 5 `8` + pose 6 `2` = `640ms`
+    ///   - stage 1: run script, always consume 1, post delay `4 + 4 = 8` frames = `320ms`
+    fn battle_use_item(
+        &mut self,
+        h: usize,
+        role: usize,
+        item: u16,
+        target: Option<usize>,
+        stage: u8,
+    ) -> Option<u8> {
         let it = self.data.items.get(&item).cloned()?;
         // Reject non-usable / non-throwable items (e.g. weapons/armor) in battle.
         if !it.usable && !it.throwable {
@@ -335,31 +350,60 @@ impl Game {
             None => (false, None),
         };
         let is_throw = it.throwable && (force_throw || !it.usable);
+        let target_hero_idx = if !is_throw {
+            target.filter(|&ti| ti < self.battle.as_ref().unwrap().heroes.len()).unwrap_or(h)
+        } else {
+            h
+        };
+        if stage == 0 {
+            if self.world.item_count(item) <= 0 {
+                return None;
+            }
+            let item_name = self.item_display_name(item);
+            let actor_name = self.role_display_name(role);
+            let (sfx, windup_ms, windup_ticks) = if is_throw {
+                (10, 640u32, 32u16)
+            } else {
+                (28, 680u32, 34u16)
+            };
+            self.emit(HostCmd::PlaySfx(sfx));
+            if let Some(b) = self.battle.as_mut() {
+                b.set_banner(format!("hero#{h}:{actor_name}"), "item", item_name, windup_ticks);
+                if is_throw {
+                    b.heroes[h].lunge = (-10, -5);
+                    b.heroes[h].pose = HeroPose::AttackSlash;
+                    b.heroes[h].pose_ticks = windup_ticks;
+                } else {
+                    b.heroes[h].lunge = (-15, -7);
+                    b.heroes[h].pose = HeroPose::CastRelease;
+                    b.heroes[h].pose_ticks = windup_ticks;
+                    if it.target_all {
+                        for hh in &mut b.heroes {
+                            hh.color_shift_ticks = 26;
+                        }
+                    } else if let Some(th) = b.heroes.get_mut(target_hero_idx) {
+                        th.color_shift_ticks = 26;
+                    }
+                }
+            }
+            self.sleep_ms(windup_ms);
+            return Some(1);
+        }
+
+        if let Some(b) = self.battle.as_mut() {
+            b.heroes[h].lunge = (0, 0);
+        }
         if self.world.item_count(item) <= 0 {
             return None;
         }
-        // Authentic SDLPAL (`fight.c:4390-4400`): throwing ALWAYS consumes 1 from inventory
+        // Authentic SDLPAL (`fight.c:4367,4397-4400`): throwing ALWAYS consumes 1 from inventory
         // regardless of `it.consumable`; using only consumes when `it.consumable` is true
         // (protecting reusable key items like 紫金葫芦 #270).
         if (is_throw || it.consumable) && !self.world.remove_item(item, 1) {
             return None;
         }
-        self.emit(HostCmd::PlaySfx(if is_throw { 10 } else { 19 }));
-        let item_name = self.item_display_name(item);
-        let actor_name = self.role_display_name(role);
-        let (hx, hy) = {
-            let b = self.battle.as_mut().unwrap();
-            b.set_banner(format!("hero#{h}:{actor_name}"), "item", item_name, 26);
-            if is_throw {
-                b.heroes[h].lunge = (-16, -8);
-                b.heroes[h].pose = HeroPose::AttackSlash;
-                b.heroes[h].pose_ticks = 10;
-            } else {
-                b.heroes[h].pose = HeroPose::CastRelease;
-                b.heroes[h].pose_ticks = 12;
-            }
-            (b.heroes[h].x, b.heroes[h].y)
-        };
+        let hx = self.battle.as_ref().map(|b| b.heroes[h].x).unwrap_or(0);
+        let hy = self.battle.as_ref().map(|b| b.heroes[h].y).unwrap_or(0);
         let use_lbl = if !it.script_use.is_empty() {
             self.prog.intern(&it.script_use)
         } else {
@@ -378,11 +422,6 @@ impl Game {
             throw_lbl
         };
 
-        let target_hero_idx = if !is_throw {
-            target.filter(|&ti| ti < self.battle.as_ref().unwrap().heroes.len()).unwrap_or(h)
-        } else {
-            h
-        };
         let target_role = self
             .battle
             .as_ref()
@@ -395,7 +434,6 @@ impl Game {
             self.vmc.current_target_role = target_role;
             self.vmc.target_item_all = it.target_all;
             if let Some(b) = self.battle.as_mut() {
-                b.heroes[h].lunge = (0, 0);
                 let enemy_t = if is_throw {
                     target
                         .filter(|&ti| b.enemies.get(ti).map(|e| e.hp > 0).unwrap_or(false))
@@ -406,7 +444,7 @@ impl Game {
                 };
                 b.current_target_enemy = enemy_t;
             }
-            self.sleep_ms(220);
+            self.sleep_ms(320);
             self.request_script(script_lbl);
             return None;
         }
