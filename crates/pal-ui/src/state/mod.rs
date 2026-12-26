@@ -336,8 +336,11 @@ pub struct UiState {
     pub battle_memory: [RoleBattleMemory; 6],
     pub field_magic_memory: [u16; 6],
     pub field_item_memory: u16,
+    /// Authentic SDLPAL `gpGlobals->iCurInvMenuItem` (`itemmenu.c:309`): single global inventory
+    /// cursor index shared across field `ItemGrid` and battle `SelectItem` in `classic_strict`.
+    pub inv_cursor_idx: usize,
     /// Authentic SDLPAL `PAL_ItemUseMenu` (`uigame.c:1311`): remembers last selected target slot
-    /// across invocations, resetting to `0` only if `>= party.len()`.
+    /// across invocations in `classic_strict`, resetting to `0` only if `>= party.len()`.
     pub field_item_target_cursor: usize,
     pub music_on: bool,
     pub sfx_on: bool,
@@ -471,6 +474,7 @@ impl UiState {
             battle_memory: [RoleBattleMemory::default(); 6],
             field_magic_memory: [0; 6],
             field_item_memory: 0,
+            inv_cursor_idx: 0,
             field_item_target_cursor: 0,
             music_on: true,
             sfx_on: true,
@@ -853,10 +857,18 @@ impl UiState {
 
     fn restore_field_item_cursor(&mut self, state: &GameState) {
         let items = Self::ordered_inventory_ids(state);
-        self.grid_cursor = items
-            .iter()
-            .position(|&id| id == self.field_item_memory)
-            .unwrap_or(0);
+        if self.classic_strict {
+            self.grid_cursor = if items.is_empty() {
+                0
+            } else {
+                self.inv_cursor_idx.min(items.len() - 1)
+            };
+        } else {
+            self.grid_cursor = items
+                .iter()
+                .position(|&id| id == self.field_item_memory)
+                .unwrap_or(0);
+        }
     }
 
     fn restore_field_magic_cursor(&mut self, state: &GameState) {

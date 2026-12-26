@@ -420,15 +420,19 @@ impl BattleCtx {
     }
 
     /// SDLPAL `fight.c:753-754`: bank EXP & cash from any newly KO'd enemies immediately so
-    /// summoned enemies overwriting dead slots never lose rewards.
-    pub(crate) fn collect_dead_enemy_rewards(&mut self) {
+    /// summoned enemies overwriting dead slots never lose rewards. Returns `true` if at least one
+    /// newly KO'd enemy was collected (used to trigger `PAL_BattleFadeScene()` per `fight.c:888-894`).
+    pub(crate) fn collect_dead_enemy_rewards(&mut self) -> bool {
+        let mut any = false;
         for e in &mut self.enemies {
             if e.hp <= 0 && !e.reward_collected {
                 e.reward_collected = true;
                 self.exp_gained = self.exp_gained.saturating_add(e.exp.max(0));
                 self.cash_gained = self.cash_gained.saturating_add(e.cash.max(0));
+                any = true;
             }
         }
+        any
     }
 
     pub(super) fn add_hidden_exp_count(&mut self, role: usize, stat_idx: usize, delta: u32) {

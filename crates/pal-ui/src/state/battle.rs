@@ -231,10 +231,13 @@ impl UiState {
                     // Authentic SDLPAL 'E' key: open battle Use Item picker (#274)
                     self.battle_item_filter = BattleItemFilter::UseOnly;
                     if !self.lang.is_en() {
-                        let n = state.inventory.values().filter(|&&q| q > 0).count();
-                        if n > 0 && self.grid_cursor >= n {
-                            self.grid_cursor = n - 1;
-                        }
+                        let ids = Self::ordered_inventory_ids(state);
+                        self.grid_cursor = if self.classic_strict {
+                            if ids.is_empty() { 0 } else { self.inv_cursor_idx.min(ids.len() - 1) }
+                        } else {
+                            let last_iid = self.battle_memory[role_id].last_item_id;
+                            ids.iter().position(|&id| id == last_iid).unwrap_or(0)
+                        };
                     } else {
                         let items = self.battle_usable_items(state);
                         let last_iid = self.battle_memory[role_id].last_item_id;
@@ -247,10 +250,13 @@ impl UiState {
                     // Authentic SDLPAL 'W' key: open battle Throw Item picker (#274)
                     self.battle_item_filter = BattleItemFilter::ThrowOnly;
                     if !self.lang.is_en() {
-                        let n = state.inventory.values().filter(|&&q| q > 0).count();
-                        if n > 0 && self.grid_cursor >= n {
-                            self.grid_cursor = n - 1;
-                        }
+                        let ids = Self::ordered_inventory_ids(state);
+                        self.grid_cursor = if self.classic_strict {
+                            if ids.is_empty() { 0 } else { self.inv_cursor_idx.min(ids.len() - 1) }
+                        } else {
+                            let last_iid = self.battle_memory[role_id].last_item_id;
+                            ids.iter().position(|&id| id == last_iid).unwrap_or(0)
+                        };
                     } else {
                         let items = self.battle_usable_items(state);
                         let last_iid = self.battle_memory[role_id].last_item_id;
@@ -379,8 +385,12 @@ impl UiState {
                             self.battle_item_filter = BattleItemFilter::All;
                             if !self.lang.is_en() {
                                 let ids = Self::ordered_inventory_ids(state);
-                                let last_iid = self.battle_memory[role_id].last_item_id;
-                                self.grid_cursor = ids.iter().position(|&id| id == last_iid).unwrap_or(0);
+                                self.grid_cursor = if self.classic_strict {
+                                    if ids.is_empty() { 0 } else { self.inv_cursor_idx.min(ids.len() - 1) }
+                                } else {
+                                    let last_iid = self.battle_memory[role_id].last_item_id;
+                                    ids.iter().position(|&id| id == last_iid).unwrap_or(0)
+                                };
                             } else {
                                 let items = self.battle_usable_items(state);
                                 let last_iid = self.battle_memory[role_id].last_item_id;
@@ -552,13 +562,28 @@ impl UiState {
                                     .map(|b| b.heroes.len())
                                     .unwrap_or(state.party.len());
                                 if party_len > 1 {
-                                    // Default to lowest HP% ally (great UX for 观音咒 / 还魂咒!)
-                                    // Authentic SDLPAL `uibattle.c:661,1340` (`#ifdef PAL_CLASSIC`):
-                                    // default single-target ally cursor to party slot 0.
-                                    self.battle_ally_cursor = 0;
+                                    // In `classic_strict`, match SDLPAL `uibattle.c:661,1340` (slot 0).
+                                    // In normal HD/Classic, default to lowest HP% ally (great UX for 观音咒 / 还魂咒!).
+                                    let best_ally = if self.classic_strict {
+                                        0
+                                    } else {
+                                        battle
+                                            .as_ref()
+                                            .and_then(|b| {
+                                                b.heroes
+                                                    .iter()
+                                                    .enumerate()
+                                                    .min_by_key(|(_, h)| {
+                                                        (h.hp as u32 * 1000) / (h.max_hp.max(1) as u32)
+                                                    })
+                                                    .map(|(i, _)| i)
+                                            })
+                                            .unwrap_or(hero_idx)
+                                    };
+                                    self.battle_ally_cursor = best_ally;
                                     if let Some(b) = battle.as_deref_mut() {
                                         b.selected_enemy = None;
-                                        b.selected_ally = Some(0);
+                                        b.selected_ally = Some(best_ally);
                                     }
                                     self.view = UiView::BattleHud(BattleSubPhase::SelectAllyForMagic(magic_id));
                                     return UiAction::None;
@@ -721,56 +746,86 @@ impl UiState {
                 }
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
+                        if classic_grid {
+                            self.inv_cursor_idx = self.grid_cursor;
+                        }
                         self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
                         UiAction::None
                     }
                     UiKey::Left => {
                         if count > 0 && self.grid_cursor > 0 {
                             self.grid_cursor -= 1;
+                            if classic_grid {
+                                self.inv_cursor_idx = self.grid_cursor;
+                            }
                         }
                         UiAction::None
                     }
                     UiKey::Right => {
                         if count > 0 && self.grid_cursor + 1 < count {
                             self.grid_cursor += 1;
+                            if classic_grid {
+                                self.inv_cursor_idx = self.grid_cursor;
+                            }
                         }
                         UiAction::None
                     }
                     UiKey::Up => {
                         // Authentic SDLPAL `itemmenu.c:107-108` / `magicmenu.c:111-112`: clamp to 0.
                         self.grid_cursor = self.grid_cursor.saturating_sub(cols);
+                        if classic_grid {
+                            self.inv_cursor_idx = self.grid_cursor;
+                        }
                         UiAction::None
                     }
                     UiKey::Down => {
                         // Authentic SDLPAL `itemmenu.c:109-110` / `magicmenu.c:113-114`: clamp to count - 1.
                         if count > 0 {
                             self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
+                            if classic_grid {
+                                self.inv_cursor_idx = self.grid_cursor;
+                            }
                         }
                         UiAction::None
                     }
                     UiKey::PageUp => {
                         if count > 0 {
                             self.grid_cursor = self.grid_cursor.saturating_sub(page_stride);
+                            if classic_grid {
+                                self.inv_cursor_idx = self.grid_cursor;
+                            }
                         }
                         UiAction::None
                     }
                     UiKey::PageDown => {
                         if count > 0 {
                             self.grid_cursor = (self.grid_cursor + page_stride).min(count - 1);
+                            if classic_grid {
+                                self.inv_cursor_idx = self.grid_cursor;
+                            }
                         }
                         UiAction::None
                     }
                     UiKey::Home => {
                         self.grid_cursor = 0;
+                        if classic_grid {
+                            self.inv_cursor_idx = 0;
+                        }
                         UiAction::None
                     }
                     UiKey::End => {
                         if count > 0 {
                             self.grid_cursor = count - 1;
+                            if classic_grid {
+                                self.inv_cursor_idx = self.grid_cursor;
+                            }
                         }
                         UiAction::None
                     }
                     UiKey::Confirm => {
+                        if classic_grid {
+                            self.inv_cursor_idx = self.grid_cursor;
+                        }
                         let selected_id = if classic_grid {
                             Self::ordered_inventory_ids(state).get(self.grid_cursor).copied()
                         } else {
@@ -845,12 +900,28 @@ impl UiState {
                                     .map(|b| b.heroes.len())
                                     .unwrap_or(state.party.len());
                                 if party_len > 1 {
-                                    // Authentic SDLPAL `uibattle.c:661,1340` (`#ifdef PAL_CLASSIC`):
-                                    // default single-target ally cursor to party slot 0.
-                                    self.battle_ally_cursor = 0;
+                                    // In `classic_strict`, match SDLPAL `uibattle.c:661,1340` (slot 0).
+                                    // In normal HD/Classic, default to lowest HP% ally.
+                                    let best_ally = if self.classic_strict {
+                                        0
+                                    } else {
+                                        battle
+                                            .as_ref()
+                                            .and_then(|b| {
+                                                b.heroes
+                                                    .iter()
+                                                    .enumerate()
+                                                    .min_by_key(|(_, h)| {
+                                                        (h.hp as u32 * 1000) / (h.max_hp.max(1) as u32)
+                                                    })
+                                                    .map(|(i, _)| i)
+                                            })
+                                            .unwrap_or(hero_idx)
+                                    };
+                                    self.battle_ally_cursor = best_ally;
                                     if let Some(b) = battle.as_deref_mut() {
                                         b.selected_enemy = None;
-                                        b.selected_ally = Some(0);
+                                        b.selected_ally = Some(best_ally);
                                     }
                                     self.view = UiView::BattleHud(BattleSubPhase::SelectAllyForItem(item_id));
                                     return UiAction::None;

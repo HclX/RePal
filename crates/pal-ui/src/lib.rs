@@ -38,13 +38,11 @@ mod tests {
         ui.on_key(UiKey::Confirm, &state, None);
         assert_eq!(ui.view, UiView::StatusFbp000);
 
-        // Esc back to Field (authentic SDLPAL `uigame.c:1010`: Status/Magic/Inventory exit straight to field)
+        // In normal HD/Classic mode, Esc from Status returns to RootMenu.
         ui.on_key(UiKey::Cancel, &state, None);
-        assert_eq!(ui.view, UiView::None);
-
-        // Re-open RootMenu, move down to 物品 (index 2), enter ItemSubmenu, select 裝備 (0) -> ItemGrid equip mode
-        ui.on_key(UiKey::MenuToggle, &state, None);
         assert_eq!(ui.view, UiView::RootMenu);
+
+        // Re-enter ItemSubmenu (index 2), select 裝備 (0) -> ItemGrid equip mode
         ui.on_key(UiKey::Down, &state, None);
         ui.on_key(UiKey::Down, &state, None);
         ui.on_key(UiKey::Confirm, &state, None);
@@ -54,9 +52,22 @@ mod tests {
         assert_eq!(ui.view, UiView::ItemGrid);
         assert!(ui.item_grid_equip_mode);
 
-        // Cancel from ItemGrid exits straight to Field (UiView::None)
+        // Cancel from ItemGrid returns to ItemSubmenu -> RootMenu -> Field in normal mode.
+        ui.on_key(UiKey::Cancel, &state, None);
+        assert_eq!(ui.view, UiView::ItemSubmenu);
+        ui.on_key(UiKey::Cancel, &state, None);
+        assert_eq!(ui.view, UiView::RootMenu);
         ui.on_key(UiKey::Cancel, &state, None);
         assert_eq!(ui.view, UiView::None);
+
+        // In `classic_strict`, Status exits straight to the field (`uigame.c:1010`).
+        ui.classic_strict = true;
+        ui.on_key(UiKey::MenuToggle, &state, None);
+        assert_eq!(ui.view, UiView::RootMenu);
+        ui.root_cursor = 0;
+        ui.on_key(UiKey::Confirm, &state, None);
+        assert_eq!(ui.view, UiView::StatusFbp000);
+        ui.on_key(UiKey::Cancel, &state, None);
         assert_eq!(ui.view, UiView::None);
     }
 
@@ -422,8 +433,8 @@ mod tests {
         assert_eq!(ui.active_role_idx, 0);
         assert_eq!(ui.grid_cursor, 1);
 
-        // Multi-party single-target healing magic enters FieldMagicTarget (SDLPAL PAL_InGameMagicMenu)
-        // and always defaults to party slot 0 (`uigame.c:766`).
+        // Multi-party single-target healing magic enters FieldMagicTarget:
+        // normal mode smart-targets lowest-HP% living party member (role 1 at 40%).
         state.roles[1].hp = 40;
         state.roles[1].max_hp = 100;
         ui.set_view(UiView::MagicGrid);
@@ -434,17 +445,17 @@ mod tests {
             UiView::FieldMagicTarget {
                 caster_idx: 0,
                 magic_id: 297,
-                target_idx: 0,
+                target_idx: 1,
             }
         );
         // Right/Left switches target; Confirm casts on target_idx
-        ui.on_key(UiKey::Right, &state, None);
+        ui.on_key(UiKey::Left, &state, None);
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, None),
             UiAction::CastMagic {
                 magic_id: 297,
                 role_idx: 0,
-                target_idx: Some(1),
+                target_idx: Some(0),
             }
         );
     }
@@ -536,17 +547,17 @@ mod tests {
             ..Default::default()
         };
 
-        // Pick 观音咒 (#297) -> enters SelectAllyForMagic defaulting to slot 0 (SDLPAL `uibattle.c:1340`)
+        // Pick 观音咒 (#297) -> enters SelectAllyForMagic (normal mode smart-targets lowest HP% ally = slot 1)
         ui.open_battle();
         ui.on_key(UiKey::Left, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectMagic));
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForMagic(297)));
-        assert_eq!(battle.selected_ally, Some(0));
+        assert_eq!(battle.selected_ally, Some(1));
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
-            UiAction::BattleCastMagic { magic_id: 297, enemy_idx: 0 }
+            UiAction::BattleCastMagic { magic_id: 297, enemy_idx: 1 }
         );
         assert_eq!(battle.selected_ally, None);
 
@@ -617,7 +628,7 @@ mod tests {
             UiAction::BattleCoop { enemy_idx: 1 }
         );
 
-        // 2. Battle usable item list filters out equipment (#166), defaults ally cursor to slot 0 (SDLPAL `uibattle.c:661`)
+        // 2. Battle usable item list filters out equipment (#166); normal mode smart-targets lowest HP% ally (slot 1)
         assert_eq!(ui.battle_usable_items(&state).len(), 2);
         ui.open_battle();
         ui.on_key(UiKey::Down, &state, Some(&mut battle));
@@ -626,7 +637,7 @@ mod tests {
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // SelectItem (item 0 = #71)
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForItem(71)));
-        assert_eq!(battle.selected_ally, Some(0));
+        assert_eq!(battle.selected_ally, Some(1));
         // Cancel returns to SelectItem (SDLPAL keeps `kBattleMenuUseItemSelect` active)
         assert_eq!(ui.on_key(UiKey::Cancel, &state, Some(&mut battle)), UiAction::None);
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectItem));
@@ -634,7 +645,7 @@ mod tests {
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForItem(71)));
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
-            UiAction::BattleUseItemTarget { item_id: 71, target: 0 }
+            UiAction::BattleUseItemTarget { item_id: 71, target: 1 }
         );
 
         // 3. Throwable item (#140) selects enemy target
@@ -1063,7 +1074,8 @@ mod tests {
         ui.catalog.item_equip_slot.insert(238, 4);
         ui.catalog.item_equip_mask.insert(238, 1 << 1); // role 1 only
 
-        // FieldItemTarget wraps around and remembers sSelectedPlayer across calls.
+        // FieldItemTarget wraps around and remembers sSelectedPlayer across calls in `classic_strict`.
+        ui.classic_strict = true;
         ui.item_grid_equip_mode = false;
         ui.grid_cursor = 0;
         ui.view = UiView::ItemGrid;

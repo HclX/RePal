@@ -81,6 +81,7 @@ impl UiState {
                         self.root_cursor = 0;
                         self.sys_sub_cursor = 0;
                         self.field_item_memory = 0;
+                        self.inv_cursor_idx = 0;
                         self.field_item_target_cursor = 0;
                         self.view = UiView::None;
                         UiAction::NewGame
@@ -257,10 +258,14 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        // Authentic SDLPAL `uigame.c:1010-1025`: Status/Magic/Inventory always
-                        // `goto out;` back to the field (only System returns to RootMenu).
-                        self.opened_via_hotkey = false;
-                        self.view = UiView::None;
+                        // Authentic SDLPAL `uigame.c:1010-1025`: in `classic_strict` (or when opened
+                        // via field hotkey), exit straight to the field; normal menu navigation returns to RootMenu.
+                        if self.classic_strict || self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Confirm => {
@@ -283,7 +288,7 @@ impl UiState {
             }
             UiView::StatusFbp000 => {
                 let n = state.party.len().max(1);
-                if !self.status_from_battle {
+                if self.classic_strict && !self.status_from_battle {
                     // Authentic SDLPAL `PAL_PlayerStatus` (`uigame.c:1010-1011, 1269-1285`):
                     // Up/Left at first member, Down/Right/Confirm at last member, or Menu/Cancel
                     // exits straight back to the field (`goto out;`).
@@ -419,10 +424,14 @@ impl UiState {
                     UiAction::None
                 }
                 UiKey::Cancel | UiKey::MenuToggle => {
-                    // Authentic SDLPAL `uigame.c:1021-1025`: `PAL_InventoryMenu(); goto out;`
-                    // exits straight back to the field instead of returning to RootMenu.
-                    self.opened_via_hotkey = false;
-                    self.view = UiView::None;
+                    // Authentic SDLPAL `uigame.c:1021-1025`: in `classic_strict` (or hotkey),
+                    // exit straight to the field; normal menu navigation returns to RootMenu.
+                    if self.classic_strict || self.opened_via_hotkey {
+                        self.opened_via_hotkey = false;
+                        self.view = UiView::None;
+                    } else {
+                        self.view = UiView::RootMenu;
+                    }
                     UiAction::None
                 }
                 UiKey::Confirm => {
@@ -453,65 +462,79 @@ impl UiState {
                 let page_jump = cols * 7; // Authentic SDLPAL 7-row PgUp/PgDn paging (#274)
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        // Authentic SDLPAL `itemmenu.c:30` (`static int g_iCurItem`): persist last hovered item.
+                        // Authentic SDLPAL `itemmenu.c:30` (`iCurInvMenuItem`): persist last hovered item.
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
                         }
+                        self.inv_cursor_idx = self.grid_cursor;
                         self.item_grid_equip_mode = false;
-                        self.opened_via_hotkey = false;
-                        self.view = UiView::None;
+                        if self.classic_strict || self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else {
+                            self.view = UiView::ItemSubmenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Left => {
                         // Authentic SDLPAL: clamp at index 0, never exit grid on Left (#274).
                         if count > 0 && self.grid_cursor > 0 {
                             self.grid_cursor -= 1;
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Right => {
                         if count > 0 && self.grid_cursor + 1 < count {
                             self.grid_cursor += 1;
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Up => {
                         // Authentic SDLPAL `itemmenu.c:107-108`: clamp `idx - cols` to `0`.
                         self.grid_cursor = self.grid_cursor.saturating_sub(cols);
+                        self.inv_cursor_idx = self.grid_cursor;
                         UiAction::None
                     }
                     UiKey::Down => {
                         // Authentic SDLPAL `itemmenu.c:109-110`: clamp `idx + cols` to `count - 1`.
                         if count > 0 {
                             self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::PageUp => {
                         if count > 0 {
                             self.grid_cursor = self.grid_cursor.saturating_sub(page_jump);
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::PageDown => {
                         if count > 0 {
                             self.grid_cursor = (self.grid_cursor + page_jump).min(count - 1);
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Home => {
                         self.grid_cursor = 0;
+                        self.inv_cursor_idx = 0;
                         UiAction::None
                     }
                     UiKey::End => {
                         if count > 0 {
                             self.grid_cursor = count - 1;
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Confirm => {
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
+                            self.inv_cursor_idx = self.grid_cursor;
                             if self.item_grid_equip_mode {
                                 // Authentic SDLPAL `play.c:350-358`, `itemmenu.c:285`, `uigame.c:1853`:
                                 // any equippable item opens `PAL_EquipItemMenu(wItem)` defaulting to
@@ -529,14 +552,19 @@ impl UiState {
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
                             if usable && consumable && !target_all {
-                                // Authentic SDLPAL `uigame.c:1311,1320-1323`: static `sSelectedPlayer`
-                                // persists across calls and wraps to 0 only when out of bounds.
-                                let target_idx = if self.field_item_target_cursor < state.party.len() {
-                                    self.field_item_target_cursor
+                                // In `classic_strict`, match SDLPAL static `sSelectedPlayer` (`uigame.c:1311,1320-1323`).
+                                // In normal HD/Classic, default to the currently selected role.
+                                let target_idx = if self.classic_strict {
+                                    let idx = if self.field_item_target_cursor < state.party.len() {
+                                        self.field_item_target_cursor
+                                    } else {
+                                        0
+                                    };
+                                    self.field_item_target_cursor = idx;
+                                    idx
                                 } else {
-                                    0
+                                    self.active_role_idx.min(state.party.len().saturating_sub(1))
                                 };
-                                self.field_item_target_cursor = target_idx;
                                 self.view = UiView::FieldItemTarget { item_id, target_idx };
                                 UiAction::None
                             } else {
@@ -662,8 +690,14 @@ impl UiState {
                 let page_jump = cols * 7;
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        self.opened_via_hotkey = false;
-                        self.view = UiView::None;
+                        if self.classic_strict || self.opened_via_hotkey {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                        } else if state.party.len() > 1 {
+                            self.view = UiView::RoleSelect(RoleSelectTarget::Magic);
+                        } else {
+                            self.view = UiView::RootMenu;
+                        }
                         UiAction::None
                     }
                     UiKey::Left => {
@@ -721,12 +755,31 @@ impl UiState {
                             if !target_all
                                 && state.roles[role_id].mp >= mp_cost
                             {
-                                // Authentic SDLPAL `PAL_InGameMagicMenu` (`uigame.c:766`):
-                                // target selection always defaults to party slot 0.
+                                // In `classic_strict`, match SDLPAL `uigame.c:766` (slot 0).
+                                // In normal HD/Classic, default to lowest-HP% living party member.
+                                let default_target = if self.classic_strict {
+                                    0
+                                } else {
+                                    state
+                                        .party
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(idx, pm)| {
+                                            let r = &state.roles[(pm.role_id as usize).min(5)];
+                                            if r.hp > 0 && r.hp < r.max_hp {
+                                                Some((idx, (r.hp as f64) / (r.max_hp.max(1) as f64)))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                                        .map(|(idx, _)| idx)
+                                        .unwrap_or_else(|| self.active_role_idx.min(state.party.len() - 1))
+                                };
                                 self.view = UiView::FieldMagicTarget {
                                     caster_idx: self.active_role_idx,
                                     magic_id,
-                                    target_idx: 0,
+                                    target_idx: default_target,
                                 };
                                 UiAction::None
                             } else {

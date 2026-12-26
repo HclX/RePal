@@ -536,10 +536,17 @@ impl Game {
                 }
             }
             Phase::ActQueue(qi, stage) => {
-                self.battle.as_mut().unwrap().collect_dead_enemy_rewards();
+                let any_died = self.battle.as_mut().unwrap().collect_dead_enemy_rewards();
                 let b = self.battle.as_ref().unwrap();
                 if !b.active {
                     self.set_phase(Phase::Finish);
+                    return None;
+                }
+                if any_died && !b.all_enemies_dead() {
+                    // Authentic SDLPAL `PAL_BattlePostActionCheck` (`fight.c:748-764, 888-894`):
+                    // mid-round enemy KO plays `PAL_BattleFadeScene()` (1152 ms) before the next
+                    // actor acts. Full-clear victory fades in the `all_enemies_dead()` branch below.
+                    self.sleep_ms(1152);
                     return None;
                 }
                 if b.all_enemies_dead() {
@@ -1182,7 +1189,11 @@ impl Game {
                             let b = self.battle.as_mut().unwrap();
                             b.enemies[i].pose = EnemyPose::Magic;
                             b.enemies[i].pose_ticks = ms_to_ticks(total_ms).max(12) as u16;
-                            b.set_banner(format!("enemy#{i}:{ename}"), "magic", mname, ms_to_ticks(total_ms).max(48) as u16);
+                            // SDLPAL `fight.c:4759` comments out the enemy magic name banner;
+                            // keep it as an enhancement in normal HD/Classic and hide only in `classic_strict`.
+                            if !self.classic_strict {
+                                b.set_banner(format!("enemy#{i}:{ename}"), "magic", mname, ms_to_ticks(total_ms).max(48) as u16);
+                            }
                             if m.fire_effect_id > 0 {
                                 let (fx, fy) = if m.target_all {
                                     (240, 146)
