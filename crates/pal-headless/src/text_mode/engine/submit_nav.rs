@@ -243,9 +243,7 @@ impl TextEngine {
                 let is_touch_exit = ev.trigger_mode >= 4;
                 if fair {
                     let (cam_x, cam_y) = runtime_camera(rt);
-                    let visible = event_visible_in_viewport(rt, ev, cam_x, cam_y)
-                        || (ev.sprite_id == 0 && is_fair_visible_exit(rt, ev, cam_x, cam_y));
-                    if !visible {
+                    if !is_fair_visible_event(rt, ev, cam_x, cam_y) {
                         // Identical code/message as missing event so fair mode has no existence oracle (#233, #234).
                         return ExecOutcome::Done(self.err_reply_code(
                             host,
@@ -305,9 +303,7 @@ impl TextEngine {
                     let (tx, ty) = (ev.x, ev.y);
                     if fair {
                         let (cam_x, cam_y) = runtime_camera(rt);
-                        let visible = event_visible_in_viewport(rt, ev, cam_x, cam_y)
-                            || (ev.sprite_id == 0 && is_fair_visible_exit(rt, ev, cam_x, cam_y));
-                        if !visible {
+                        if !is_fair_visible_event(rt, ev, cam_x, cam_y) {
                             // Identical code/message as missing event to avoid hidden-event oracle (#233, #234).
                             return ExecOutcome::Done(self.err_reply_code(
                                 host,

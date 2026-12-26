@@ -23,7 +23,7 @@ use crate::replay::{apply_named_view_rt, compare_with_golden_png_fb, run_core_re
 use crate::text_mode::command::{parse_command, Command};
 use crate::text_mode::response::{
     build_response_json_ex, current_mode, dir_code, event_visible_in_viewport,
-    is_fair_visible_exit, item_target_kind, magic_target_kind, runtime_camera, ResponseOpts,
+    is_fair_visible_event, item_target_kind, magic_target_kind, runtime_camera, ResponseOpts,
 };
 use crate::text_mode::{ClientOrigin, MinimapMode, ObsMode, TextHost};
 #[cfg(feature = "disk")]

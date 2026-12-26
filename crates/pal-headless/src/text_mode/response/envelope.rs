@@ -112,6 +112,8 @@ pub fn build_response_json_ex(
             }
         } else if ev.sprite_id == 0 && is_fair_visible_exit(rt, ev, cam_x, cam_y) {
             visible_exit_tiles.insert(world_to_half_tile(ev.x, ev.y));
+        } else if is_fair_visible_spriteless_landmark(rt, ev, cam_x, cam_y) {
+            visible_event_tiles.insert(world_to_half_tile(ev.x, ev.y));
         }
     }
 
@@ -282,12 +284,11 @@ pub fn build_response_json_ex(
         let sx = ev.x - cam_x;
         let sy = ev.y - cam_y;
         let sprite_visible = event_visible_in_viewport(rt, ev, cam_x, cam_y);
-        let fair_exit = ev.sprite_id == 0 && is_fair_visible_exit(rt, ev, cam_x, cam_y);
         let anchor_on_screen = (0..320).contains(&sx) && (0..200).contains(&sy);
         if fair {
-            // Fair mode (#224, #234): real MGO frame `bbox ∩ viewport` for visible sprites, plus
-            // unconditional initially-active on-screen `0x0059` exits (zero secret/trigger leaks).
-            if !sprite_visible && !fair_exit {
+            // Fair mode (#224, #234, #277, #124): visible MGO sprites, unconditional on-screen
+            // exits/stairs, and persistent sprite-less map landmarks (zero hidden loot leaks).
+            if !is_fair_visible_event(rt, ev, cam_x, cam_y) {
                 continue;
             }
         }
