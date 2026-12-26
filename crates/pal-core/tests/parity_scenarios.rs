@@ -37,6 +37,9 @@ fn walk_to(h: &mut NativeHost, tx: i32, ty: i32) {
                 break;
             }
             let moved = h.game.try_manual_step(direction_between(l.x, l.y, px, py));
+            if moved {
+                h.game.check_proximity_triggers_now();
+            }
             if h.game.is_busy() {
                 settle(h);
                 return;

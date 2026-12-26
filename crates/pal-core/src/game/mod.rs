@@ -594,6 +594,11 @@ impl Game {
         self.tick_auto_scripts();
     }
 
+    /// Evaluate proximity triggers immediately at the leader's current tile (tests and scripted tools).
+    pub fn check_proximity_triggers_now(&mut self) {
+        self.check_proximity_triggers();
+    }
+
     /// Public wrapper of the obstacle rebuild (map tiles + solid events) for hosts and tests.
     pub fn sync_scene_obstacles(&mut self) {
         self.sync_obstacles(0);
