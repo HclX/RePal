@@ -129,3 +129,74 @@ Following the 200-case visual parity regression (`exact_state=185/200, bit_exact
 - Workspace tests: `pal-core` (`90/90`), `pal-ui` (`17/17`), `pal-render` (`42/42`), `pal-runtime` (`28/28`), `pal-desktop` (`54/54`), `pal-headless` `text_mode_tests` (`35/35`), `pal-wasm` check, and `build_asset_packs.py check` all green.
 - Regression unit tests: `field_item_target_memory_wrap_and_equip_item_menu`, `test_per_role_battle_and_field_cursor_memory`, `test_cascading_menu_keyboard_and_cancel_close`, `test_battle_ally_and_enemy_magic_targeting_and_victory_modal`, `test_battle_coop_item_targeting_and_auto_cancel` (`pal-ui`), and `d1_dual_flag_item_throw_and_always_consumes_inventory` (`pal-core`).
 - Open follow-ups (out of scope for this PR): field `q` (`PAL_QuitGame()` confirm modal), `SelectAction` `160ms` auto/confirm delay, and investigating the `sdlpal-oracle` crash observed on seed `950001`/`950002` battle scripts (RePal exits cleanly with `rc=0`).
+
+---
+
+## 5. SDLPAL Headless Oracle & Differential Fuzzing Methodology
+
+To verify authentic 1995 DOS PAL1 / SDLPAL parity without relying on ad-hoc visual guesses, RePal uses a deterministic, scripted headless build of SDLPAL as a ground-truth differential oracle alongside `pal-headless`'s `oracle_runner`.
+
+### Oracle Repository & Build
+- **Fork**: https://github.com/HclX/sdlpal (branch: `headless-oracle`, forked from `sdlpal/sdlpal` `master` @ `df63844`).
+- **Minimal upstream diff**: Only two `#ifdef PAL_HEADLESS` blocks totaling 17 lines:
+  - `main.c` (`+7` lines): calls `ORACLE_Init(argc, argv)` after `PAL_LoadConfig(TRUE)`.
+  - `util.c` (`+10` lines): exposes `UTIL_SeedRandom(unsigned int)` wrapping `lsrand`.
+- **Zero-dependency harness** (`headless/`): software SDL 1.2 shim (`SDL.h`, `sdl_stub.c`, `audio_stub.c`), virtual millisecond clock (`SDL_GetTicks` / `SDL_Delay`), scripted input replay (`headless_oracle.c`), and Python comparison/fuzzing drivers. No `libsdl2-dev` or `sudo` needed:
+  ```bash
+  git clone -b headless-oracle https://github.com/HclX/sdlpal.git sdlpal-oracle
+  ./sdlpal-oracle/headless/build.sh
+  ```
+  Produces `sdlpal-oracle/headless/sdlpal-oracle` (~6s with `gcc`).
+
+### Pairing with RePal `oracle_runner`
+Build RePal's matching runner in release mode:
+```bash
+cargo build --release --bin oracle_runner -p pal-headless
+```
+Both binaries execute the same plain-text script format (`save`, `seed`, `max_ms`, `capture <ms> <label>`, `key_down`, `key_up`, `key_tap`):
+```bash
+./sdlpal-oracle/headless/sdlpal-oracle \
+  --assets /path/to/DoSPal \
+  --script ./sdlpal-oracle/headless/examples/smoke_save1.txt \
+  --out ./out_oracle
+
+./target/release/oracle_runner \
+  --assets /path/to/assets \
+  --saves /path/to/DoSPal \
+  --script ./sdlpal-oracle/headless/examples/smoke_save1.txt \
+  --out ./out_repal \
+  --classic-strict \
+  --fade-ms 500 \
+  --wor16-fon /path/to/DoSPal/WOR16.FON \
+  --pat-mkf /path/to/DoSPal/PAT.MKF
+```
+Key `oracle_runner` flags:
+- `--classic-strict`: enables original 1995 UI/wall quirks (see Section 4) so diffs isolate genuine engine discrepancies rather than intentional RePal QoL.
+- `--no-render`: skips framebuffer rendering for high-throughput parallel logic-only fuzzing.
+- `--hd`: switches RePal to 4× HD mode when checking HD parity manually.
+- `--wor16-map` / `--wor16-fon` / `--pat-mkf`: supplies original DOS font and palette tables for exact pixel comparison.
+
+### Fuzzing & Sweep Workflows
+All drivers live under `headless/` in `HclX/sdlpal` (`headless-oracle` branch):
+
+| Script | Purpose | Example Usage |
+|---|---|---|
+| `compare.py` | Diffs a single oracle vs. RePal run (`oracle_<label>.png`, JSON state diffs, `SDLPAL \| RePal \| Diff 4x` side-by-side PNG). | `python3 ./headless/compare.py --oracle ./out_oracle --repal ./out_repal --out ./out_compare` |
+| `batch_sweep.py` | Static 50-save audit checking initial frames and state snapshots. | `python3 ./headless/batch_sweep.py` |
+| `dynamic_sweep.py` | Dynamic 50-save sweep (6 checkpoints: 4-dir walk + `space`). | `python3 ./headless/dynamic_sweep.py` |
+| `fuzz_parity.py` | Deterministic random-input visual + state parity fuzzer across saves and seeds. | `python3 ./headless/fuzz_parity.py` |
+| `fuzz_logic.py` | Fast parallel logic-only differential fuzzer (`--no-render`, 100 ms-aligned timestamps, root-cause clustering by `(scene_id, normalized_diff_fields)`). | `python3 ./headless/fuzz_logic.py --mode explore --slots 1,2,3 --seeds 900001,900002 --steps 35 --jobs 8` |
+
+Use `--mode battle` on `fuzz_logic.py` for deep battle action fuzzing (`A`/`F`/`R`/`Q`/`D`/`E`/`W`/`S` + arrows + `space`), and `--no-strict` to inspect intentional differences when `classic_strict = false`.
+
+### Companion In-Repo Core Fuzzing (`pal-core`)
+In addition to differential fuzzing against SDLPAL, RePal's CI runs internal determinism and state-equivalence fuzz tests in `crates/pal-core/tests/fuzz_invariants.rs`:
+```bash
+REPAL_ASSETS_DIR=/path/to/assets cargo test -p pal-core --test fuzz_invariants -- --nocapture
+```
+- `fuzz_all_51_dos_saves_and_new_game_with_coverage`: randomized + frontier-guided fuzzing across New Game and all 51 DOS `.rpg` saves with auditable load-time dirty-save baselines.
+- `fuzz_determinism_twin_same_seed`: verifies bit-identical execution for identical seeds/inputs.
+- `fuzz_save_anchor_continuation_equivalence_272`: verifies that splitting a replay segment via `split_segment_on_manual_save()` and reloading its `save_json` anchor produces 0 divergences across 51 saves × 3 seeds.
+- `minimizer_shrinks_synthetic_failure_to_minimal_replay`: verifies delta-debugging replay minimization.
+
+> **Workspace note**: After adding or updating any parity fix discovered via `sdlpal-oracle`, record the root cause, authentic SDLPAL file/line citation, and whether the fix is shared or `classic_strict`-only in this document and back it with a targeted unit/regression test.
