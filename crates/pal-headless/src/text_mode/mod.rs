@@ -708,7 +708,11 @@ pub fn run_text_mode(cfg: TextModeConfig) -> i32 {
                     let reply = engine.execute_sync_from(&mut host, &req.raw, req.interactive_blank, req.origin);
                     host.flush_archived_replays();
                     host.maybe_checkpoint_replay();
+                    let is_bye = reply.bye;
                     let _ = req.reply_tx.send(reply);
+                    if is_bye {
+                        break;
+                    }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     host.maybe_checkpoint_replay();
