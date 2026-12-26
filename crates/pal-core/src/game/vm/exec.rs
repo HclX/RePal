@@ -302,7 +302,9 @@ impl Game {
                     fr.pos.idx += 1;
                     // Authentic SDLPAL `PAL_RunAutoScript` (`script.c:3515-3654`):
                     // interpret one instruction per frame (except jumping) and yield.
-                    if fr.auto {
+                    // Sub-calls (`0x0004` `call_script`, `Caller::None`) have no persistent IP
+                    // and execute to completion inside the parent's auto frame (like `PAL_RunTriggerScript`).
+                    if fr.auto && !matches!(fr.caller, Caller::None) {
                         self.persist_auto_ip(fr);
                         return FrameExit::End(true);
                     }

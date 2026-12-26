@@ -34,7 +34,8 @@ fn save_roundtrip_preserves_canonical_state_and_rng() {
 
     let mut h2 = NativeHost::new();
     h2.game.load_save_json(&serde_json::from_str(&text).unwrap()).unwrap();
-    assert!(h2.settle(1000));
+    h2.pump();
+    assert!(!h2.game.is_busy() && !h2.game.is_loading_scene());
     assert_eq!(h2.game.canonical_state(), before);
     assert_eq!(h2.game.world.rng, rng);
     assert_eq!(h2.game.save_json("t", "2026-11-20T00:00:00Z"), save);
