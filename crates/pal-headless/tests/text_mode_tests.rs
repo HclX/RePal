@@ -3585,6 +3585,64 @@ fn text_mode_issue_65_listen_exits_cleanly_on_shutdown_signal() {
 }
 
 #[test]
+fn text_mode_issue_118_listen_exits_on_quit() {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let assets = assets_root();
+    if !assets.join("data/scenes.yaml").is_file() {
+        return;
+    }
+
+    let port = {
+        let probe = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        probe.local_addr().unwrap().port()
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        json_mode: true,
+        new_game: true,
+        listen_addr: Some(addr.clone()),
+        ..Default::default()
+    };
+
+    let handle = std::thread::spawn(move || pal_headless::text_mode::run_text_mode(cfg));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        if let Ok(s) = std::net::TcpStream::connect(&addr) {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "text-mode --listen server did not bind {addr} within 10s");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    let mut reader = BufReader::new(stream);
+
+    // Drain the initial greeting `look` line, then send `quit`.
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).expect("read initial greeting");
+    assert!(n > 0, "expected initial look greeting");
+
+    writeln!(writer, "quit").unwrap();
+    writer.flush().unwrap();
+    line.clear();
+    let n = reader.read_line(&mut line).expect("read quit reply");
+    assert!(n > 0, "expected bye JSON line before socket close");
+    let v: serde_json::Value = serde_json::from_str(line.trim()).expect("valid bye json");
+    assert_eq!(v["bye"], true, "expected bye:true reply, got {v}");
+
+    let exit_deadline = Instant::now() + Duration::from_secs(3);
+    while !handle.is_finished() && Instant::now() < exit_deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(handle.is_finished(), "text-mode --listen stayed alive after `quit` (#118)");
+    assert_eq!(handle.join().expect("server thread panicked"), 0);
+}
+
+#[test]
 fn text_mode_issue_97_nonvoid_map_wall_hole_patches() {
     use pal_core::isometric::{half_tile_to_world, step_half_tile, world_to_half_tile, CollisionGrid};
     use pal_headless::text_mode::ObsMode;
