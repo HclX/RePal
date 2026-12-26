@@ -127,7 +127,24 @@ impl TickInput {
 pub struct VmContext {
     pub dialogue: DialogueStyle,
     pub need_fade_in: bool,
+    /// True when the current foreground `SceneEnter` ran a blocking `PAL_FadeIn` (600 ms), so
+    /// `PAL_DelayUntil(dwTime)` returns immediately afterward instead of waiting `AUTO_TICKS`.
+    pub ran_fade_in: bool,
+    /// True when an `FgKind::Event` finished outside `game.tick()` (e.g. inside `fg_reply` on
+    /// dialogue dismissal) so the next tick still runs the immediate `PAL_UpdateParty()` step.
+    pub just_finished_event: bool,
+    /// True when the active `FgKind::Event` was launched by `PAL_Search()` (`interact_in_front`),
+    /// which appends `UTIL_Delay(50)` (`play.c:504`, 3 ticks on the 50 Hz clock) before returning
+    /// to the 10 Hz `PAL_StartFrame()` loop.
+    pub from_search: bool,
+    /// True once exiting a blocking modal snaps SDLPAL's clock from its post-`PAL_FadeIn`
+    /// `+10 ms` phase to an exact `100 ms` boundary, putting subsequent `PAL_FadeIn` steps on
+    /// even `j` (`0, 2, ..., 60`) instead of odd `j` (`0, 1, 3, ..., 59`).
+    pub fade_phase_snapped: bool,
     pub pending_scene_enter: bool,
+    /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
+    /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).
+    pub pending_load_scene: Option<(u16, u16)>,
     pub current_target_role: usize,
     pub target_item_all: bool,
     pub pending_item_triggered_event: u16,
@@ -174,6 +191,8 @@ pub struct Game {
     cmds: Vec<HostCmd>,
     pub vmc: VmContext,
     pub battle: Option<BattleCtx>,
+    /// When true, skip RePal's surgical `MAP.MKF` wall-hole patches for exact 1995 DOS / SDLPAL parity.
+    pub classic_strict: bool,
     pub tick_count: u64,
     pub in_title: bool,
     pub menu_open: bool,
@@ -184,6 +203,12 @@ pub struct Game {
     /// Monotonic 10 Hz overworld frame counter matching SDLPAL `gpGlobals->dwFrameNum`
     /// (used for odd/even frame gating on `0x0011` / `0x007C` NPC walks).
     pub(crate) auto_frame_num: u32,
+    /// `auto_frame_num` on which `0x006E` (`party_walk_step`) last moved the party.
+    pub party_walk_step_frame: Option<u32>,
+    /// Per-character typewriter delay in ms (from YAML `typewriter_delay`) for the most recent `say`.
+    pub last_say_typewriter_delay_ms: Option<u32>,
+    /// Auto-wait duration (from YAML `auto_wait`) for the most recent `say`.
+    pub last_say_auto_wait: Option<u32>,
     auto_walk: VecDeque<(i32, i32)>,
     pending_click_event: u16,
     suppressed: BTreeMap<u16, (i32, bool)>,
@@ -230,6 +255,7 @@ impl Game {
             cmds: Vec::new(),
             vmc: VmContext::default(),
             battle: None,
+            classic_strict: false,
             tick_count: 0,
             in_title: true,
             menu_open: false,
@@ -237,6 +263,9 @@ impl Game {
             move_cd: 0,
             auto_cd: 0,
             auto_frame_num: 0,
+            party_walk_step_frame: None,
+            last_say_typewriter_delay_ms: None,
+            last_say_auto_wait: None,
             auto_walk: VecDeque::new(),
             pending_click_event: 0,
             suppressed: BTreeMap::new(),
@@ -274,6 +303,14 @@ impl Game {
     /// What the foreground script is currently waiting for, if anything.
     pub fn waiting_on(&self) -> Option<&Wait> {
         self.fg.as_ref().map(|t| &t.wait)
+    }
+
+    /// True while the foreground script is executing a fade-out timeline (`0x0050`/`0x0093`).
+    pub fn is_fading_out(&self) -> bool {
+        matches!(
+            self.waiting_on(),
+            Some(Wait::Timeline(q)) if q.iter().any(|t| matches!(t, vm::Tl::NeedFadeIn(true)))
+        )
     }
 
     /// Ticks are no-ops while the host is loading assets or playing a cutscene.
@@ -484,7 +521,9 @@ impl Game {
         let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
         match CollisionGrid::from_raw_map64k(raw_map) {
             Some(mut g) => {
-                Self::apply_known_map_wall_patches(map_id, &mut g);
+                if !self.classic_strict {
+                    Self::apply_known_map_wall_patches(map_id, &mut g);
+                }
                 self.base_grid = g.clone();
                 self.grid = g;
                 true
@@ -504,7 +543,9 @@ impl Game {
         let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
         match CollisionGrid::from_raw_map64k_with_visuals(raw_map, frame0_is_void, opaque_frames) {
             Some(mut g) => {
-                Self::apply_known_map_wall_patches(map_id, &mut g);
+                if !self.classic_strict {
+                    Self::apply_known_map_wall_patches(map_id, &mut g);
+                }
                 self.base_grid = g.clone();
                 self.grid = g;
                 true
@@ -551,6 +592,11 @@ impl Game {
     /// Run one background auto-script pass immediately (tests and scripted tools).
     pub fn run_auto_tick(&mut self) {
         self.tick_auto_scripts();
+    }
+
+    /// Evaluate proximity triggers immediately at the leader's current tile (tests and scripted tools).
+    pub fn check_proximity_triggers_now(&mut self) {
+        self.check_proximity_triggers();
     }
 
     /// Public wrapper of the obstacle rebuild (map tiles + solid events) for hosts and tests.
@@ -766,6 +812,9 @@ impl Game {
         self.pending_manual_split = false;
         self.auto_cd = 0;
         self.auto_frame_num = 0;
+        self.party_walk_step_frame = None;
+        self.vmc.just_finished_event = false;
+        self.vmc.from_search = false;
         self.npc_walks.clear();
         let sid = self.world.scene_id;
         let label = self.scene_label(sid);
@@ -947,6 +996,7 @@ impl Game {
         self.move_cd = 0;
         self.auto_cd = 0;
         self.auto_frame_num = 0;
+        self.party_walk_step_frame = None;
         self.auto_walk.clear();
         self.pending_click_event = 0;
         self.suppressed.clear();
@@ -962,9 +1012,14 @@ impl Game {
     pub fn abort_foreground(&mut self) {
         self.fg = None;
         self.vmc.pending_scene_enter = false;
+        self.vmc.pending_load_scene = None;
         self.vmc.pending_item_triggered_event = 0;
         self.vmc.using_item = false;
+        self.vmc.item_script_failed = false;
         self.vmc.need_fade_in = false;
+        self.vmc.ran_fade_in = false;
+        self.vmc.just_finished_event = false;
+        self.vmc.from_search = false;
     }
 
     /// Switch to `scene_id`, ask the host for its assets and optionally run its enter script.
@@ -1006,6 +1061,9 @@ impl Game {
                 let sid = self.world.scene_id;
                 self.start_foreground(FgKind::SceneEnter(sid));
                 self.run_foreground_tick();
+            }
+            if self.fg.is_none() {
+                self.vmc.from_search = false;
             }
             return;
         }
@@ -1056,8 +1114,69 @@ impl Game {
         if self.world.view.shake_ticks > 0 {
             self.world.view.shake_ticks -= 1;
         }
+        let was_event_reply = std::mem::take(&mut self.vmc.just_finished_event);
         if self.fg.is_some() {
+            let was_event = matches!(self.fg.as_ref().map(|t| &t.kind), Some(FgKind::Event(_)));
+            let was_fade_in = self.vmc.ran_fade_in;
             self.run_foreground_tick();
+            self.vmc.just_finished_event = false;
+            if was_fade_in && self.fg.is_none() && !self.in_title && !self.menu_open {
+                // SDLPAL `game.c:75-85` + `scene.c:509-514`: `PAL_FadeIn` blocked ~600 ms
+                // inside `PAL_MakeScene()`, so `dwTime` is already past and the next
+                // `PAL_StartFrame()` runs immediately upon exit (no extra 100 ms delay).
+                self.auto_cd = 0;
+                self.explore_tick(input);
+                if self.fg.is_none() {
+                    self.auto_cd = 0;
+                }
+            } else if was_event && self.fg.is_none() && !self.in_title && !self.menu_open && input.held_dir >= 0 {
+                let was_from_search = std::mem::take(&mut self.vmc.from_search);
+                if was_from_search {
+                    // Authentic SDLPAL `play.c:504`: `PAL_Search()` ends with `UTIL_Delay(50)`
+                    // (3 ticks = 60 ms on the 50 Hz clock) before returning to `PAL_StartFrame()`.
+                    self.auto_cd = 3;
+                    self.move_cd = 3;
+                    self.auto_walk.clear();
+                    self.pending_click_event = 0;
+                } else {
+                    // SDLPAL `play.c:534-543`: when a non-search (e.g. touch) event trigger
+                    // finishes on a `FRAME_TIME` tick, `PAL_UpdateParty()` runs immediately.
+                    self.auto_cd = AUTO_TICKS;
+                    self.auto_walk.clear();
+                    self.pending_click_event = 0;
+                    self.held_step(input.held_dir as u8);
+                    self.check_proximity_triggers();
+                    self.move_cd = MOVE_TICKS;
+                }
+            }
+            if self.fg.is_none() && !self.vmc.just_finished_event {
+                self.vmc.from_search = false;
+            }
+            return;
+        }
+        if was_event_reply && !self.in_title && !self.menu_open && input.held_dir >= 0 {
+            let was_from_search = std::mem::take(&mut self.vmc.from_search);
+            if was_from_search {
+                // Authentic SDLPAL `play.c:504`: `PAL_Search()` ends with `UTIL_Delay(50)`
+                // (3 ticks = 60 ms on the 50 Hz clock) before returning to `PAL_StartFrame()`.
+                // `was_event_reply` runs on the tick *after* `fg_reply`, so 1 tick has already
+                // elapsed; `auto_cd = 2` yields the same total 3-tick (60 ms) delay as above.
+                self.auto_cd = 2;
+                self.move_cd = 2;
+                self.auto_walk.clear();
+                self.pending_click_event = 0;
+            } else {
+                self.auto_cd = if self.party_walk_step_frame == Some(self.auto_frame_num) {
+                    1
+                } else {
+                    AUTO_TICKS
+                };
+                self.auto_walk.clear();
+                self.pending_click_event = 0;
+                self.held_step(input.held_dir as u8);
+                self.check_proximity_triggers();
+                self.move_cd = MOVE_TICKS;
+            }
             return;
         }
         if self.in_title || self.menu_open {

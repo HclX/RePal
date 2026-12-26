@@ -26,6 +26,11 @@ impl Game {
         let s = speed.max(1);
         let (max_dx, max_dy) = (s * 2, s);
         if dx.abs() <= max_dx && dy.abs() <= max_dy {
+            if dx == 0 && dy == 0 {
+                // Authentic SDLPAL `PAL_PartyWalkTo` / `PAL_PartyRideEventObject`: zero-distance
+                // walk returns immediately without pushing `rgTrail` or moving followers.
+                return true;
+            }
             if ride > 0 {
                 let step_dx = gx - lead.x;
                 let step_dy = gy - lead.y;
@@ -38,8 +43,13 @@ impl Game {
                 for m in &mut self.world.party {
                     m.x += step_dx;
                     m.y += step_dy;
+                    // Authentic SDLPAL `PAL_PartyRideEventObject` (`script.c:252-302`): updates
+                    // `wPartyDirection` without overwriting `rgParty[i].wFrame`. Freeze the raw
+                    // `dir * 3 + frame` encoding so direction changes mid-ride match SDLPAL.
+                    if m.frame < 3 {
+                        m.frame = (m.dir & 3) * 3 + m.frame;
+                    }
                     m.dir = lead.dir;
-                    m.frame = 0;
                 }
                 if let Some(e) = self.world.event_mut(ride) {
                     e.x += step_dx;
@@ -51,9 +61,9 @@ impl Game {
                     let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
                     grid.is_party_blocked(tx, ty, th)
                 });
-            }
-            for m in &mut self.world.party {
-                m.frame = 0;
+                for m in &mut self.world.party {
+                    m.frame = 0;
+                }
             }
             return true;
         }
@@ -70,19 +80,29 @@ impl Game {
             for m in &mut self.world.party {
                 m.x += step_dx;
                 m.y += step_dy;
+                // Authentic SDLPAL `PAL_PartyRideEventObject` (`script.c:252-302`): preserve
+                // `rgParty[i].wFrame` across direction changes during the ride.
+                if m.frame < 3 {
+                    m.frame = (m.dir & 3) * 3 + m.frame;
+                }
                 m.dir = dir;
-                m.frame = 0;
             }
             if let Some(e) = self.world.event_mut(ride) {
                 e.x += step_dx;
                 e.y += step_dy;
             }
         } else {
+            let old_dir = lead.dir;
             let grid = &self.grid;
             self.world.step_party_to_checked(sx, sy, dir, |fx, fy| {
                 let (tx, ty, th) = crate::isometric::world_to_half_tile(fx, fy);
                 grid.is_party_blocked(tx, ty, th)
             });
+            // Authentic SDLPAL `PAL_PartyWalkTo` (`script.c:151-162`): `rgTrail[0].wDirection`
+            // records the OLD `wPartyDirection` before updating facing to `dir`.
+            if let Some(t0) = self.world.trail.front_mut() {
+                t0.2 = old_dir;
+            }
         }
         false
     }
@@ -91,10 +111,22 @@ impl Game {
     /// Returns legacy status (`0 moved, 1 done`).
     pub(super) fn npc_walk_step(&mut self, ev_id: u16, gx: i32, gy: i32, spd: i32) -> i32 {
         let Some(ev) = self.world.event(ev_id) else { return 1 };
+        let dx = gx - ev.x;
+        let dy = gy - ev.y;
+        // Authentic SDLPAL `PAL_NPCWalkTo` (`script.c:72-79`): always assigns facing direction
+        // (including `kDirEast = 3` when already at the target `dx == 0 && dy == 0`).
+        let done_dir = if dy < 0 {
+            if dx < 0 { 1 } else { 2 }
+        } else if dx < 0 {
+            0
+        } else {
+            3
+        };
         let out = npc_walk_to_step(ev.x, ev.y, gx, gy, spd);
         let ev = self.world.event_mut(ev_id).unwrap();
         match out {
             NpcWalkOutcome::Done { x, y } => {
+                ev.direction = done_dir;
                 ev.x = x;
                 ev.y = y;
                 ev.current_frame = 0;
@@ -266,7 +298,17 @@ impl Game {
                 self.trace.push_back(format!("{}[{}]:{}", self.prog.label_name(fr.pos.label), fr.pos.idx, opcode_name(ins.op)));
             }
             match self.step(fr, &ins) {
-                Flow::Next => fr.pos.idx += 1,
+                Flow::Next => {
+                    fr.pos.idx += 1;
+                    // Authentic SDLPAL `PAL_RunAutoScript` (`script.c:3515-3654`):
+                    // interpret one instruction per frame (except jumping) and yield.
+                    // Sub-calls (`0x0004` `call_script`, `Caller::None`) have no persistent IP
+                    // and execute to completion inside the parent's auto frame (like `PAL_RunTriggerScript`).
+                    if fr.auto && !matches!(fr.caller, Caller::None) {
+                        self.persist_auto_ip(fr);
+                        return FrameExit::End(true);
+                    }
+                }
                 Flow::Goto(p) => fr.pos = p,
                 Flow::End(r) => return FrameExit::End(r),
                 Flow::Call(sub) => return FrameExit::Call(sub),
@@ -359,34 +401,30 @@ impl Game {
         let (mut changed, mut hp_gain, mut mp_gain) = (false, 0, 0);
         for rid in targets {
             let Some(r) = self.world.roles.get_mut(rid) else { continue };
-            if hp != 0 {
-                if hp > 0 && r.hp <= 0 {
-                    // Non-revive HP heal (`0x001B`) does not resurrect KO'd party members.
-                } else {
-                    let prev = r.hp;
-                    r.hp = (r.hp + hp).max(0).min(r.max_hp);
-                    if r.hp != prev {
-                        changed = true;
-                        let delta = r.hp - prev;
-                        hp_gain += delta;
-                        if delta > 0 {
-                            if let Some(b) = self.battle.as_mut() {
-                                if let Some((hx, hy)) = b.heroes.iter().find(|x| x.role == rid).map(|x| (x.x, x.y)) {
-                                    b.float(hx, hy - 30, format!("+{delta}"), [110, 240, 120]);
-                                }
+            // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`): only alive roles, and
+            // always clamp both HP and MP to `[0, max_*]` even when `sHP == 0` or `sMP == 0`.
+            if r.hp <= 0 {
+                continue;
+            }
+            let (prev_hp, prev_mp) = (r.hp, r.mp);
+            r.hp = (r.hp + hp).clamp(0, r.max_hp);
+            r.mp = (r.mp + mp).clamp(0, r.max_mp);
+            if r.hp != prev_hp || r.mp != prev_mp {
+                changed = true;
+                let hp_d = r.hp - prev_hp;
+                if hp_d != 0 {
+                    hp_gain += hp_d;
+                    if hp_d > 0 {
+                        if let Some(b) = self.battle.as_mut() {
+                            if let Some((hx, hy)) = b.heroes.iter().find(|x| x.role == rid).map(|x| (x.x, x.y)) {
+                                b.float(hx, hy - 30, format!("+{hp_d}"), [110, 240, 120]);
                             }
                         }
                     }
                 }
-            }
-            if mp != 0 && r.hp > 0 {
-                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`): KO'd roles (`hp <= 0`)
-                // cannot gain or lose MP.
-                let prev = r.mp;
-                r.mp = (r.mp + mp).max(0).min(r.max_mp);
-                if r.mp != prev {
-                    changed = true;
-                    mp_gain += r.mp - prev;
+                let mp_d = r.mp - prev_mp;
+                if mp_d != 0 {
+                    mp_gain += mp_d;
                 }
             }
         }
@@ -541,80 +579,79 @@ impl Game {
         }
     }
 
-    /// Run every current-scene auto script once (SDLPAL `PAL_GameUpdate`, 10 Hz / `100 ms`).
+    /// Run every current-scene auto script once (SDLPAL `PAL_GameUpdate(TRUE)`, 10 Hz / `100 ms`).
     pub(crate) fn tick_auto_scripts(&mut self) {
-        if self.world.chase_disabled_ticks > 0 {
-            self.world.chase_disabled_ticks -= 1;
-        }
-        if self.world.chase_alert_cycles > 0 {
-            self.world.chase_alert_cycles -= 1;
-            if self.world.chase_alert_cycles == 0 {
-                self.world.chase_alert_range = 1;
+        self.tick_auto_scripts_inner(true);
+    }
+
+    /// Run auto-scripts without updating `sVanishTime` / off-screen `sState` restores
+    /// (SDLPAL `PAL_GameUpdate(FALSE)` during cutscene `wait_ticks` / `PAL_Delay`, `play.c:49-168`).
+    pub(crate) fn tick_auto_scripts_no_trigger(&mut self) {
+        self.tick_auto_scripts_inner(false);
+    }
+
+    fn tick_auto_scripts_inner(&mut self, run_triggers: bool) {
+        if run_triggers {
+            if self.world.chase_disabled_ticks > 0 {
+                self.world.chase_disabled_ticks -= 1;
+            }
+            if self.world.chase_alert_cycles > 0 {
+                self.world.chase_alert_cycles -= 1;
+                if self.world.chase_alert_cycles == 0 {
+                    self.world.chase_alert_range = 1;
+                }
             }
         }
         let lead = self.world.leader().clone();
         let cam = crate::render::compute_camera(lead.x, lead.y, 320, 200);
         for id in self.world.current_event_ids() {
             let Some(ev) = self.world.event(id) else { continue };
-            let off_screen = ev.x < cam.cam_x
-                || ev.x > cam.cam_x + 320
-                || ev.y < cam.cam_y
-                || ev.y > cam.cam_y + 320;
-            if ev.vanish_time < 0 {
-                // Authentic SDLPAL `play.c:87-94`: negative `sVanishTime` (`0x004B`) increments
-                // unconditionally toward 0 even on-screen, skipping auto-script and triggers.
-                if let Some(ev) = self.world.event_mut(id) {
-                    ev.vanish_time += 1;
-                }
-                continue;
-            }
-            if ev.vanish_time > 0 {
-                if let Some(ev) = self.world.event_mut(id) {
-                    if ev.state < 0 {
-                        // Authentic SDLPAL `play.c:92`: decrement toward 0; respawn happens
-                        // once `vanish_time == 0` AND off-screen below.
-                        ev.vanish_time -= 1;
-                    } else if ev.vanish_time > 1 || off_screen {
-                        // Legacy compatibility when `vanish_time > 0` without negated `state`.
-                        ev.vanish_time -= 1;
-                    }
-                }
-                continue;
-            }
-            if ev.state < 0 {
-                // Authentic SDLPAL `play.c:96-106`: hidden event (`0x0052`) restores once off-screen.
-                if off_screen {
+            if run_triggers {
+                let off_screen = ev.x < cam.cam_x
+                    || ev.x > cam.cam_x + 320
+                    || ev.y < cam.cam_y
+                    || ev.y > cam.cam_y + 320;
+                if ev.vanish_time < 0 {
+                    // Authentic SDLPAL `play.c:87-94`: negative `sVanishTime` (`0x004B`) increments
+                    // unconditionally toward 0 even on-screen, skipping auto-script and triggers.
                     if let Some(ev) = self.world.event_mut(id) {
-                        ev.state = ev.state.abs();
-                        ev.current_frame = 0;
+                        ev.vanish_time += 1;
                     }
+                    continue;
                 }
+                if ev.vanish_time > 0 {
+                    if let Some(ev) = self.world.event_mut(id) {
+                        if ev.state < 0 {
+                            // Authentic SDLPAL `play.c:92`: decrement toward 0; respawn happens
+                            // once `vanish_time == 0` AND off-screen below.
+                            ev.vanish_time -= 1;
+                        } else if ev.vanish_time > 1 || off_screen {
+                            // Legacy compatibility when `vanish_time > 0` without negated `state`.
+                            ev.vanish_time -= 1;
+                        }
+                    }
+                    continue;
+                }
+                if ev.state < 0 {
+                    // Authentic SDLPAL `play.c:96-106`: hidden event (`0x0052`) restores once off-screen.
+                    if off_screen {
+                        if let Some(ev) = self.world.event_mut(id) {
+                            ev.state = ev.state.abs();
+                            ev.current_frame = 0;
+                        }
+                    }
+                    continue;
+                }
+            } else if ev.vanish_time != 0 || ev.state <= 0 {
+                // SDLPAL `play.c:178`: `PAL_GameUpdate(FALSE)` skips vanish/state updates and only
+                // runs auto-scripts for visible events with `sVanishTime == 0`.
                 continue;
             }
             if ev.state > 0 && !ev.auto.is_none() {
-                let (px, py) = (ev.x, ev.y);
                 let start = ev.auto;
                 self.exec_chain_sync(start, id, Caller::Auto(id));
                 if self.loading_scene {
                     return;
-                }
-                let lead_now = self.world.leader().clone();
-                let Some(ev) = self.world.event(id) else { continue };
-                if self.fg.is_none()
-                    && !self.battle_active()
-                    && (ev.x != px || ev.y != py)
-                    && ev.state > 0
-                    && ev.vanish_time == 0
-                    && !ev.trigger.is_none()
-                    && ev.trigger_mode >= 4
-                {
-                    let iso = (ev.x - lead_now.x).abs() + (ev.y - lead_now.y).abs() * 2;
-                    if iso < (ev.trigger_mode - 4) * 32 + 16 {
-                        self.sync_obstacles(0);
-                        self.face_event_on_touch(id);
-                        self.trigger_event(id);
-                        return;
-                    }
                 }
             }
             // Authentic SDLPAL `play.c:197-232`: if a solid visible NPC ends its step overlapping

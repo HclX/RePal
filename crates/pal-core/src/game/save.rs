@@ -51,6 +51,7 @@ impl Game {
                 || ev.trigger_mode != b.trigger_mode
                 || ev.trigger.idx != 0
                 || ev.auto.idx != 0
+                || ev.idle_auto != 0
                 || ev.spawn.is_some()
             {
                 let mut obj = json!({
@@ -58,6 +59,9 @@ impl Game {
                     "cf": ev.current_frame, "sp": ev.sprite_id, "st_scr": trig, "sa_scr": auto,
                     "vt": ev.vanish_time, "tm": ev.trigger_mode, "to": ev.trigger.idx, "ao": ev.auto.idx,
                 });
+                if ev.idle_auto != 0 {
+                    obj["ia"] = json!(ev.idle_auto);
+                }
                 if ev.sprite_frames != b.sprite_frames {
                     obj["sf"] = json!(ev.sprite_frames);
                 }
@@ -109,6 +113,7 @@ impl Game {
             "battlefieldId": w.battlefield_id,
             "cash": w.cash,
             "partyLayer": w.party_layer,
+            "partyStepPhase": w.party_step_phase,
             "party": w.party.iter().map(|m| json!({"roleId": m.role_id, "x": m.x, "y": m.y, "dir": m.dir, "frame": m.frame})).collect::<Vec<_>>(),
             "trail": w.trail.iter().map(|&(x, y, d)| json!([x, y, d])).collect::<Vec<_>>(),
             "roles": roles,
@@ -162,7 +167,9 @@ impl Game {
         }
         // Build and validate into a temporary World before aborting/mutating self.world.
         let seed = data.get("rng").and_then(Value::as_u64).unwrap_or(self.world.rng.state as u64) as u32;
-        let next_world = super::world::World::new_game(&self.data, &mut self.prog, seed);
+        let mut next_world = super::world::World::new_game(&self.data, &mut self.prog, seed);
+        // `save_json` stores raw `rng.state`, so restore it directly instead of re-hashing via `GameRng::new`.
+        next_world.rng.state = seed;
         let role_count = next_world.roles.len();
         let parsed_party: Vec<PartyMember> = party
             .iter()
@@ -195,6 +202,7 @@ impl Game {
         w.battlefield_id = data.get("battlefieldId").map(i).unwrap_or(0);
         w.cash = data.get("cash").map(i).unwrap_or(0).max(0) as u32;
         w.party_layer = data.get("partyLayer").map(i).unwrap_or(0);
+        w.party_step_phase = data.get("partyStepPhase").map(i).unwrap_or(0) as u8;
         w.night_palette = data.get("nightPalette").and_then(Value::as_bool).unwrap_or(false);
         w.palette_id = data.get("paletteId").map(i).unwrap_or(0);
         w.screen_wave = data.get("screenWave").map(i).unwrap_or(0);
@@ -392,6 +400,9 @@ impl Game {
             ev.sprite_id = n("sp", ev.sprite_id as i32) as u16;
             if let Some(sf) = d.get("sf") {
                 ev.sprite_frames = i(sf);
+            }
+            if let Some(ia) = d.get("ia") {
+                ev.idle_auto = i(ia);
             }
             if let (Some(sx), Some(sy)) = (d.get("sx"), d.get("sy")) {
                 ev.spawn = Some((i(sx), i(sy)));

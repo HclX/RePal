@@ -164,25 +164,61 @@ pub(super) fn draw_dialog(
     {
         ui.dialog.total_pages = 1;
         ui.dialog.page = 0;
-        let est_px = if ui.lang.is_en() {
-            (trimmed_all.chars().count() as i32) * 6 + 18
+        let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+        if classic_wor16 {
+            // Exact SDLPAL `text.c:1344-1346, 1680-1698` layout for `kDialogCenterWindow`.
+            // Authentic SDLPAL `text.c:1518-1532,1679-1699`: `kDialogCenterWindow` computes
+            // box width including the ASCII `"` highlight toggles (encoded as `『`/`』`, each
+            // counting as 1 half-width unit via `PAL_CharWidth('"') >> 3`), then strips them when
+            // drawing the text.
+            let len: i32 = trimmed_all
+                .chars()
+                .map(|c| {
+                    if c.is_ascii() || c == '『' || c == '』' {
+                        1
+                    } else {
+                        2
+                    }
+                })
+                .sum();
+            let stripped: String = trimmed_all
+                .chars()
+                .filter(|&c| c != '『' && c != '』')
+                .collect();
+            let n_len = ((len + 1) / 2).max(1);
+            let bx = 160 - len * 4;
+            let by = 40;
+            // Follow SDLPAL `text.c:1687`: `g_TextLib.iDialogShadow` is 0 in 1995 DOS PAL1.
+            draw_pal_single_line_box_with_shadow(fb, cache, bx, by, n_len, 0, s, hd);
+            let tx = bx + 8 + ((len & 1) << 2);
+            let ty = by + 10;
+            fonts.draw_text(fb, tx, ty, &stripped, 16, Color::BLACK);
         } else {
-            (trimmed_all.chars().count() as i32) * 11 + 20
-        };
-        let n_len = ((est_px + 15) / 16).clamp(4, 17);
-        let box_w = 16 + n_len * 16;
-        let bx = (320 - box_w) / 2;
-        let by = 84;
-        let (_, bh) = draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
-        fonts.draw_text_centered(
-            fb,
-            (bx + box_w / 2) * s,
-            (by + 11) * s,
-            trimmed_all,
-            (10 * s) as u16,
-            Color::GOLD_HI,
-            Some(Color::BLACK),
-        );
+            let stripped: String = trimmed_all
+                .chars()
+                .filter(|&c| c != '『' && c != '』')
+                .collect();
+            let est_px = if ui.lang.is_en() {
+                (stripped.chars().count() as i32) * 6 + 18
+            } else {
+                (stripped.chars().count() as i32) * 11 + 20
+            };
+            let n_len = ((est_px + 15) / 16).clamp(4, 17);
+            let box_w = 16 + n_len * 16;
+            let bx = (320 - box_w) / 2;
+            let by = 84;
+            let (_, bh) = draw_pal_single_line_box_with_shadow(fb, cache, bx, by, n_len, 0, s, hd);
+            fonts.draw_text_centered(
+                fb,
+                (bx + box_w / 2) * s,
+                (by + 11) * s,
+                &stripped,
+                (10 * s) as u16,
+                Color::BLACK,
+                None,
+            );
+            let _ = bh;
+        }
         ui.hit_rects.push(HitRect {
             x: 0,
             y: 0,
@@ -190,7 +226,6 @@ pub(super) fn draw_dialog(
             h: 200,
             tag: HitTag::DialogConfirm,
         });
-        let _ = bh;
         return;
     }
 
@@ -208,7 +243,9 @@ pub(super) fn draw_dialog(
                     &prev.lines,
                     prev.portrait_rgm,
                     prev.at_top,
+                    false,
                     None,
+                    ui.classic_selected_color(),
                     s,
                     hd,
                 );
@@ -225,7 +262,12 @@ pub(super) fn draw_dialog(
     let page_lines: &[String] = pages.get(page).map(|v| v.as_slice()).unwrap_or(&[]);
     let has_more_pages = page + 1 < total_pages;
 
-    let cursor_hint = if has_more_pages {
+    let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    let typewriter_cap = ui.dialog.classic_typewriter_chars;
+    let suppress_cursor = (classic_wor16 && ui.dialog.centered && is_unnamed) || typewriter_cap.is_some();
+    let cursor_hint = if suppress_cursor {
+        None
+    } else if has_more_pages {
         Some(format!("{}/{} ▼", page + 1, total_pages))
     } else if ui.dialog.choices.is_empty() {
         Some("▼".to_string())
@@ -233,16 +275,41 @@ pub(super) fn draw_dialog(
         None
     };
 
+    let visible_lines: Vec<String> = if let Some(limit) = typewriter_cap {
+        let mut left = limit;
+        let mut out = Vec::with_capacity(page_lines.len());
+        for line in page_lines {
+            if left == 0 {
+                break;
+            }
+            let take: String = line.chars().take(left).collect();
+            let took = take.chars().count();
+            left = left.saturating_sub(took);
+            out.push(take);
+        }
+        out
+    } else {
+        page_lines.to_vec()
+    };
+
+    let cursor_fill = ui
+        .dialog
+        .classic_wait_phase
+        .map(UiState::classic_selected_color_at)
+        .unwrap_or_else(|| ui.classic_selected_color());
+
     let (by, bh) = draw_borderless_dialog_pane(
         fb,
         cache,
         fonts,
         ui.lang,
         &ui.dialog.speaker,
-        page_lines,
+        &visible_lines,
         ui.dialog.portrait_rgm,
         ui.dialog.at_top,
+        ui.dialog.centered,
         cursor_hint.as_deref(),
+        cursor_fill,
         s,
         hd,
     );
@@ -303,7 +370,9 @@ fn draw_borderless_dialog_pane(
     page_lines: &[String],
     portrait_rgm: Option<u16>,
     at_top: bool,
+    centered: bool,
     cursor_hint: Option<&str>,
+    cursor_fill: Color,
     s: i32,
     hd: bool,
 ) -> (i32, i32) {
@@ -403,7 +472,13 @@ fn draw_borderless_dialog_pane(
         );
         cur_y += if classic_wor16 { 18 } else { speaker_h };
     } else if classic_wor16 {
-        cur_y = if at_top { 26 } else { 126 };
+        cur_y = if centered && is_unnamed {
+            40
+        } else if at_top {
+            26
+        } else {
+            126
+        };
     }
 
     let body_x = if portrait_on_left {
@@ -411,7 +486,7 @@ fn draw_borderless_dialog_pane(
     } else if portrait_on_right {
         20
     } else if classic_wor16 {
-        44
+        if centered && is_unnamed { 80 } else { 44 }
     } else {
         text_x
     };
@@ -425,6 +500,47 @@ fn draw_borderless_dialog_pane(
         } else {
             Color::PAPER_TEXT
         };
+        if !is_system_notice_text(trimmed, is_unnamed)
+            && line.contains('『')
+            && line.contains('』')
+        {
+            // Authentic SDLPAL `text.c:1518-1532`: inline `『...』` highlights (encoded from
+            // `"` toggles in `M.MSG`) render in `FONT_COLOR_YELLOW` without literal brackets.
+            let yellow = Color([252, 220, 132, 255]);
+            let mut in_hl = false;
+            let mut seg = String::new();
+            let mut cx = body_x * s;
+            let dy = cur_y * s;
+            for ch in line.chars() {
+                if ch == '『' {
+                    if !seg.is_empty() {
+                        let col = if in_hl { yellow } else { line_color };
+                        fonts.draw_text_outlined(fb, cx, dy, &seg, font_px, col, Color::BLACK);
+                        cx += fonts.measure_text(&seg, font_px);
+                        seg.clear();
+                    }
+                    in_hl = true;
+                } else if ch == '』' {
+                    if !seg.is_empty() {
+                        let col = if in_hl { yellow } else { line_color };
+                        fonts.draw_text_outlined(fb, cx, dy, &seg, font_px, col, Color::BLACK);
+                        cx += fonts.measure_text(&seg, font_px);
+                        seg.clear();
+                    }
+                    in_hl = false;
+                } else {
+                    seg.push(ch);
+                }
+            }
+            if !seg.is_empty() {
+                let col = if in_hl { yellow } else { line_color };
+                fonts.draw_text_outlined(fb, cx, dy, &seg, font_px, col, Color::BLACK);
+                cx += fonts.measure_text(&seg, font_px);
+            }
+            last_line_end = (cx / s.max(1) + 3, cur_y + 1);
+            cur_y += line_h;
+            continue;
+        }
         fonts.draw_text_outlined(
             fb,
             body_x * s,
@@ -443,10 +559,10 @@ fn draw_borderless_dialog_pane(
         if classic_wor16 {
             // Classic 320x200 SDLPAL dialog wait icon: symmetric 13x7 downward triangle
             // anchored at the bottom-right of the last glyph (`line_y + 9`, `end_x + 3`).
-            let hx = (last_line_end.0).min(text_right - 13).max(body_x);
+            let hx = (last_line_end.0).min(320 - 13).max(body_x);
             let hy = (last_line_end.1 + 8).min(by + bh - 7);
             let border = Color([40, 48, 48, 255]);
-            let fill = Color([232, 208, 96, 255]);
+            let fill = cursor_fill;
             for r in 0..7i32 {
                 let left = r;
                 let right = 12 - r;

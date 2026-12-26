@@ -56,6 +56,9 @@ pub struct PalRuntime {
     pub text_events: VecDeque<TextNotice>,
     next_notice_seq: u64,
     pub toast_ticks: u32,
+    /// Pre-battle UI delay matching SDLPAL `battle.c:702` (`UTIL_Delay(200)`) in `classic_strict` mode.
+    battle_intro_ticks: u16,
+    pending_battle_role: Option<usize>,
     pub shop_open: bool,
     pub victory_open: bool,
     pub render_dirty: bool,
@@ -65,6 +68,12 @@ pub struct PalRuntime {
     wave_phase_ticks: u64,
     /// Sub-frame 50 Hz tick accumulator for `PAL_MakeScene()` running at 10 Hz inside `ItemGrid` / `MagicGrid`.
     wave_menu_sub_ticks: u8,
+    /// True once exiting a blocking `ItemGrid`/`MagicGrid`/`StatusFbp000` modal snaps SDLPAL's
+    /// `dwTime` from its post-`PAL_FadeIn` `+10 ms` phase to an exact `100 ms` boundary.
+    wave_menu_phase_snapped: bool,
+    /// Pending SDLPAL `PAL_CLASSIC` round-wide hotkey (`fight.c:1772-1800`: `F`/`R`/`Q`) to apply
+    /// to all remaining heroes awaiting commands in the current round.
+    classic_battle_round_key: Option<UiKey>,
     /// Deterministic 64-bit key of the battle HUD last rasterized into `compositor.ui_layer`.
     last_battle_hud_key: Option<u64>,
     /// Scene ID when the current AI thought was set, so scene transitions clear only older thoughts.
@@ -110,12 +119,16 @@ impl PalRuntime {
             text_events: VecDeque::new(),
             next_notice_seq: 0,
             toast_ticks: 0,
+            battle_intro_ticks: 0,
+            pending_battle_role: None,
             shop_open: false,
             victory_open: false,
             render_dirty: false,
             last_render_key: None,
             wave_phase_ticks: 0,
             wave_menu_sub_ticks: 0,
+            wave_menu_phase_snapped: false,
+            classic_battle_round_key: None,
             last_battle_hud_key: None,
             ai_thought_scene_id: None,
             ai_thought_gen: 0,
@@ -535,15 +548,64 @@ impl PalRuntime {
         if self.ui.step_save_marquee() {
             self.compositor.mark_ui_dirty();
         }
+        if self.ui.step_dialog_typewriter(20) {
+            self.compositor.mark_ui_dirty();
+        }
+        let mut intro_just_ended = false;
+        if self.battle_intro_ticks > 0 {
+            self.battle_intro_ticks -= 1;
+            if self.battle_intro_ticks == 0 && self.world.battle.active {
+                intro_just_ended = true;
+                let role_id = self.pending_battle_role.take().unwrap_or(0);
+                self.ui.open_battle_for_role(role_id);
+                // SDLPAL `battle.c:746,766,776`: first `PAL_BattleStartFrame()` runs immediately
+                // after the intro transition without waiting another `BATTLE_FRAME_TIME` (40 ms).
+                if let Some(g) = self.game.as_ref() {
+                    if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
+                        self.wave_phase_ticks += 1;
+                        self.wave_menu_sub_ticks = 0;
+                    }
+                }
+                self.compositor.mark_ui_dirty();
+            }
+        }
         let Some(g) = self.game.as_mut() else { return };
         let prev_auto_frame = g.auto_frame_num();
+        let prev_fade_alpha = g.world.view.fade_alpha;
         g.menu_open = is_menu_view(&self.ui.view);
+        g.vmc.fade_phase_snapped = self.wave_menu_phase_snapped;
         g.tick(&input);
         if g.world.screen_wave > 0 && g.world.screen_wave < 256 {
             let cur_auto_frame = g.auto_frame_num();
+            let fade_in_ended = prev_fade_alpha > 0.0
+                && prev_fade_alpha < 1.0
+                && g.world.view.fade_alpha == 0.0;
+            if fade_in_ended {
+                // SDLPAL `scene.c:511` + `PAL_GameMain` after `PAL_FadeIn` returns:
+                // reset the 100 ms menu-exit phase snap and advance `PAL_ApplyWave` by 1 in
+                // addition to any `cur_auto_frame` tick that fires on the same exit frame.
+                self.wave_phase_ticks += 1;
+                self.wave_menu_sub_ticks = 0;
+                self.wave_menu_phase_snapped = false;
+            }
             if cur_auto_frame > prev_auto_frame {
                 self.wave_phase_ticks += (cur_auto_frame - prev_auto_frame) as u64;
                 self.wave_menu_sub_ticks = 0;
+            } else if fade_in_ended {
+                self.wave_phase_ticks += 1;
+            } else if self.world.battle.active
+                && self.battle_intro_ticks == 0
+                && !intro_just_ended
+                && matches!(self.ui.view, UiView::None | UiView::BattleHud(_))
+            {
+                // Authentic SDLPAL `battle.c:85,586,771`: `PAL_BattleMakeScene()` calls
+                // `PAL_ApplyWave(g_Battle.lpSceneBuf)` every `BATTLE_FRAME_TIME` (40 ms = 2 ticks).
+                self.wave_menu_sub_ticks += 1;
+                if self.wave_menu_sub_ticks >= 2 {
+                    self.wave_menu_sub_ticks = 0;
+                    self.wave_phase_ticks += 1;
+                    self.render_dirty = true;
+                }
             } else if matches!(self.ui.view, UiView::ItemGrid | UiView::MagicGrid) {
                 // Authentic SDLPAL `itemmenu.c:423` / `magicmenu.c:448`: these two menus call
                 // `PAL_MakeScene()` every 100 ms (`FRAME_TIME`), advancing `PAL_ApplyWave` while open.
@@ -556,7 +618,63 @@ impl PalRuntime {
             }
         }
         self.route_cmds();
+        // Authentic SDLPAL `PAL_CLASSIC` `fight.c:1772-1800`: propagate `F`/`R`/`Q` to every
+        // remaining hero awaiting a command in the same round, then clear once execution begins.
+        if let Some(rk) = self.classic_battle_round_key {
+            self.flush_projection();
+            let selecting = self
+                .game
+                .as_ref()
+                .is_some_and(|g| g.battle_selecting_actions());
+            if !self.world.battle.active || !selecting {
+                self.classic_battle_round_key = None;
+            } else if self.world.battle.prompting
+                && matches!(self.ui.view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
+            {
+                let next_action = if rk == UiKey::BattleForce {
+                    self.classic_battle_force_action().unwrap_or(UiAction::None)
+                } else {
+                    self.ui.on_key(rk, &self.state, Some(&mut self.world.battle))
+                };
+                if next_action == UiAction::None || !self.consume_ui_action(&next_action) {
+                    self.classic_battle_round_key = None;
+                }
+            }
+        }
         self.render_dirty = true;
+    }
+
+    fn classic_battle_force_action(&mut self) -> Option<UiAction> {
+        if !self.world.battle.prompting {
+            return None;
+        }
+        let hero_idx = self.world.battle.active_hero;
+        let role_id = self.world.battle.heroes.get(hero_idx).map(|h| h.role_id as usize)?;
+        let target = self
+            .world
+            .battle
+            .enemies
+            .iter()
+            .position(|e| e.alive)
+            .unwrap_or(0);
+        let picked = self.game.as_mut().and_then(|g| g.pick_auto_magic(role_id, 60));
+        if let Some(mem) = self.ui.battle_memory.get_mut(role_id) {
+            mem.enemy_cursor = target;
+            if let Some(magic_id) = picked {
+                mem.cmd_cursor = 1;
+                mem.last_magic_id = magic_id;
+            } else {
+                mem.cmd_cursor = 0;
+            }
+        }
+        Some(if let Some(magic_id) = picked {
+            UiAction::BattleCastMagic {
+                magic_id,
+                enemy_idx: target,
+            }
+        } else {
+            UiAction::BattleAttack { enemy_idx: target }
+        })
     }
 
     pub fn reply(&mut self, r: HostReply) {
@@ -585,6 +703,9 @@ impl PalRuntime {
         // immediately (+2), and any key press inside the menu breaks `SDL_Delay` (+1).
         let is_wave_menu = |v: &UiView| matches!(v, UiView::ItemGrid | UiView::MagicGrid);
         let exited_wave_menu = is_wave_menu(&prev_view) && matches!(self.ui.view, UiView::None);
+        let battle_status_edge = self.world.battle.active
+            && ((matches!(prev_view, UiView::BattleHud(_)) && matches!(self.ui.view, UiView::StatusFbp000))
+                || (matches!(prev_view, UiView::StatusFbp000) && matches!(self.ui.view, UiView::BattleHud(_))));
         if self.world.screen_wave > 0 && self.world.screen_wave < 256 {
             let entered = !is_wave_menu(&prev_view) && is_wave_menu(&self.ui.view);
             let navigated = is_wave_menu(&prev_view)
@@ -593,21 +714,64 @@ impl PalRuntime {
             if entered {
                 self.wave_phase_ticks += 2;
                 self.wave_menu_sub_ticks = 0;
-            } else if navigated || exited_wave_menu {
-                self.wave_phase_ticks += 1;
+            } else if navigated || exited_wave_menu || battle_status_edge {
+                // When SDLPAL's `dwTime` is snapped to an exact 100 ms boundary (after exiting
+                // `ItemGrid`/`MagicGrid`/`StatusFbp000`), exiting a wave menu at `sub_ticks >= 4`
+                // finishes `SDL_TICKS_PASSED` and runs one extra `PAL_MakeScene()` before returning.
+                let extra = if exited_wave_menu
+                    && self.wave_menu_sub_ticks >= 4
+                    && self.wave_menu_phase_snapped
+                {
+                    1
+                } else {
+                    0
+                };
+                self.wave_phase_ticks += 1 + extra;
                 self.wave_menu_sub_ticks = 0;
             }
         }
+        if matches!(
+            prev_view,
+            UiView::ItemGrid
+                | UiView::MagicGrid
+                | UiView::StatusFbp000
+                | UiView::EquipFbp001
+                | UiView::EquipItemTarget { .. }
+        ) && matches!(self.ui.view, UiView::None)
+        {
+            self.wave_menu_phase_snapped = true;
+        }
+        // Authentic SDLPAL `uibattle.c:722-775,1171-1180`: `F` (`BattleForce`) selects magic via
+        // `PAL_BattleUIPickAutoMagic(role, 60)` (skipping `cost_mp == 1`, checking `base_damage > 0`,
+        // and scoring `base_damage + RandomLong(0, 60)` so RNG stays aligned with SDLPAL).
+        let mut action = action;
+        if self.world.battle.active
+            && matches!(prev_view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
+            && key == UiKey::BattleForce
+        {
+            if let Some(forced) = self.classic_battle_force_action() {
+                action = forced;
+            }
+        }
         self.apply_internal_ui_action(&action);
-        if exited_wave_menu {
-            // `itemmenu.c:442` / `magicmenu.c:480` wait one `FRAME_TIME` (100 ms) before returning
-            // to `PAL_GameMain()`, unlike `PAL_ReadMenu` (`RootMenu`/`Status`).
+        // Authentic SDLPAL `itemmenu.c:432-445` vs `magicmenu.c:464-467`:
+        // `PAL_ItemSelectMenu` checks `w != 0xFFFF` *after* waiting one `FRAME_TIME` (100 ms),
+        // whereas `PAL_MagicSelectionMenu` returns immediately before the wait loop.
+        if matches!(prev_view, UiView::ItemGrid) && matches!(self.ui.view, UiView::None) {
             if let Some(g) = self.game.as_mut() {
                 g.set_auto_cd(pal_core::game::AUTO_TICKS + 1);
             }
         }
         self.compositor.mark_ui_dirty();
         if self.active() && self.consume_ui_action(&action) {
+            // Authentic SDLPAL `PAL_CLASSIC` `fight.c:1772-1800`: `F` (Force), `R` (Repeat),
+            // and `Q` (Flee) from `CommandWheel` apply to all remaining heroes in the round.
+            if self.world.battle.active
+                && matches!(prev_view, UiView::BattleHud(pal_ui::BattleSubPhase::CommandWheel))
+                && matches!(key, UiKey::BattleForce | UiKey::BattleRepeat | UiKey::BattleFlee)
+            {
+                self.classic_battle_round_key = Some(key);
+            }
             return None;
         }
         if action == UiAction::None {
@@ -679,6 +843,8 @@ impl PalRuntime {
                     // SDLPAL `text.c:888,1320`: both `kDialogUpper` (`1`) and `kDialogCenter` (`0`)
                     // render in the upper portion of the screen; only `kDialogLower` (`2`) is bottom (#120).
                     self.ui.open_dialog(speaker, text, p, side != 2);
+                    self.ui.dialog.centered = side == 0;
+                    self.ui.dialog.classic_delay_ms_override = self.game.as_ref().and_then(|g| g.last_say_typewriter_delay_ms);
                     self.ui.sync_dialog_layout(&mut self.compositor.fonts, self.ui.hd_mode);
                     ui_changed = true;
                 }
@@ -747,15 +913,31 @@ impl PalRuntime {
                     // Clear any stale overworld toast so it never hides the battle Spell Name Banner.
                     self.ui.toast_text = None;
                     self.toast_ticks = 0;
-                    self.ui.open_battle();
+                    // SDLPAL `battle.c:695`: `PAL_BattleMakeScene()` runs once before the intro delay.
+                    // Read `g.world.screen_wave` directly since `route_cmds()` runs before `flush_projection()`.
+                    let sw = self
+                        .game
+                        .as_ref()
+                        .map(|g| g.world.screen_wave)
+                        .unwrap_or(self.world.screen_wave as i32);
+                    if sw > 0 && sw < 256 {
+                        self.wave_phase_ticks += 1;
+                        self.wave_menu_sub_ticks = 0;
+                    }
+                    // SDLPAL `battle.c:702,707`: `UTIL_Delay(200)` + `VIDEO_SwitchScreen(5)`
+                    // (`6 * (5 + 1) * 10 = 360 ms`) = 560 ms (28 ticks) before command UI.
+                    self.battle_intro_ticks = 28;
                     ui_changed = true;
                 }
                 HostCmd::BattleEnded => {
                     self.push_notice("battle_ended", "battle ended");
                     self.world.battle.active = false;
+                    self.battle_intro_ticks = 0;
+                    self.pending_battle_role = None;
                     self.world.battle.active_effect = None;
                     self.world.battle.spell_banner = None;
                     self.world.battle.dim_bg = false;
+                    self.world.battle.bg_color_shift = 0;
                     self.world.battle.prompting = false;
                     self.world.battle.float_texts.clear();
                     if matches!(self.ui.view, UiView::BattleHud(_) | UiView::BattleVictory) {
@@ -772,8 +954,12 @@ impl PalRuntime {
                         .and_then(|g| g.world.party.get(hero))
                         .map(|m| m.role_id as usize)
                         .unwrap_or(0);
-                    self.ui.open_battle_for_role(role_id);
-                    ui_changed = true;
+                    if self.battle_intro_ticks > 0 {
+                        self.pending_battle_role = Some(role_id);
+                    } else {
+                        self.ui.open_battle_for_role(role_id);
+                        ui_changed = true;
+                    }
                 }
                 HostCmd::BattleVictory {
                     exp,
@@ -875,10 +1061,27 @@ impl PalRuntime {
             UiAction::DialogAdvance => {
                 if std::mem::take(&mut self.victory_open) {
                     g.reply(HostReply::ModalDone);
+                    if matches!(self.ui.view, UiView::Dialog) {
+                        self.ui.set_view(UiView::None);
+                    }
                 } else if matches!(g.waiting_on(), Some(Wait::Dialogue)) {
                     g.reply(HostReply::DialogueDone);
-                }
-                if matches!(self.ui.view, UiView::Dialog) {
+                    // Preserve `prev_dialog` across consecutive lines in the same conversation
+                    // when the VM immediately queues the next `ShowDialogue` (#120 / SDLPAL dual-speaker).
+                    if !matches!(g.waiting_on(), Some(Wait::Dialogue)) {
+                        if matches!(self.ui.view, UiView::Dialog) {
+                            self.ui.set_view(UiView::None);
+                        }
+                        let entering_fade_out = g.is_fading_out();
+                        if entering_fade_out {
+                            self.ui.classic_fade_dialog = true;
+                            self.compositor.mark_ui_dirty();
+                        } else {
+                            self.ui.prev_dialog = None;
+                            self.ui.classic_fade_dialog = false;
+                        }
+                    }
+                } else if matches!(self.ui.view, UiView::Dialog) {
                     self.ui.set_view(UiView::None);
                 }
                 true
@@ -892,17 +1095,41 @@ impl PalRuntime {
                 true
             }
             UiAction::UseItem { item_id, role_idx } => {
-                self.ui.set_view(UiView::None);
+                let in_target = matches!(self.ui.view, UiView::FieldItemTarget { .. });
                 let r = party_role(g, role_idx);
-                g.menu_open = false;
+                if !in_target {
+                    self.ui.set_view(UiView::None);
+                    g.menu_open = false;
+                }
                 g.use_item(item_id, Some(r));
                 true
             }
             UiAction::EquipItem {
-                item_id, role_idx, ..
+                item_id,
+                role_idx,
+                slot,
             } => {
+                let equip_target = match self.ui.view {
+                    UiView::EquipItemTarget { target_idx, .. } => Some(target_idx),
+                    _ => None,
+                };
                 let r = party_role(g, role_idx);
-                g.equip_from_menu(r, item_id);
+                let prev_equipped = g
+                    .world
+                    .roles
+                    .get(r)
+                    .and_then(|role| role.equipment.get(slot))
+                    .copied()
+                    .unwrap_or(0);
+                let ok = g.equip_from_menu(r, item_id);
+                // Authentic SDLPAL `uigame.c:1859,2042-2045` & `script.c:809`:
+                // `PAL_EquipItemMenu` stays open holding `wLastUnequippedItem` (0 exits on next key).
+                if let (true, Some(target_idx)) = (ok, equip_target) {
+                    self.ui.set_view(UiView::EquipItemTarget {
+                        item_id: prev_equipped,
+                        target_idx,
+                    });
+                }
                 true
             }
             UiAction::CastMagic {
@@ -988,8 +1215,18 @@ impl PalRuntime {
     pub fn project(&mut self) {
         self.render_dirty = false;
         let Some(g) = self.game.as_ref() else { return };
-        g.project_render_state(&mut self.state);
         let w = &g.world;
+        let v = &w.view;
+        // Authentic SDLPAL `script.c:1878`: while a deferred `0x0059` scene change is still
+        // fading out via `0x0050` (`PAL_FadeOut`), keep projecting the OLD scene and only update
+        // fade parameters so the old map fades to black before the new map loads.
+        if g.vmc.pending_load_scene.is_some() {
+            let wr = &mut self.world;
+            wr.fade_alpha = v.fade_alpha.clamp(0.0, 1.0);
+            wr.fade_color = Color::rgba(v.fade_color[0], v.fade_color[1], v.fade_color[2], 255);
+            return;
+        }
+        g.project_render_state(&mut self.state);
         let new_dbg = g.debug_mode || g.recorder.tainted_by_debug;
         if self.ui.debug_mode != new_dbg {
             self.ui.debug_mode = new_dbg;
@@ -1001,7 +1238,6 @@ impl PalRuntime {
             wr.ev_start = sc.event_start;
             wr.ev_end = sc.event_end;
         }
-        let v = &w.view;
         if matches!(
             self.ui.view,
             UiView::Title
@@ -1048,6 +1284,7 @@ impl PalRuntime {
                 bv.active = false;
                 bv.prompting = false;
                 bv.dim_bg = false;
+                bv.bg_color_shift = 0;
                 bv.spell_banner = None;
                 bv.shake_offset = (0, 0);
                 bv.active_effect = None;
@@ -1062,6 +1299,7 @@ impl PalRuntime {
         bv.prompting = b.prompting.is_some();
         bv.auto_battle = b.is_auto_repeat();
         bv.dim_bg = b.dim_bg;
+        bv.bg_color_shift = b.bg_color_shift;
         bv.spell_banner = b.spell_banner.clone();
         // Clear target cursor whenever not actively choosing an enemy/ally target (#172).
         if !matches!(
@@ -1201,6 +1439,11 @@ impl PalRuntime {
                     mp: u16c(r.mp),
                     max_mp: u16c(r.max_mp.max(1)),
                     flash: h.flash > 0,
+                    color_shift: if h.color_shift_ticks > 0 {
+                        ((20 - h.color_shift_ticks) / 2 + 1).clamp(1, 10)
+                    } else {
+                        0
+                    },
                     name: g.role_display_name(h.role),
                     avatar_rgm: r.avatar_rgm,
                     atb_pct: h.atb_pct,
@@ -1218,6 +1461,9 @@ impl PalRuntime {
             target_all: f.target_all,
             target_enemy: f.target_enemy,
             is_summon: f.is_summon,
+            summon_sprite: f.summon_sprite,
+            summon_x_offset: f.summon_x_offset,
+            summon_y_offset: f.summon_y_offset,
         });
         bv.float_texts = b
             .float_texts
@@ -1265,16 +1511,8 @@ impl PalRuntime {
         h.opt_usize(b.selected_enemy);
         h.opt_usize(b.selected_ally);
 
-        // `target_blink` is only read by `draw_battle_hud` when targeting an ally with magic/item.
-        if b.prompting
-            && matches!(
-                self.ui.view,
-                UiView::BattleHud(
-                    pal_ui::BattleSubPhase::SelectAllyForMagic(_)
-                        | pal_ui::BattleSubPhase::SelectAllyForItem(_)
-                )
-            )
-        {
+        // `target_blink` drives ally targeting and the blinking active-hero arrow (`uibattle.c:997-1000`).
+        if b.prompting {
             h.bool(b.target_blink);
         }
 
@@ -1441,6 +1679,19 @@ impl PalRuntime {
     pub fn frame_unchanged(&mut self) -> bool {
         self.flush_projection();
         self.sync_battle_hud_dirty();
+        if self.ui.classic_fade_dialog {
+            let still_fading = self.ui.view == UiView::None
+                && self.world.fade_alpha < 0.999
+                && matches!(
+                    self.game.as_ref().and_then(|g| g.waiting_on()),
+                    Some(Wait::Timeline(_))
+                );
+            if !still_fading {
+                self.ui.classic_fade_dialog = false;
+                self.ui.prev_dialog = None;
+                self.compositor.mark_ui_dirty();
+            }
+        }
         if self.ui.dirty || self.compositor.ui_dirty {
             return false;
         }
@@ -1465,19 +1716,39 @@ impl PalRuntime {
     fn render_frame_inner(&mut self) {
         self.flush_projection();
         self.sync_battle_hud_dirty();
+        if self.ui.classic_fade_dialog {
+            let still_fading = self.ui.view == UiView::None
+                && self.world.fade_alpha < 0.999
+                && matches!(
+                    self.game.as_ref().and_then(|g| g.waiting_on()),
+                    Some(Wait::Timeline(_))
+                );
+            if !still_fading {
+                self.ui.classic_fade_dialog = false;
+                self.ui.prev_dialog = None;
+                self.compositor.mark_ui_dirty();
+            }
+        }
         // Animation clock for render-only effects (screen wave): follow the 50 Hz game tick so
         // effects keep their speed whatever the host's draw rate (desktop/web cap drawing at 15 fps).
         self.world.frame_count = match self.game.as_ref() {
             Some(g) => g.tick_count,
             None => self.world.frame_count + 1,
         };
-        let use_exact_night = !self.compositor.hd_mode
+        let classic_wor16 = !self.compositor.hd_mode && self.compositor.fonts.has_wor16_bitmap();
+        let use_exact_night = classic_wor16
             && self.world.night_palette
             && self.compositor.has_classic_night_lut();
+        let classic_black_fade = classic_wor16
+            && self.world.fade_alpha > 0.001
+            && self.world.fade_color == Color::BLACK;
+        let fade_after_ui = self.ui.classic_fade_dialog || classic_black_fade;
         let saved_night = self.world.night_palette;
         let saved_fade = self.world.fade_alpha;
         if use_exact_night {
             self.world.night_palette = false;
+            self.world.fade_alpha = 0.0;
+        } else if fade_after_ui {
             self.world.fade_alpha = 0.0;
         }
         let world_ref = &self.world;
@@ -1504,20 +1775,31 @@ impl PalRuntime {
             });
         if use_exact_night {
             self.world.night_palette = saved_night;
-            self.world.fade_alpha = saved_fade;
             self.compositor.apply_classic_night_lut();
-            if saved_fade > 0.001 {
-                self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
-            }
+        }
+        if fade_after_ui || use_exact_night {
+            self.world.fade_alpha = saved_fade;
         }
         // Classic 320x200 WOR16 mode: quantize RGB channels to exact 6-bit VGA (`v << 2`, `& 0xFC`),
         // reversibly recovering SDLPAL's exact palette bytes from RePal's `(v<<2)|(v>>4)` assets.
-        if !self.compositor.hd_mode && self.compositor.fonts.has_wor16_bitmap() {
+        if classic_wor16 {
             for px in self.compositor.fb.pixels.chunks_exact_mut(4) {
                 px[0] &= 0xFC;
                 px[1] &= 0xFC;
                 px[2] &= 0xFC;
             }
+        }
+        // Apply Classic black fade AFTER 6-bit VGA quantization using SDLPAL's exact
+        // integer shift `(palette[i] * j) >> 6` (`palette.c:177-179, 250-252`).
+        if classic_black_fade {
+            let j = ((1.0 - saved_fade.clamp(0.0, 1.0)) * 64.0).round() as u32;
+            for px in self.compositor.fb.pixels.chunks_exact_mut(4) {
+                px[0] = ((px[0] as u32 * j) >> 6) as u8;
+                px[1] = ((px[1] as u32 * j) >> 6) as u8;
+                px[2] = ((px[2] as u32 * j) >> 6) as u8;
+            }
+        } else if (fade_after_ui || use_exact_night) && saved_fade > 0.001 {
+            self.compositor.fb.apply_fade(self.world.fade_color, saved_fade);
         }
         self.last_battle_hud_key = if self.in_battle_hud() {
             Some(self.compute_battle_hud_key())
@@ -1701,6 +1983,14 @@ fn hash_ui_view(h: &mut Fnv64, view: &UiView) {
         }
         UiView::StatusFbp000 => h.u8(6),
         UiView::EquipFbp001 => h.u8(7),
+        UiView::EquipItemTarget {
+            item_id,
+            target_idx,
+        } => {
+            h.u8(27);
+            h.u16(item_id);
+            h.usize(target_idx);
+        }
         UiView::MagicGrid => h.u8(8),
         UiView::FieldMagicTarget {
             caster_idx,
@@ -1873,10 +2163,12 @@ mod tests {
         assert!(!rt.compositor.ui_dirty);
         assert!(rt.last_battle_hud_key.is_some());
 
-        // No HUD change -> stays clean even when `target_blink` flips on CommandWheel.
+        // `target_blink` drives the blinking active-hero arrow on CommandWheel (`uibattle.c:997-1000`).
         rt.world.battle.target_blink = !rt.world.battle.target_blink;
         rt.sync_battle_hud_dirty();
-        assert!(!rt.compositor.ui_dirty, "CommandWheel must not dirty UI on target_blink");
+        assert!(rt.compositor.ui_dirty, "CommandWheel must dirty UI on target_blink");
+        rt.render_frame();
+        assert!(!rt.compositor.ui_dirty);
 
         // Mid-turn HP change -> marks UI dirty.
         rt.world.battle.heroes[0].hp = 100;

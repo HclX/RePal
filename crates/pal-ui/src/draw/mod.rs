@@ -19,8 +19,8 @@ use battle::{draw_battle_hud, draw_battle_party_strip, draw_battle_victory};
 use dialog::draw_dialog;
 use grids::{draw_item_grid, draw_magic_grid, draw_replay_chapters, draw_save_load_slots, draw_shop};
 use menus::{
-    draw_equip_fbp001, draw_field_target_boxes, draw_item_submenu, draw_remake_submenu,
-    draw_role_select, draw_root_menu, draw_status_fbp000, draw_system_submenu,
+    draw_equip_fbp001, draw_equip_item_target, draw_field_target_boxes, draw_item_submenu,
+    draw_remake_submenu, draw_role_select, draw_root_menu, draw_status_fbp000, draw_system_submenu,
 };
 use overlays::{draw_replay_finished, draw_title, draw_title_options};
 
@@ -52,6 +52,7 @@ const SPR_PLAYERFACE_FIRST: usize = 48;
 const SPR_NUM_CYAN_0: usize = 56;
 const SPR_CURSOR_YELLOW_UP: usize = 66;
 const SPR_CURSOR_UP: usize = 67;
+const SPR_CURSOR_RED_DOWN: usize = 68;
 const SPR_CURSOR_DOWN: usize = 69;
 const SPR_ITEMBOX: usize = 70;
 
@@ -189,6 +190,20 @@ fn draw_pal_single_line_box(
     s: i32,
     hd: bool,
 ) -> (i32, i32) {
+    draw_pal_single_line_box_with_shadow(fb, cache, x, y, n_len, 6, s, hd)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pal_single_line_box_with_shadow(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    x: i32,
+    y: i32,
+    n_len: i32,
+    shadow_offset: i32,
+    s: i32,
+    hd: bool,
+) -> (i32, i32) {
     let l_sz = atlas_frame_size(cache, "ui", "spriteui", SPR_SINGLE_LEFT);
     let m_sz = atlas_frame_size(cache, "ui", "spriteui", SPR_SINGLE_MID);
     let r_sz = atlas_frame_size(cache, "ui", "spriteui", SPR_SINGLE_RIGHT);
@@ -198,16 +213,51 @@ fn draw_pal_single_line_box(
         return (w, 30);
     };
     let total_w = lw + mw * n_len.max(1) + rw;
-    // Pass 1: 6px shadow
-    let mut cx = x;
-    let sa = box_shadow_alpha(hd);
-    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, (cx + 6) * s, (y + 6) * s, s, hd, sa);
-    cx += lw;
-    for _ in 0..n_len.max(1) {
-        blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_MID, (cx + 6) * s, (y + 6) * s, s, hd, sa);
-        cx += mw;
+    // Pass 1: drop shadow (skipped when `shadow_offset == 0`, matching `g_TextLib.iDialogShadow`).
+    if shadow_offset != 0 {
+        let mut cx = x;
+        let sa = box_shadow_alpha(hd);
+        blit_atlas_frame_shadow(
+            fb,
+            cache,
+            "ui",
+            "spriteui",
+            SPR_SINGLE_LEFT,
+            (cx + shadow_offset) * s,
+            (y + shadow_offset) * s,
+            s,
+            hd,
+            sa,
+        );
+        cx += lw;
+        for _ in 0..n_len.max(1) {
+            blit_atlas_frame_shadow(
+                fb,
+                cache,
+                "ui",
+                "spriteui",
+                SPR_SINGLE_MID,
+                (cx + shadow_offset) * s,
+                (y + shadow_offset) * s,
+                s,
+                hd,
+                sa,
+            );
+            cx += mw;
+        }
+        blit_atlas_frame_shadow(
+            fb,
+            cache,
+            "ui",
+            "spriteui",
+            SPR_SINGLE_RIGHT,
+            (cx + shadow_offset) * s,
+            (y + shadow_offset) * s,
+            s,
+            hd,
+            sa,
+        );
     }
-    blit_atlas_frame_shadow(fb, cache, "ui", "spriteui", SPR_SINGLE_RIGHT, (cx + 6) * s, (y + 6) * s, s, hd, sa);
     // Pass 2: foreground
     let mut cx = x;
     blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SINGLE_LEFT, cx * s, y * s, s, hd);
@@ -421,58 +471,57 @@ pub fn draw_ui(
     // throughout the entire battle, EXCEPT hide the bottom strip when a bottom mid-battle
     // dialogue is active so dialogue text & portrait never overlap party cards (#173).
     if let Some(b) = battle.filter(|b| b.active) {
-        let hide_bottom_strip = ui.view == UiView::Dialog && !ui.dialog.at_top;
+        // Authentic SDLPAL `uibattle.c:888-895` (`#ifdef PAL_CLASSIC`): hide the party status strip
+        // while performing actions or in auto-attack mode (`圍攻`), and during bottom dialogs (#173).
+        let hide_bottom_strip = (ui.view == UiView::Dialog && !ui.dialog.at_top)
+            || ui.view == UiView::None
+            || b.auto_battle
+            || !b.prompting;
         if !hide_bottom_strip {
             draw_battle_party_strip(fb, cache, fonts, b, s, hd);
         }
         if b.auto_battle {
-            let lx = 6;
-            let ly = 176;
-            let lw = 78;
-            let lh = 16;
-            fb.fill_rect(lx * s, ly * s, lw * s, lh * s, Color::rgba(28, 22, 12, 210));
-            fb.stroke_rect(lx * s, ly * s, lw * s, lh * s, s.max(1), Color::GOLD_HI);
-            let txt = tr(ui, "圍攻中 ESC停", "围攻中 ESC停", "AUTO [ESC]");
-            fonts.draw_text_centered(
-                fb,
-                (lx + lw / 2) * s,
-                (ly + 3) * s,
-                txt,
-                (8 * s) as u16,
-                Color::GOLD_HI,
-                Some(Color::BLACK),
-            );
-            ui.hit_rects.push(HitRect {
-                x: lx,
-                y: ly,
-                w: lw,
-                h: lh,
-                tag: HitTag::BattleCancelAuto,
-            });
+            // Authentic SDLPAL `uibattle.c:833-835`: `PAL_DrawText(BATTLEUI_LABEL_AUTO,
+            // PAL_XY(312 - PAL_TextWidth(itemText), 10), MENUITEM_COLOR_CONFIRMED, TRUE, FALSE, FALSE)`.
+            let auto_lbl = tr(ui, "圍攻", "围攻", "Auto");
+            let font_px = if s == 1 && fonts.has_wor16_bitmap() { 16 } else { (14 * s) as u16 };
+            let lw = fonts.measure_text(auto_lbl, font_px);
+            let ax = 312 * s - lw;
+            let ay = 10 * s;
+            let color = fb
+                .classic_palette
+                .as_ref()
+                .map(|p| {
+                    let c = p.colors[0x2C];
+                    Color::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
+                })
+                .unwrap_or(Color::rgba(252, 200, 112, 255));
+            fonts.draw_text_outlined(fb, ax, ay, auto_lbl, font_px, color, Color::BLACK);
         }
         if ui.toast_text.is_none() {
             if let Some(spell_name) = b.spell_banner.as_deref() {
-                let chars = spell_name.chars().count() as i32;
-                let n_len = ((chars * 10 + 18) / 16).clamp(4, 14);
-                let box_w = 16 + n_len * 16;
-                let bx = (320 - box_w) / 2;
-                let by = 6;
-                draw_pal_single_line_box(fb, cache, bx, by, n_len, s, hd);
-                fonts.draw_text_centered(
-                    fb,
-                    (bx + box_w / 2) * s,
-                    (by + 11) * s,
-                    spell_name,
-                    (10 * s) as u16,
-                    Color::GOLD_HI,
-                    Some(Color::BLACK),
-                );
+                if s == 1 && fonts.has_wor16_bitmap() {
+                    // Authentic SDLPAL `fight.c:552`: `PAL_DrawText(name, PAL_XY(210, 50), 15, TRUE, FALSE, FALSE)`
+                    // (plain shadowed white WOR16 text, no SingleLineBox).
+                    // SDLPAL `PAL_DrawText` shadow: 1px offset in black, then white (`color 15`).
+                    fonts.draw_text(fb, 211, 51, spell_name, 16, Color::BLACK);
+                    fonts.draw_text(fb, 210, 50, spell_name, 16, Color::WHITE);
+                } else {
+                    // Authentic SDLPAL `fight.c:552` scaled for HD: plain shadowed white text at (210, 50).
+                    fonts.draw_text(fb, 210 * s + s, 50 * s + s, spell_name, (14 * s) as u16, Color::BLACK);
+                    fonts.draw_text(fb, 210 * s, 50 * s, spell_name, (14 * s) as u16, Color::WHITE);
+                }
             }
         }
     }
 
     match ui.view.clone() {
-        UiView::None => {}
+        UiView::None => {
+            if ui.classic_fade_dialog {
+                draw_dialog(fb, cache, fonts, ui, s, hd);
+                ui.hit_rects.clear();
+            }
+        }
         UiView::Title => draw_title(fb, cache, fonts, ui, s, hd),
         UiView::TitleOptions => {
             // Render options modal directly over FBP_060 without Title buttons bleeding through (#161).
@@ -502,6 +551,9 @@ pub fn draw_ui(
         }
         UiView::StatusFbp000 => draw_status_fbp000(fb, cache, fonts, ui, state, s, hd),
         UiView::EquipFbp001 => draw_equip_fbp001(fb, cache, fonts, ui, state, s, hd),
+        UiView::EquipItemTarget { item_id, target_idx } => {
+            draw_equip_item_target(fb, cache, fonts, ui, state, item_id, target_idx, s, hd);
+        }
         UiView::MagicGrid => draw_magic_grid(fb, cache, fonts, ui, state, s, hd),
         UiView::FieldMagicTarget { target_idx, .. } => {
             draw_magic_grid(fb, cache, fonts, ui, state, s, hd);
@@ -530,7 +582,17 @@ pub fn draw_ui(
         UiView::BattleVictory => draw_battle_victory(fb, cache, fonts, ui, s, hd),
     }
 
-    if let Some(toast) = ui.toast_text.clone() {
+    let hide_menu_toast = matches!(
+        ui.view,
+        UiView::MagicGrid
+            | UiView::ItemGrid
+            | UiView::EquipFbp001
+            | UiView::EquipItemTarget { .. }
+            | UiView::FieldMagicTarget { .. }
+            | UiView::FieldItemTarget { .. }
+    );
+    if !hide_menu_toast {
+      if let Some(toast) = ui.toast_text.clone() {
         let chars = toast.chars().count() as i32;
         let n_len = ((chars * 10 + 20) / 16).clamp(5, 16);
         let box_w = 16 + n_len * 16;
@@ -554,6 +616,7 @@ pub fn draw_ui(
             Color::GOLD_HI,
             Some(Color::BLACK),
         );
+      }
     }
 
     if ui.paused {

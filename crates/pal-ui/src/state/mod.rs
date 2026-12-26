@@ -90,6 +90,8 @@ pub enum UiView {
     RoleSelect(RoleSelectTarget),
     StatusFbp000,
     EquipFbp001,
+    /// SDLPAL `PAL_EquipItemMenu` (`uigame.c:1794-2050`): pick which party member equips `item_id`.
+    EquipItemTarget { item_id: u16, target_idx: usize },
     MagicGrid,
     FieldMagicTarget { caster_idx: usize, magic_id: u16, target_idx: usize },
     ItemSubmenu,
@@ -112,6 +114,9 @@ pub struct DialogModel {
     pub text: String,
     pub portrait_rgm: Option<u16>,
     pub at_top: bool,
+    /// True for SDLPAL `kDialogCenter` (`0x003B`, `side == 0`): renders unnamed text at `(80, 40)`
+    /// without the blinking downward triangle cursor (`text.c:1321,1412`).
+    pub centered: bool,
     pub choices: Vec<String>,
     pub choice_cursor: usize,
     /// Current 0-based page index (max 3 lines per page; speaker name stays visible on every page).
@@ -120,6 +125,19 @@ pub struct DialogModel {
     pub total_pages: usize,
     /// Pre-wrapped visible text for each page (length == `total_pages`), shared by renderer & Text Mode (#217).
     pub pages: Vec<String>,
+    /// Optional Classic typewriter reveal cap (`text.c:1600`, `24 ms/char` when `classic_strict`).
+    /// `None` renders the complete page immediately.
+    pub classic_typewriter_chars: Option<usize>,
+    /// Elapsed milliseconds on the current page in `classic_strict` mode.
+    pub classic_typewriter_ms: u32,
+    /// Optional `0xF9..=0xFE` rotation phase (`0..=5`) for the Classic wait triangle after typing finishes.
+    pub classic_wait_phase: Option<u8>,
+    /// Optional per-character typewriter delay override in ms from YAML `typewriter_delay`.
+    pub classic_delay_ms_override: Option<u32>,
+    /// True after `kKeySearch | kKeyMenu` pressed mid-typewriter (`text.c:1602-1608`), waiting for
+    /// the current `UTIL_Delay(delay_ms)` slice to finish before setting `fUserSkip` and entering
+    /// `PAL_DialogWaitForKey`.
+    pub classic_skip_pending: bool,
 }
 
 /// Snapshot of the opposite speaker's last dialogue line, kept visible on-screen in authentic
@@ -146,6 +164,8 @@ pub struct SaveSlotSummary {
     pub label: String,
     pub exists: bool,
     pub detail: String,
+    /// Original 1995 DOS `.rpg` `wSavedTimes` counter (LE `u16` at offset 0; SDLPAL `uigame.c:26-39`).
+    pub saved_times: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -301,6 +321,8 @@ pub struct UiState {
     pub battle_item_filter: BattleItemFilter,
     /// True when `UiView::StatusFbp000` was opened from battle (`S` shortcut, #274) so Cancel returns to BattleHud.
     pub status_from_battle: bool,
+    /// Battle UI sub-phase to restore when exiting `UiView::StatusFbp000` (`uibattle.c:930-934`).
+    pub status_return_phase: BattleSubPhase,
     /// True when a field menu (`ItemGrid`, `EquipFbp001`, `MagicGrid`, `StatusFbp000`) was opened directly
     /// via an SDLPAL field hotkey (`E`/`W`/`F`/`S`, `play.c:558-585`) so Cancel returns straight to the field.
     pub opened_via_hotkey: bool,
@@ -314,6 +336,12 @@ pub struct UiState {
     pub battle_memory: [RoleBattleMemory; 6],
     pub field_magic_memory: [u16; 6],
     pub field_item_memory: u16,
+    /// Authentic SDLPAL `gpGlobals->iCurInvMenuItem` (`itemmenu.c:309`): single global inventory
+    /// cursor index shared across field `ItemGrid` and battle `SelectItem` in `classic_strict`.
+    pub inv_cursor_idx: usize,
+    /// Authentic SDLPAL `PAL_ItemUseMenu` (`uigame.c:1311`): remembers last selected target slot
+    /// across invocations in `classic_strict`, resetting to `0` only if `>= party.len()`.
+    pub field_item_target_cursor: usize,
     pub music_on: bool,
     pub sfx_on: bool,
     pub hd_mode: bool,
@@ -326,6 +354,9 @@ pub struct UiState {
     pub lang: pal_core::Language,
     pub dialog: DialogModel,
     pub prev_dialog: Option<PrevDialogSnapshot>,
+    /// Authentic Classic `PAL_EndDialog()` leaves dismissed dialog pixels on `gpScreen`
+    /// while a following `0x0050 PAL_FadeOut` scales the palette down to black.
+    pub classic_fade_dialog: bool,
     pub shop_items: Vec<ShopEntry>,
     pub save_slots: Vec<SaveSlotSummary>,
     pub save_tab: SaveTab,
@@ -407,6 +438,7 @@ impl UiState {
                 } else {
                     "空".into()
                 },
+                saved_times: 0,
             })
             .collect();
 
@@ -434,6 +466,7 @@ impl UiState {
             battle_ally_cursor: 0,
             battle_item_filter: BattleItemFilter::All,
             status_from_battle: false,
+            status_return_phase: BattleSubPhase::CommandWheel,
             opened_via_hotkey: false,
             classic_strict: false,
             classic_selected_phase: None,
@@ -441,6 +474,8 @@ impl UiState {
             battle_memory: [RoleBattleMemory::default(); 6],
             field_magic_memory: [0; 6],
             field_item_memory: 0,
+            inv_cursor_idx: 0,
+            field_item_target_cursor: 0,
             music_on: true,
             sfx_on: true,
             hd_mode: true,
@@ -451,6 +486,7 @@ impl UiState {
             lang: pal_core::Language::ZhHant,
             dialog: DialogModel::default(),
             prev_dialog: None,
+            classic_fade_dialog: false,
             shop_items: Vec::new(),
             save_slots,
             save_tab: SaveTab::User,
@@ -535,7 +571,85 @@ impl UiState {
 
     /// Authentic SDLPAL `MENUITEM_COLOR_SELECTED` 6-step VGA palette cycle (`ui.h:33-39`),
     /// stepping every 100 ms (`600 / 6`) through `0xF9..=0xFE`.
-    pub fn classic_selected_color(&self) -> pal_render::framebuffer::Color {
+    /// Advance the `classic_strict` dialogue typewriter (`text.c:885,1600`, `iDelayTime * 8 = 24 ms/char`)
+    /// and subsequent `0xF9..=0xFE` wait-cursor palette rotation (`text.c:1410-1425`).
+    pub fn step_dialog_typewriter(&mut self, dt_ms: u32) -> bool {
+        if !self.classic_strict || self.view != UiView::Dialog {
+            return false;
+        }
+        let d = &mut self.dialog;
+        let prev_chars = d.classic_typewriter_chars;
+        let prev_phase = d.classic_wait_phase;
+        let page_text = d.pages.get(d.page).map(|s| s.as_str()).unwrap_or(d.text.as_str());
+        let is_unnamed = d.speaker.is_empty() && d.portrait_rgm.is_none();
+        let trimmed = page_text.trim();
+        let is_center_notice = is_unnamed
+            && d.choices.is_empty()
+            && !trimmed.contains('\n')
+            && trimmed.chars().count() <= 26
+            && crate::draw::is_system_notice_text(trimmed, true);
+        let total_chars = page_text.chars().filter(|&c| c != '\n').count();
+        let delay_ms = d.classic_delay_ms_override.unwrap_or(24u32).max(1);
+        // Authentic SDLPAL `text.c:1595-1600`: `TEXT_DisplayText` sleeps `delay_ms` *after*
+        // drawing every character (including the last), so `N` characters complete after
+        // `N * delay_ms` (not `(N - 1) * delay_ms`).
+        // `kDialogCenterWindow` system notices draw the entire banner instantaneously (`text.c:1680-1698`).
+        let total_ms = if is_center_notice {
+            0
+        } else {
+            (total_chars as u32) * delay_ms
+        };
+        // If typewriter was skipped early by a keypress (`keys.rs:182`), wait for the current
+        // `UTIL_Delay(delay_ms)` character sleep to finish (`text.c:1600-1608`) before jumping
+        // to the full page and entering `PAL_DialogWaitForKey`'s `UTIL_Delay(100)` loop.
+        if d.classic_skip_pending && d.classic_typewriter_chars.is_some() {
+            let prev_ms = d.classic_typewriter_ms;
+            let char_end = ((prev_ms / delay_ms) + 1) * delay_ms;
+            let next_ms = prev_ms.saturating_add(dt_ms);
+            if is_center_notice || next_ms >= char_end {
+                d.classic_skip_pending = false;
+                d.classic_typewriter_chars = None;
+                let rem_wait = if is_center_notice {
+                    0
+                } else {
+                    next_ms.saturating_sub(char_end)
+                };
+                d.classic_typewriter_ms = total_ms.saturating_add(rem_wait);
+                d.classic_wait_phase = Some(((rem_wait / 100) % 6) as u8);
+            } else {
+                d.classic_typewriter_ms = next_ms;
+            }
+            return d.classic_typewriter_chars != prev_chars || d.classic_wait_phase != prev_phase;
+        }
+        // Fallback if `classic_typewriter_chars` was cleared directly without `classic_skip_pending`.
+        if d.classic_typewriter_chars.is_none() && d.classic_typewriter_ms < total_ms {
+            d.classic_typewriter_ms = total_ms;
+        }
+        d.classic_typewriter_ms = d.classic_typewriter_ms.saturating_add(dt_ms);
+        if d.classic_typewriter_chars.is_some() {
+            let shown = (d.classic_typewriter_ms / delay_ms) as usize + 1;
+            if !is_center_notice && shown < total_chars {
+                d.classic_typewriter_chars = Some(shown);
+            } else if !is_center_notice && d.classic_typewriter_ms < total_ms {
+                // All characters are now drawn, but SDLPAL `text.c:1600` still sleeps
+                // `delay_ms` after the final character before entering `PAL_DialogWaitForKey`.
+                d.classic_typewriter_chars = Some(total_chars);
+            } else {
+                // Authentic SDLPAL `PAL_DialogWaitForKeyWithMaximumSeconds()` (`text.c:1408-1410`):
+                // starts a fresh `UTIL_Delay(100)` loop at wait_ms = 0 instead of inheriting the
+                // sub-tick remainder past `total_ms`.
+                d.classic_typewriter_chars = None;
+                d.classic_typewriter_ms = total_ms;
+                d.classic_wait_phase = Some(0);
+            }
+        } else {
+            let wait_ms = d.classic_typewriter_ms.saturating_sub(total_ms);
+            d.classic_wait_phase = Some(((wait_ms / 100) % 6) as u8);
+        }
+        d.classic_typewriter_chars != prev_chars || d.classic_wait_phase != prev_phase
+    }
+
+    pub fn classic_selected_color_at(phase: u8) -> pal_render::framebuffer::Color {
         const CYCLE: [pal_render::framebuffer::Color; 6] = [
             pal_render::framebuffer::Color([244, 228, 108, 255]), // 0xF9
             pal_render::framebuffer::Color([232, 208, 96, 255]),  // 0xFA
@@ -544,8 +658,11 @@ impl UiState {
             pal_render::framebuffer::Color([228, 192, 92, 255]),  // 0xFD
             pal_render::framebuffer::Color([240, 216, 104, 255]), // 0xFE
         ];
-        let idx = self.classic_selected_phase.unwrap_or(4) as usize % 6;
-        CYCLE[idx]
+        CYCLE[phase as usize % 6]
+    }
+
+    pub fn classic_selected_color(&self) -> pal_render::framebuffer::Color {
+        Self::classic_selected_color_at(self.classic_selected_phase.unwrap_or(4))
     }
 
     pub fn is_modal_open(&self) -> bool {
@@ -594,27 +711,7 @@ impl UiState {
         if new_is_notice {
             self.prev_dialog = None;
         } else if self.view == UiView::Dialog && self.dialog.at_top != at_top {
-            let prev_trimmed = self.dialog.text.trim();
-            let prev_unnamed = self.dialog.speaker.is_empty() && self.dialog.portrait_rgm.is_none();
-            let prev_is_notice = prev_unnamed
-                && !prev_trimmed.contains('\n')
-                && prev_trimmed.chars().count() <= 26
-                && crate::draw::is_system_notice_text(prev_trimmed, true);
-            if !prev_trimmed.is_empty() && !prev_is_notice {
-                let page_text = self
-                    .dialog
-                    .pages
-                    .get(self.dialog.page)
-                    .map(|s| s.as_str())
-                    .unwrap_or(prev_trimmed);
-                let lines: Vec<String> = page_text.lines().map(String::from).collect();
-                self.prev_dialog = Some(PrevDialogSnapshot {
-                    speaker: self.dialog.speaker.clone(),
-                    lines,
-                    portrait_rgm: self.dialog.portrait_rgm,
-                    at_top: self.dialog.at_top,
-                });
-            }
+            self.snapshot_prev_dialog();
         } else if self.prev_dialog.as_ref().is_some_and(|p| p.at_top == at_top) {
             self.prev_dialog = None;
         }
@@ -625,13 +722,45 @@ impl UiState {
             text: clean.clone(),
             portrait_rgm,
             at_top,
+            centered: false,
             choices: Vec::new(),
             choice_cursor: 0,
             page: 0,
             total_pages: 1,
             pages: vec![clean],
+            classic_typewriter_chars: if self.classic_strict { Some(1) } else { None },
+            // SDLPAL `text.c:1595-1600`: char 1 draws immediately with `step_dialog_typewriter`
+            // lagging one tick in `pal-runtime::tick`; seed 16 ms (2 × 8 ms) to match.
+            classic_typewriter_ms: if self.classic_strict { 16 } else { 0 },
+            classic_wait_phase: None,
+            classic_delay_ms_override: None,
+            classic_skip_pending: false,
         };
         self.set_view(UiView::Dialog);
+    }
+
+    pub fn snapshot_prev_dialog(&mut self) {
+        let prev_trimmed = self.dialog.text.trim();
+        let prev_unnamed = self.dialog.speaker.is_empty() && self.dialog.portrait_rgm.is_none();
+        let prev_is_notice = prev_unnamed
+            && !prev_trimmed.contains('\n')
+            && prev_trimmed.chars().count() <= 26
+            && crate::draw::is_system_notice_text(prev_trimmed, true);
+        if !prev_trimmed.is_empty() && !prev_is_notice {
+            let page_text = self
+                .dialog
+                .pages
+                .get(self.dialog.page)
+                .map(|s| s.as_str())
+                .unwrap_or(prev_trimmed);
+            let lines: Vec<String> = page_text.lines().map(String::from).collect();
+            self.prev_dialog = Some(PrevDialogSnapshot {
+                speaker: self.dialog.speaker.clone(),
+                lines,
+                portrait_rgm: self.dialog.portrait_rgm,
+                at_top: self.dialog.at_top,
+            });
+        }
     }
 
     /// Deterministically compute `dialog.total_pages` and `dialog.pages` using the exact same
@@ -728,10 +857,18 @@ impl UiState {
 
     fn restore_field_item_cursor(&mut self, state: &GameState) {
         let items = Self::ordered_inventory_ids(state);
-        self.grid_cursor = items
-            .iter()
-            .position(|&id| id == self.field_item_memory)
-            .unwrap_or(0);
+        if self.classic_strict {
+            self.grid_cursor = if items.is_empty() {
+                0
+            } else {
+                self.inv_cursor_idx.min(items.len() - 1)
+            };
+        } else {
+            self.grid_cursor = items
+                .iter()
+                .position(|&id| id == self.field_item_memory)
+                .unwrap_or(0);
+        }
     }
 
     fn restore_field_magic_cursor(&mut self, state: &GameState) {

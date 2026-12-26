@@ -36,10 +36,20 @@ use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
+struct HeadlessRngPlay {
+    id: u16,
+    frame: u16,
+    end: u16,
+    frame_ms: u32,
+    elapsed_ms: u32,
+}
+
 pub struct HeadlessApp {
     pub assets_root: PathBuf,
     pub vfs: OverlayVfs,
     pub rt: PalRuntime,
+    pub play_rng_realtime: bool,
+    rng_play: Option<HeadlessRngPlay>,
     chapters_loaded: bool,
     collision_map_id: u16,
     collision_grid: Option<CollisionGrid>,
@@ -74,6 +84,8 @@ impl HeadlessApp {
             assets_root,
             vfs,
             rt,
+            play_rng_realtime: false,
+            rng_play: None,
             chapters_loaded: false,
             collision_map_id: 0,
             collision_grid: None,
@@ -100,6 +112,8 @@ impl HeadlessApp {
             assets_root,
             vfs,
             rt,
+            play_rng_realtime: false,
+            rng_play: None,
             chapters_loaded: false,
             collision_map_id: 0,
             collision_grid: None,
@@ -129,6 +143,22 @@ impl HeadlessApp {
 
     /// Advance the game core by one 20 ms tick and service any blocking host commands.
     pub fn tick(&mut self, input: TickInput) {
+        if let Some(rp) = self.rng_play.as_mut() {
+            rp.elapsed_ms = rp.elapsed_ms.saturating_add(20);
+            if rp.elapsed_ms >= rp.frame_ms {
+                rp.elapsed_ms -= rp.frame_ms;
+                rp.frame = rp.frame.saturating_add(1);
+                if rp.frame > rp.end {
+                    self.rng_play = None;
+                    self.rt.world.active_rng = None;
+                    self.rt.reply(HostReply::Done);
+                    self.pump_host_cmds();
+                } else {
+                    self.rt.world.active_rng = Some((rp.id, rp.frame));
+                }
+            }
+            return;
+        }
         self.rt.tick(input);
         self.pump_host_cmds();
     }
@@ -147,9 +177,47 @@ impl HeadlessApp {
                     let _ = self.ensure_chapters_loaded();
                     self.rt.reply(HostReply::Done);
                 }
-                HostCmd::PlayRng { id, .. } => {
-                    let _ = self.vfs.ensure_rng_pack(id.max(0) as u16);
-                    self.rt.reply(HostReply::Done);
+                HostCmd::PlayRng {
+                    id,
+                    start,
+                    end,
+                    speed,
+                } => {
+                    let rng_id = id.max(0) as u16;
+                    let _ = self.vfs.ensure_rng_pack(rng_id);
+                    if !self.play_rng_realtime {
+                        self.rt.reply(HostReply::Done);
+                        continue;
+                    }
+                    let meta_key = format!("graphics/rng/rng_{:02}/meta.json", rng_id);
+                    let (exported_frames, frame_step) = self
+                        .vfs
+                        .read_to_string(&meta_key)
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .map(|v| {
+                            let exp = v["exported_frames"].as_u64().unwrap_or(1).max(1) as u16;
+                            let step = v["frame_step"].as_u64().unwrap_or(1).max(1) as u16;
+                            (exp, step)
+                        })
+                        .unwrap_or((1, 1));
+                    let max_idx = exported_frames.saturating_sub(1);
+                    let s = ((start.max(0) as u16) / frame_step).min(max_idx);
+                    let e = if end <= 0 || end < start {
+                        max_idx
+                    } else {
+                        ((end as u16) / frame_step).min(max_idx).max(s)
+                    };
+                    let fps = ((speed.max(1) as f64) / (frame_step as f64)).clamp(1.0, 30.0);
+                    let frame_ms = (1000.0 / fps).round().max(20.0) as u32;
+                    self.rt.world.active_rng = Some((rng_id, s));
+                    self.rng_play = Some(HeadlessRngPlay {
+                        id: rng_id,
+                        frame: s,
+                        end: e,
+                        frame_ms,
+                        elapsed_ms: 0,
+                    });
                 }
                 HostCmd::PlayMusic { track, looped } => {
                     if self.audio_events.len() < 256 {

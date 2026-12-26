@@ -39,6 +39,8 @@ pub struct BattleHeroVisual {
     pub mp: u16,
     pub max_mp: u16,
     pub flash: bool,
+    /// Non-zero applies SDLPAL `PAL_RLEBlitWithColorShift` palette brighten (`fight.c:3120-3128`).
+    pub color_shift: i32,
     pub name: String,
     pub avatar_rgm: u16,
     /// Live ATB action readiness (`0..=100`).
@@ -58,6 +60,9 @@ pub struct BattleEffectVisual {
     pub target_all: bool,
     pub target_enemy: bool,
     pub is_summon: bool,
+    pub summon_sprite: Option<u16>,
+    pub summon_x_offset: i32,
+    pub summon_y_offset: i32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +87,8 @@ pub struct BattleVisuals {
     pub target_blink: bool,
     pub auto_battle: bool,
     pub dim_bg: bool,
+    /// Battle background low-nibble palette shift (`g_Battle.sBackgroundColorShift`, `battle.c:59-77`).
+    pub bg_color_shift: i32,
     pub spell_banner: Option<String>,
     pub shake_offset: (i32, i32),
     pub active_effect: Option<BattleEffectVisual>,
@@ -321,6 +328,69 @@ pub fn blit_atlas_frame_ex(
 pub fn split_frame_tex_key(category: &str, base: &str, frame_idx: usize, hd: bool) -> String {
     let suffix = if hd { "4x" } else { "1x" };
     format!("graphics/{category}/{base}/{base}_{frame_idx:03}_{suffix}.webp")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn blit_atlas_frame_pal_color_shift(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    category: &str,
+    base: &str,
+    frame_idx: usize,
+    dst_x: i32,
+    dst_y: i32,
+    scale: i32,
+    hd: bool,
+    color_shift: i32,
+) -> Option<(i32, i32)> {
+    let meta_key = atlas_meta_key(category, base);
+    let (meta_w, split, actual_idx, [fx, fy, fw, fh], trim) = {
+        let meta = cache.get_or_request_atlas(&meta_key)?;
+        let (idx, rect, trim) = meta.resolve_frame(frame_idx)?;
+        (meta.w, meta.split, idx, rect, trim)
+    };
+    if fw <= 0 || fh <= 0 {
+        return None;
+    }
+    let tex_key = if split {
+        split_frame_tex_key(category, base, actual_idx, hd)
+    } else {
+        atlas_tex_key(category, base, hd)
+    };
+    let tex = cache.get_or_request_texture(&tex_key)?;
+    let (sx, sy, sw, sh) = if split {
+        (0, 0, tex.width as i32, tex.height as i32)
+    } else {
+        let tex_scale = if meta_w > 0 && tex.width >= meta_w * 2 {
+            (tex.width / meta_w).max(1) as i32
+        } else {
+            1
+        };
+        (fx * tex_scale, fy * tex_scale, fw * tex_scale, fh * tex_scale)
+    };
+    let (ox, oy, orig_w, orig_h) = match trim {
+        Some([ox, oy, ow, oh]) if ow > 0 && oh > 0 => (ox, oy, ow, oh),
+        _ => (0, 0, fw, fh),
+    };
+    let dw = fw * scale;
+    let dh = fh * scale;
+    let bx = dst_x + ox * scale;
+    let by = dst_y + oy * scale;
+    fb.blit_region_pal_color_shift(
+        &tex.pixels,
+        tex.width,
+        tex.height,
+        sx,
+        sy,
+        sw,
+        sh,
+        bx,
+        by,
+        dw,
+        dh,
+        color_shift,
+    );
+    Some((orig_w * scale, orig_h * scale))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2003,20 +2073,12 @@ fn render_battle_with_wave(
             Color::rgba(18, 22, 28, 255),
         );
     }
-    // Authentic SDLPAL `battle.c:85`: wave only the battlefield FBP background, NOT enemies/heroes.
+    // Authentic SDLPAL `battle.c:59-85`: shift palette ramp (or HD RGB equivalent) then wave FBP background.
+    if battle.bg_color_shift != 0 {
+        fb.apply_pal_color_shift(battle.bg_color_shift);
+    }
     if let Some(w) = world {
         apply_wave_fx(fb, w, hd);
-    }
-
-    // Subtle dramatic backdrop dimming during spell casting (authentic SDLPAL magic mood)
-    if battle.dim_bg {
-        fb.fill_rect(
-            0,
-            0,
-            fb.width as i32,
-            fb.height as i32,
-            Color::rgba(6, 8, 18, 108),
-        );
     }
 
     // Draw enemies Y-sorted by foot depth (`enemy.y` ascending, tie-broken by `-enemy.x` per
@@ -2066,19 +2128,26 @@ fn render_battle_with_wave(
         let dy = enemy.y * scale - fh * scale + sh_y;
         let target_flash =
             enemy.alive && battle.prompting && battle.selected_enemy == Some(idx) && battle.target_blink;
-        blit_atlas_frame_alpha(
-            fb,
-            cache,
-            "abc",
-            &base,
-            enemy.frame,
-            dx,
-            dy,
-            scale,
-            hd,
-            enemy.flash || target_flash,
-            alpha,
-        );
+        if (enemy.flash && enemy.alive) || target_flash {
+            // Authentic SDLPAL `fight.c:2201,2206,3233,5237` / `uibattle.c:1508`:
+            // enemy hit flash uses `PAL_RLEBlitWithColorShift(..., 6)`, target blink uses `7`.
+            let shift = if enemy.flash { 6 } else { 7 };
+            blit_atlas_frame_pal_color_shift(fb, cache, "abc", &base, enemy.frame, dx, dy, scale, hd, shift);
+        } else {
+            blit_atlas_frame_alpha(
+                fb,
+                cache,
+                "abc",
+                &base,
+                enemy.frame,
+                dx,
+                dy,
+                scale,
+                hd,
+                enemy.flash || target_flash,
+                alpha,
+            );
+        }
 
         // Compact status badges above alive enemies (poison / sleep / silence / etc.)
         if enemy.alive && !enemy.statuses.is_empty() {
@@ -2107,6 +2176,13 @@ fn render_battle_with_wave(
         // Selected enemy target indicator is the sprite highlight blink above (`uibattle.c:1498-1510`).
     }
 
+    // Authentic SDLPAL `battle.c:392-405`: while a summoned god sprite (`lpSummonSprite`) is on
+    // screen, it replaces the party heroes in the battle draw list.
+    let summon_replaces_heroes = battle
+        .active_effect
+        .as_ref()
+        .is_some_and(|fx| fx.summon_sprite.is_some());
+    if !summon_replaces_heroes {
     // Draw party heroes (bottom-right diagonal formation)
     for (idx, hero) in battle.heroes.iter().enumerate() {
         let base = format!("f_{:03}", hero.sprite_id);
@@ -2130,18 +2206,63 @@ fn render_battle_with_wave(
                 88,
             );
         }
-        blit_atlas_frame_ex(fb, cache, "f", &base, hero.frame, dx, dy, scale, hd, hero.flash);
+        if hero.color_shift > 0 || hero.flash {
+            // Authentic SDLPAL `fight.c:3842,3943,4883,5080`: player hit flash uses `iColorShift = 6`.
+            let shift = if hero.flash { 6 } else { hero.color_shift };
+            blit_atlas_frame_pal_color_shift(
+                fb,
+                cache,
+                "f",
+                &base,
+                hero.frame,
+                dx,
+                dy,
+                scale,
+                hd,
+                shift,
+            );
+        } else {
+            blit_atlas_frame_ex(fb, cache, "f", &base, hero.frame, dx, dy, scale, hd, hero.flash);
+        }
 
         // Authentic SDLPAL shows only the overhead triangle cursor (no golden bar under feet, #119).
         let _ = (idx, boot_y);
 
         // Selected ally target indicator is drawn in pal-ui (`SPR_CURSOR_UP` / `SPR_CURSOR_YELLOW_UP`).
     }
+    }
 
     // Draw active spell/attack fire VFX overlay (`graphics/fire/fire_XXX`)
     if let Some(fx) = &battle.active_effect {
-        if fx.is_summon {
-            // Dramatic dark sky veil + golden flash pulse for Summon Spirits (酒神/剑神/雷神/山神/雪妖)
+        if let Some(sid) = fx.summon_sprite {
+            // Authentic SDLPAL `fight.c:3140-3182`: render summoned god sprite (`f[summon_effect + 10]`)
+            // anchored at `(240, 165)` bottom-center before/with the sub-effect fire VFX.
+            let sbase = format!("f_{:03}", sid);
+            let skey = atlas_meta_key("f", &sbase);
+            let _ = cache.get_or_request_atlas(&skey);
+            if let Some((sf_idx, sw, sh)) = cache.get_atlas(&skey).and_then(|m| {
+                let n = m.frames.len();
+                if n == 0 {
+                    None
+                } else {
+                    let idx = if fx.fire_id != 0xFFFF {
+                        n - 1
+                    } else {
+                        fx.frame.min(n - 1)
+                    };
+                    let f = m.frames[idx];
+                    Some((idx, f[2], f[3]))
+                }
+            }) {
+                let dx = (240 + fx.summon_x_offset) * scale - (sw * scale) / 2 + sh_x;
+                let dy = (165 + fx.summon_y_offset) * scale - sh * scale + sh_y;
+                blit_atlas_frame_alpha(fb, cache, "f", &sbase, sf_idx, dx, dy, scale, hd, false, fx.alpha);
+            }
+        }
+        if fx.fire_id != 0xFFFF {
+        if hd && fx.is_summon {
+            // Dramatic dark sky veil + golden flash pulse for Summon Spirits in HD mode only
+            // (1995 DOS / SDLPAL Classic mode does not draw a flat veil or golden flash).
             fb.fill_rect(0, 0, fb.width as i32, fb.height as i32, Color::rgba(4, 6, 18, 92));
             if fx.frame == 7 || fx.frame == 8 {
                 fb.fill_rect(0, 0, fb.width as i32, fb.height as i32, Color::rgba(255, 240, 190, 68));
@@ -2187,6 +2308,7 @@ fn render_battle_with_wave(
             let dx = tx * scale - (fw * scale) / 2 + sh_x;
             let dy = ty * scale - (fh * scale) / 2 + sh_y;
             blit_atlas_frame_alpha(fb, cache, "fire", &base, actual_frame, dx, dy, scale, hd, false, fx.alpha);
+        }
         }
     }
 

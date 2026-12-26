@@ -162,7 +162,14 @@ pub struct MagicDef {
     pub sfx_id: u16,
     #[serde(rename = "type")]
     pub magic_type: i32,
+    pub magic_data_idx: i32,
     pub summon_effect: i32,
+    pub speed: i32,
+    pub total_frames: i32,
+    pub sfx_delay: i32,
+    pub shake: i32,
+    pub x_offset: i32,
+    pub y_offset: i32,
     pub desc: String,
     pub desc_hant: String,
 }
@@ -178,6 +185,7 @@ pub struct EnemyDef {
     pub magic_frames: i32,
     pub attack_frames: i32,
     pub idle_anim_speed: i32,
+    pub act_wait_frames: i32,
     pub y_offset: i32,
     pub sfx_attack: i32,
     pub sfx_magic: i32,

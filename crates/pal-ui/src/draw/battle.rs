@@ -49,6 +49,25 @@ pub(super) fn draw_battle_victory(
     hd: bool,
 ) {
     let info = &ui.battle_victory;
+    if ui.classic_strict && !hd {
+        // Authentic SDLPAL `PAL_BattleWon()` (`battle.c:1011-1030`):
+        // "獲得經驗值" (width 5 -> w1=8, ww1=0) box at (83,60), "打敗敵人得 ... 文錢" box at (65,105).
+        let (exp_lbl, beat_lbl, dollar_lbl) = match ui.lang {
+            pal_core::Language::En => ("Gained EXP", "Won", "Wen"),
+            pal_core::Language::ZhHans => ("获得经验值", "打败敌人得", "文钱"),
+            pal_core::Language::ZhHant => ("獲得經驗值", "打敗敵人得", "文錢"),
+        };
+        draw_pal_single_line_box(fb, cache, 83, 60, 8, s, hd);
+        draw_pal_single_line_box(fb, cache, 65, 105, 10, s, hd);
+        fonts.draw_text(fb, 95 * s, 70 * s, exp_lbl, (16 * s) as u16, Color::BLACK);
+        fonts.draw_text(fb, 77 * s, 115 * s, beat_lbl, (16 * s) as u16, Color::BLACK);
+        fonts.draw_text(fb, 197 * s, 115 * s, dollar_lbl, (16 * s) as u16, Color::BLACK);
+        draw_pal_number(fb, cache, info.exp.max(0) as u32, 5, 182, 74, NumColor::Yellow, true, s, hd);
+        let cash_digits = info.cash.max(0).to_string().len() as i32;
+        let cash_x = 162 + ((5 - cash_digits).max(0) * 6) / 2;
+        draw_pal_number(fb, cache, info.cash.max(0) as u32, 5, cash_x, 119, NumColor::Yellow, false, s, hd);
+        return;
+    }
     let has_lv = !info.level_ups.is_empty();
     let top_y = if has_lv { 36 } else { 62 };
 
@@ -193,12 +212,17 @@ pub(super) fn draw_battle_hud(
         } else {
             (hero.x - 4, (hero.y - 68).max(8))
         };
+        let arrow = if !b.target_blink {
+            SPR_CURSOR_RED_DOWN
+        } else {
+            SPR_CURSOR_DOWN
+        };
         blit_atlas_frame(
             fb,
             cache,
             "ui",
             "spriteui",
-            SPR_CURSOR_DOWN,
+            arrow,
             ax * s,
             ay * s,
             s,
@@ -256,26 +280,36 @@ pub(super) fn draw_battle_hud(
     match phase {
         BattleSubPhase::CommandWheel => {}
         BattleSubPhase::MiscMenu => {
-            // Authentic SDLPAL Misc submenu at `(2, 20)` (物品 / 防禦 / 圍攻 / 逃跑)
             let n_cols = if ui.lang.is_en() { 3 } else { 1 };
-            let (bw, _) = draw_pal_box(fb, cache, 2, 20, 3, n_cols, 0, s, hd);
+            // Authentic SDLPAL `uibattle.c:368-376` (`#ifdef PAL_CLASSIC`):
+            // 5 rows at `(2, 20)`: 圍攻 / 道具 / 防禦 / 逃跑 / 狀態.
             let misc_labels = [
-                tr(ui, "物品", "物品", "Item"),
-                tr(ui, "防禦", "防御", "Defend"),
                 tr(ui, "圍攻", "围攻", "Auto"),
+                tr(ui, "道具", "道具", "Item"),
+                tr(ui, "防禦", "防御", "Defend"),
                 tr(ui, "逃跑", "逃跑", "Flee"),
+                tr(ui, "狀態", "状态", "Status"),
             ];
+            let (bw, _) = draw_pal_box(fb, cache, 2, 20, 4, n_cols, 0, s, hd);
+            let sel_col = ui.classic_selected_color();
+            let unsel_col = Color::rgba(196, 184, 172, 255);
+            let font_px = if s == 1 && fonts.has_wor16_bitmap() {
+                16
+            } else {
+                (11 * s) as u16
+            };
             for (i, label) in misc_labels.iter().enumerate() {
-                let ry = 33 + (i as i32) * 18;
+                let ry = 32 + (i as i32) * 18;
                 let sel = ui.battle_misc_cursor == i;
-                fonts.draw_text_centered(
+                // SDLPAL `uibattle.c:371-375`: `PAL_XY(16, 32 + i * 18)`, `MENUITEM_COLOR = 0x4F`.
+                fonts.draw_text_outlined(
                     fb,
-                    (2 + bw / 2 - 4) * s,
+                    16 * s,
                     ry * s,
                     label,
-                    (11 * s) as u16,
-                    if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
-                    Some(Color::BLACK),
+                    font_px,
+                    if sel { sel_col } else { unsel_col },
+                    Color::BLACK,
                 );
                 ui.hit_rects.push(HitRect {
                     x: 10,
@@ -293,7 +327,7 @@ pub(super) fn draw_battle_hud(
             // Authentic SDLPAL `PAL_CLASSIC` (#119): target selection flashes the enemy sprite
             // directly (`target_blink`) with no top-center target banner box.
         }
-        BattleSubPhase::SelectAllyForMagic(id) | BattleSubPhase::SelectAllyForItem(id) => {
+        BattleSubPhase::SelectAllyForMagic(_id) | BattleSubPhase::SelectAllyForItem(_id) => {
             if let Some(sel_idx) = b.selected_ally {
                 if let Some(hero) = b.heroes.get(sel_idx) {
                     let arrow = if b.target_blink { SPR_CURSOR_YELLOW_UP } else { SPR_CURSOR_UP };
@@ -308,28 +342,16 @@ pub(super) fn draw_battle_hud(
                         s,
                         hd,
                     );
-                    let skill_name = match phase {
-                        BattleSubPhase::SelectAllyForMagic(_) => ui.catalog.magic_name(id),
-                        _ => ui.catalog.item_name(id),
-                    };
-                    let label = format!("{} → {}", skill_name, hero.name);
-                    let n_len = ((label.chars().count() as i32 * 10 + 18) / 16).clamp(5, 15);
-                    let box_w = 16 + n_len * 16;
-                    let bx = (320 - box_w) / 2;
-                    draw_pal_single_line_box(fb, cache, bx, 6, n_len, s, hd);
-                    fonts.draw_text_centered(
-                        fb,
-                        160 * s,
-                        17 * s,
-                        &label,
-                        (10 * s) as u16,
-                        CONFIRMED_GREEN,
-                        Some(Color::BLACK),
-                    );
                 }
             }
         }
         BattleSubPhase::SelectMagic => {
+            if s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() {
+                // Authentic SDLPAL battle magic picker shares `PAL_MagicSelectionMenu` (`magicmenu.c`)
+                // 3x5 brocade box, top-left MP box, and yellow WOR16 description.
+                super::grids::draw_magic_grid_ex(fb, cache, fonts, ui, state, s, hd, true, b.active_hero);
+                return;
+            }
             draw_pal_box(fb, cache, 2, 0, 5, 17, 1, s, hd);
             let role_id = state
                 .party
@@ -413,6 +435,12 @@ pub(super) fn draw_battle_hud(
             }
         }
         BattleSubPhase::SelectItem => {
+            if !ui.lang.is_en() {
+                // Authentic SDLPAL battle item picker shares `PAL_ItemSelectMenu` (`itemmenu.c`)
+                // 3x7 brocade box, `ITEMBOX` at `(5, 132)`, and yellow description across HD and Classic.
+                super::grids::draw_item_grid_ex(fb, cache, fonts, ui, state, s, hd, true);
+                return;
+            }
             draw_pal_box(fb, cache, 2, 0, 5, 17, 1, s, hd);
             let items = ui.battle_usable_items(state);
             if items.is_empty() {

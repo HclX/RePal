@@ -161,9 +161,22 @@ impl Game {
         } else {
             let slot = self.item_slot(item_id).unwrap_or(5);
             let old = self.world.roles[role].equipment[slot];
+            let prev_qty = self.world.inventory.get(&item_id).copied().unwrap_or(0);
+            let old_qty = if old > 0 {
+                self.world.inventory.get(&old).copied().unwrap_or(0)
+            } else {
+                0
+            };
             self.world.remove_item(item_id, 1);
             if old > 0 {
                 self.world.add_item(old, 1);
+                // Authentic SDLPAL `script.c:785-797`: replace in place when swapping 1-for-1
+                // and the previously equipped item wasn't already in inventory.
+                if prev_qty == 1 && old_qty == 0 {
+                    if let Some(pos) = self.world.inventory_order.iter().position(|&id| id == item_id) {
+                        self.world.inventory_order[pos] = old;
+                    }
+                }
             }
             self.world.roles[role].equipment[slot] = item_id;
             self.recompute_equip_effects(role);
@@ -411,12 +424,15 @@ impl Game {
                         let ids = if all { self.world.party_role_ids() } else { targets.clone() };
                         for id in ids {
                             if let Some(r) = self.world.roles.get_mut(id) {
-                                if delta > 0 && (r.hp <= 0 || r.hp >= r.max_hp) {
+                                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`):
+                                // only alive roles; always clamp both HP and MP even when sMP == 0.
+                                if r.hp <= 0 {
                                     continue;
                                 }
-                                let prev = r.hp;
-                                r.hp = (r.hp + delta).max(0).min(r.max_hp);
-                                if r.hp != prev {
+                                let (prev_hp, prev_mp) = (r.hp, r.mp);
+                                r.hp = (r.hp + delta).clamp(0, r.max_hp);
+                                r.mp = r.mp.clamp(0, r.max_mp);
+                                if r.hp != prev_hp || r.mp != prev_mp {
                                     succeeded = true;
                                 }
                             }
@@ -428,12 +444,15 @@ impl Game {
                         let ids = if all { self.world.party_role_ids() } else { targets.clone() };
                         for id in ids {
                             if let Some(r) = self.world.roles.get_mut(id) {
-                                if delta > 0 && (r.hp <= 0 || r.mp >= r.max_mp) {
+                                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1287-1327`):
+                                // only alive roles; always clamp both HP and MP even when sHP == 0.
+                                if r.hp <= 0 {
                                     continue;
                                 }
-                                let prev = r.mp;
-                                r.mp = (r.mp + delta).max(0).min(r.max_mp);
-                                if r.mp != prev {
+                                let (prev_hp, prev_mp) = (r.hp, r.mp);
+                                r.hp = r.hp.clamp(0, r.max_hp);
+                                r.mp = (r.mp + delta).clamp(0, r.max_mp);
+                                if r.hp != prev_hp || r.mp != prev_mp {
                                     succeeded = true;
                                 }
                             }
@@ -536,8 +555,12 @@ impl Game {
                 }
                 let r = &mut self.world.roles[id];
                 let prev = r.hp;
+                let prev_mp = r.mp;
                 r.hp = (r.hp + heal).min(r.max_hp);
-                if r.hp != prev {
+                // Authentic SDLPAL `PAL_IncreaseHPMP` (`global.c:1314-1319`): always clamp MP to
+                // `[0, max_mp]` even when `sMP == 0` (fixes 1000/999 -> 999 before cost deduction).
+                r.mp = r.mp.clamp(0, r.max_mp);
+                if r.hp != prev || r.mp != prev_mp {
                     if was_dead && is_revive {
                         r.clear_status(0xFFFF);
                         self.world.cure_role_poisons_by_level(&self.data, id, 3);

@@ -731,6 +731,7 @@ fn populate_save_slots(
             label: format!("演示 {:02}", e.index + 1),
             exists: true,
             detail: e.label(lang).to_string(),
+            saved_times: 0,
         })
         .collect();
 
@@ -750,6 +751,7 @@ fn populate_save_slots(
                 label: format!("原版 {:02}", e.slot),
                 exists: true,
                 detail,
+                saved_times: 0,
             }
         })
         .collect();

@@ -8,6 +8,23 @@ impl Game {
     /// - Silenced / out-of-MP offensive magic -> Attack; defensive/healing magic -> Defend
     /// - Out-of-stock throwable item -> Attack; out-of-stock usable item -> Defend
     /// - Invalid/unhealthy Coop -> Attack
+    /// For summon spells (`magic_type == 9`), SDLPAL `fight.c:3098-3106` treats `wEffect`
+    /// (`m.fire_effect_id`) as a `magic_data_idx` pointing to the sub-effect magic (e.g.
+    /// 劍神 `89` -> `御剑伏魔1` -> `fire_052`).
+    fn resolve_fire_effect_id(&self, m: &crate::game::data::MagicDef) -> i32 {
+        if m.magic_type == 9 && m.fire_effect_id >= 0 {
+            if let Some(sub) = self
+                .data
+                .magics
+                .values()
+                .find(|s| s.magic_data_idx == m.fire_effect_id && s.obj_id != m.obj_id)
+            {
+                return sub.fire_effect_id;
+            }
+        }
+        m.fire_effect_id
+    }
+
     pub(super) fn validate_hero_cmd(&self, h: usize, role: usize, cmd: BattleCmd) -> BattleCmd {
         match cmd {
             BattleCmd::Magic { magic, target } => {
@@ -161,9 +178,10 @@ impl Game {
                         b.heroes[pick].flash = 6;
                         b.heroes[pick].pose = HeroPose::Hurt;
                         b.heroes[pick].pose_ticks = 10;
-                        b.float(tx, ty - 30, format!("-{dmg}"), HERO_HIT);
+                        b.float(tx, (ty - 75).max(10), format!("{dmg}"), BLUE);
                     }
-                    self.sleep_ms(280);
+                    // Authentic SDLPAL `fight.c:3791-3852`: 21 frames * 40ms = 840ms total (stage 0 waited 160ms).
+                    self.sleep_ms(680);
                     return None;
                 }
 
@@ -286,19 +304,39 @@ impl Game {
                 if death_sfx > 0 {
                     self.emit(HostCmd::PlaySfx(death_sfx));
                 }
-                self.sleep_ms(280);
+                // Authentic SDLPAL `fight.c:3668-3754, 2097-2260` (`BATTLE_FRAME_TIME = 40ms`):
+                // stage 0 already waited `PAL_BattleDelay(4)` = 160ms; each hit takes
+                // `PAL_BattleShowPlayerAttackAnim` = 360ms (+ `PAL_BattleDelay(4)` = 160ms for attack-all),
+                // plus `PAL_BattleDelay(3)` = 120ms after the loop.
+                let per_hit_ms = if attack_all { 520 } else { 360 };
+                self.sleep_ms(hits as u32 * per_hit_ms + 120);
                 None
             }
             BattleCmd::Magic { magic, target } => self.battle_magic(h, role, magic, target, stage),
             BattleCmd::Coop { target } => self.battle_coop(h, role, target, stage),
-            BattleCmd::Item { item } => self.battle_use_item(h, role, item, None),
-            BattleCmd::ItemTarget { item, target } => self.battle_use_item(h, role, item, Some(target)),
+            BattleCmd::Item { item } => self.battle_use_item(h, role, item, None, stage),
+            BattleCmd::ItemTarget { item, target } => self.battle_use_item(h, role, item, Some(target), stage),
             BattleCmd::Flee | BattleCmd::Auto => None,
         }
     }
 
     /// Execute an item (consumable heal/revive on chosen ally, or throwable weapon on chosen enemy).
-    fn battle_use_item(&mut self, h: usize, role: usize, item: u16, target: Option<usize>) -> Option<u8> {
+    ///
+    /// Authentic SDLPAL 2-stage timing (`BATTLE_FRAME_TIME = 40ms`):
+    /// - `kBattleActionUseItem` (`fight.c:2292-2338, 4378-4407`):
+    ///   - stage 0: `PAL_BattleDelay(4)` + lunge `(-15, -7)` + sfx 28 + color shift `0..6..0` (`13` frames) = `680ms`
+    ///   - stage 1: run script, consume if `consumable`, post delay `PAL_BattleDelay(8)` = `320ms`
+    /// - `kBattleActionThrowItem` (`fight.c:4332-4376`):
+    ///   - stage 0: lunge `4` frames + show item `2` + pose 5 `8` + pose 6 `2` = `640ms`
+    ///   - stage 1: run script, always consume 1, post delay `4 + 4 = 8` frames = `320ms`
+    fn battle_use_item(
+        &mut self,
+        h: usize,
+        role: usize,
+        item: u16,
+        target: Option<usize>,
+        stage: u8,
+    ) -> Option<u8> {
         let it = self.data.items.get(&item).cloned()?;
         // Reject non-usable / non-throwable items (e.g. weapons/armor) in battle.
         if !it.usable && !it.throwable {
@@ -312,31 +350,60 @@ impl Game {
             None => (false, None),
         };
         let is_throw = it.throwable && (force_throw || !it.usable);
+        let target_hero_idx = if !is_throw {
+            target.filter(|&ti| ti < self.battle.as_ref().unwrap().heroes.len()).unwrap_or(h)
+        } else {
+            h
+        };
+        if stage == 0 {
+            if self.world.item_count(item) <= 0 {
+                return None;
+            }
+            let item_name = self.item_display_name(item);
+            let actor_name = self.role_display_name(role);
+            let (sfx, windup_ms, windup_ticks) = if is_throw {
+                (10, 640u32, 32u16)
+            } else {
+                (28, 680u32, 34u16)
+            };
+            self.emit(HostCmd::PlaySfx(sfx));
+            if let Some(b) = self.battle.as_mut() {
+                b.set_banner(format!("hero#{h}:{actor_name}"), "item", item_name, windup_ticks);
+                if is_throw {
+                    b.heroes[h].lunge = (-10, -5);
+                    b.heroes[h].pose = HeroPose::AttackSlash;
+                    b.heroes[h].pose_ticks = windup_ticks;
+                } else {
+                    b.heroes[h].lunge = (-15, -7);
+                    b.heroes[h].pose = HeroPose::CastRelease;
+                    b.heroes[h].pose_ticks = windup_ticks;
+                    if it.target_all {
+                        for hh in &mut b.heroes {
+                            hh.color_shift_ticks = 26;
+                        }
+                    } else if let Some(th) = b.heroes.get_mut(target_hero_idx) {
+                        th.color_shift_ticks = 26;
+                    }
+                }
+            }
+            self.sleep_ms(windup_ms);
+            return Some(1);
+        }
+
+        if let Some(b) = self.battle.as_mut() {
+            b.heroes[h].lunge = (0, 0);
+        }
         if self.world.item_count(item) <= 0 {
             return None;
         }
-        // Authentic SDLPAL (`fight.c:4390-4400`): throwing ALWAYS consumes 1 from inventory
+        // Authentic SDLPAL (`fight.c:4367,4397-4400`): throwing ALWAYS consumes 1 from inventory
         // regardless of `it.consumable`; using only consumes when `it.consumable` is true
         // (protecting reusable key items like 紫金葫芦 #270).
         if (is_throw || it.consumable) && !self.world.remove_item(item, 1) {
             return None;
         }
-        self.emit(HostCmd::PlaySfx(if is_throw { 10 } else { 19 }));
-        let item_name = self.item_display_name(item);
-        let actor_name = self.role_display_name(role);
-        let (hx, hy) = {
-            let b = self.battle.as_mut().unwrap();
-            b.set_banner(format!("hero#{h}:{actor_name}"), "item", item_name, 26);
-            if is_throw {
-                b.heroes[h].lunge = (-16, -8);
-                b.heroes[h].pose = HeroPose::AttackSlash;
-                b.heroes[h].pose_ticks = 10;
-            } else {
-                b.heroes[h].pose = HeroPose::CastRelease;
-                b.heroes[h].pose_ticks = 12;
-            }
-            (b.heroes[h].x, b.heroes[h].y)
-        };
+        let hx = self.battle.as_ref().map(|b| b.heroes[h].x).unwrap_or(0);
+        let hy = self.battle.as_ref().map(|b| b.heroes[h].y).unwrap_or(0);
         let use_lbl = if !it.script_use.is_empty() {
             self.prog.intern(&it.script_use)
         } else {
@@ -355,11 +422,6 @@ impl Game {
             throw_lbl
         };
 
-        let target_hero_idx = if !is_throw {
-            target.filter(|&ti| ti < self.battle.as_ref().unwrap().heroes.len()).unwrap_or(h)
-        } else {
-            h
-        };
         let target_role = self
             .battle
             .as_ref()
@@ -372,7 +434,6 @@ impl Game {
             self.vmc.current_target_role = target_role;
             self.vmc.target_item_all = it.target_all;
             if let Some(b) = self.battle.as_mut() {
-                b.heroes[h].lunge = (0, 0);
                 let enemy_t = if is_throw {
                     target
                         .filter(|&ti| b.enemies.get(ti).map(|e| e.hp > 0).unwrap_or(false))
@@ -383,7 +444,7 @@ impl Game {
                 };
                 b.current_target_enemy = enemy_t;
             }
-            self.sleep_ms(220);
+            self.sleep_ms(320);
             self.request_script(script_lbl);
             return None;
         }
@@ -414,7 +475,7 @@ impl Game {
                         death_sfx = e.sfx_death;
                     }
                     let (ex, ey) = (e.x, e.y);
-                    b.float(ex, ey - 30, format!("-{dmg}"), RED);
+                    b.float(ex, (ey - 115).max(10), format!("{dmg}"), BLUE);
                 }
             }
             if death_sfx > 0 {
@@ -496,13 +557,38 @@ impl Game {
                     19
                 };
                 self.emit(HostCmd::PlaySfx(sfx));
+                // Authentic SDLPAL `fight.c:3875-3952` (`BATTLE_FRAME_TIME = 40ms`):
+                // gather animation takes 6 + 3*(contributors-1) + 5 + 3 frames before the magic effect.
+                if m.magic_type != 9 {
+                    let gather_frames = 14 + 3 * contributors.len().saturating_sub(1);
+                    self.sleep_ms((gather_frames * 40) as u32);
+                }
                 Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF { 1 } else { 15 })
             }
-            1..=14 => {
-                let frame = (stage - 1) as u16;
+            1..=14 | 16..=79 => {
+                let step = if stage < 15 { stage } else { stage - 1 };
+                let frame = (step - 1) as u16;
+                let fire_id = self.resolve_fire_effect_id(&m);
+                let n_fire: i32 = match fire_id {
+                    10 => 10, // 弦月斬1
+                    12 => 15, // 爆炸
+                    18 => 12, // 天女散花
+                    37 => 25, // 爆炸蠱
+                    50 => 7,  // 合體氣功
+                    _ => 14,
+                };
+                let et = m.total_frames as i16 as i32;
+                let d = m.sfx_delay.max(0).min(n_fire - 1);
+                let sh = m.shake.max(0);
+                // Authentic SDLPAL `fight.c:2660-2663`: `l = (n - delay) * effect_times + n + shake`.
+                let total_steps = if m.magic_type == 9 {
+                    14
+                } else {
+                    ((n_fire - d) * et + n_fire + sh).clamp(1, 64) as u8
+                };
                 let b = self.battle.as_mut().unwrap();
                 for &hi in &contributors {
-                    b.heroes[hi].pose = if stage >= 6 {
+                    b.heroes[hi].pose = if step >= 6 {
                         HeroPose::CastRelease
                     } else {
                         HeroPose::CastPrep
@@ -516,17 +602,34 @@ impl Game {
                     .map(|_| target)
                     .or_else(|| b.first_alive_enemy());
                 let (x, y) = t.map(|i| (b.enemies[i].x, b.enemies[i].y)).unwrap_or((110, 95));
+                let summon_sprite = (m.magic_type == 9 && m.summon_effect >= 0)
+                    .then_some((m.summon_effect + 10) as u16);
                 b.fire = Some(FireAnim {
-                    fire_id: m.fire_effect_id as u16,
-                    frame,
+                    fire_id: fire_id.max(0) as u16,
+                    frame: (frame as i32 % n_fire.max(1)) as u16,
                     x,
                     y,
                     target_all: m.target_all,
                     target_enemy: true,
                     is_summon: m.magic_type == 9,
+                    summon_sprite,
+                    summon_x_offset: m.x_offset,
+                    summon_y_offset: m.y_offset,
                 });
-                self.sleep_ms(45);
-                Some(stage + 1)
+                // Authentic SDLPAL `fight.c:2729-2730`: `(wSpeed + 5) * 10 ms` per frame for non-summon coop.
+                let off_ms = if m.magic_type == 9 {
+                    120
+                } else {
+                    ((m.speed.max(0) + 5) * 10).max(40) as u32
+                };
+                self.sleep_ms(off_ms);
+                Some(if step >= total_steps {
+                    15
+                } else if step == 14 {
+                    16
+                } else {
+                    stage + 1
+                })
             }
             15 => {
                 // SDLPAL `fight.c:3954-3968`: deduct `m.cost_mp` from HP (clamped >= 1) of each
@@ -607,7 +710,7 @@ impl Game {
                         death_sfx = e.sfx_death;
                     }
                     let (x, y) = (e.x, e.y);
-                    b.float(x, y - 30, format!("-{dmg}"), GOLD);
+                    b.float(x, (y - 115).max(10), format!("{dmg}"), BLUE);
                 }
                 if death_sfx > 0 {
                     self.emit(HostCmd::PlaySfx(death_sfx));
@@ -626,6 +729,24 @@ impl Game {
         let succ_l = self.prog.intern(&m.script_success);
         match stage {
             0 => {
+                let silenced = self.world.roles[role].statuses.get(&STATUS_SILENCE).copied().unwrap_or(0) > 0;
+                if silenced || self.world.roles[role].mp < m.cost_mp {
+                    return None;
+                }
+                if let Some(b) = self.battle.as_mut() {
+                    b.active_hero = h;
+                    b.heroes[h].pose = HeroPose::CastPrep;
+                    b.heroes[h].pose_ticks = 32;
+                }
+                // Authentic SDLPAL `fight.c:2360-2445, 4184-4194`: `PAL_BattleShowPlayerPreMagicAnim`
+                // plays (4+2+1 = 7 frames = 280 ms) for summon spells (`fSummon`, `magic_type == 9`)
+                // and adds the 10-frame aura loop (9*40 = 360 ms -> 640 ms total; `i=0` hits 0 ms
+                // because `dwTime` is captured at function entry) for non-summons.
+                let pre_ms = if m.magic_type == 9 { 280 } else { 640 };
+                self.sleep_ms(pre_ms);
+                Some(18)
+            }
+            18 => {
                 let silenced = self.world.roles[role].statuses.get(&STATUS_SILENCE).copied().unwrap_or(0) > 0;
                 if silenced || self.world.roles[role].mp < m.cost_mp {
                     return None;
@@ -669,7 +790,9 @@ impl Game {
                 {
                     let b = self.battle.as_mut().unwrap();
                     b.set_banner(format!("hero#{h}:{actor_name}"), "magic", spell_name, 38);
-                    b.dim_bg = true;
+                    // Authentic SDLPAL `fight.c:3120-3146`: summon spells (`magic_type == 9`) keep the
+                    // battlefield bright during the initial color-shift loop instead of instantly dimming it.
+                    b.dim_bg = m.magic_type != 9;
                     b.heroes[h].pose = HeroPose::CastPrep;
                     b.heroes[h].pose_ticks = 14;
                 }
@@ -681,11 +804,173 @@ impl Game {
                     19
                 };
                 self.emit(HostCmd::PlaySfx(sfx));
-                Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF { 1 } else { 15 })
+                if m.magic_type == 9 {
+                    // Authentic SDLPAL `fight.c:3120-3128`: 10-frame player brighten (`400 ms`).
+                    if let Some(b) = self.battle.as_mut() {
+                        for hero in &mut b.heroes {
+                            hero.color_shift_ticks = 20;
+                        }
+                    }
+                    self.sleep_ms(400);
+                    return Some(20);
+                }
+                Some(if m.fire_effect_id >= 0 && m.fire_effect_id < 0xFFFF {
+                    1
+                } else {
+                    15
+                })
             }
-            1..=14 => {
+            1..=14 | 20..=98 => {
+                let is_summon = m.magic_type == 9;
+                if is_summon {
+                    // Authentic SDLPAL `fight.c:3140-3186`: play summon god sprite (`f[summon_effect+10]`)
+                    // through all `n_frames - 1` frames at `(wSpeed + 5) * 10 ms` per frame, then
+                    // chain into `OffMagicAnim` (`sub_fire_id`).
+                    // Stages 20.. keep non-summon stage numbers (1..=14, 15, 17) completely unchanged.
+                    let s_step = stage.saturating_sub(19); // 1 = PAL_BattleFadeScene, 2.. = f_XXX frames
+                    let summon_n_frames: u8 = match m.summon_effect {
+                        0 => 4,  // 武神 f_010
+                        1 => 13, // 天劍 f_011
+                        2 => 2,  // 雪妖 f_012
+                        3 => 6,  // 山神 f_013
+                        4 => 2,  // 風神 f_014
+                        5 => 5,  // 酒神 f_015
+                        6 => 3,  // 雷神 f_016
+                        7 => 5,  // 劍神 f_017
+                        8 => 7,  // 火神 f_018
+                        _ => 5,
+                    };
+                    let last_summon_step = summon_n_frames.max(2);
+                    let sub_magic = self
+                        .data
+                        .magics
+                        .values()
+                        .find(|s| s.magic_data_idx == m.fire_effect_id && s.obj_id != m.obj_id);
+                    let sub_speed = sub_magic.map(|s| s.speed).unwrap_or(m.speed);
+                    let sub_total = sub_magic.map(|s| {
+                        let fid = s.fire_effect_id;
+                        let n: i32 = match fid {
+                            12 => 15, // 煉獄真火
+                            13 => 8,  // 斬魔刀
+                            14 => 8,  // 心劍合一
+                            15 => 16, // 風雪冰天
+                            17 => 13, // 泰山壓頂
+                            34 => 11, // 氣吞天下
+                            44 => 16, // 風捲殘雲
+                            46 => 10, // 狂雷
+                            52 => 8,  // 御劍伏魔1
+                            _ => 9,
+                        };
+                        let et = s.total_frames as i16 as i32;
+                        let d = s.sfx_delay.max(0).min(n - 1);
+                        let sh = s.shake.max(0);
+                        ((n - d) * et + n + sh).clamp(1, 64) as u8
+                    }).unwrap_or(9);
+                    let fire_end_step = last_summon_step + sub_total;
+                    let sub_fire_id = self.resolve_fire_effect_id(&m);
+                    let summon_sprite = (m.summon_effect >= 0).then_some((m.summon_effect + 10) as u16);
+                    let b = self.battle.as_mut().unwrap();
+                    let t = b
+                        .enemies
+                        .get(target)
+                        .filter(|e| e.hp > 0)
+                        .map(|_| target)
+                        .or_else(|| b.first_alive_enemy());
+                    let (x, y) = t.map(|i| (b.enemies[i].x, b.enemies[i].y)).unwrap_or((110, 95));
+                    if s_step <= last_summon_step {
+                        // Authentic SDLPAL `fight.c:3145`: `g_Battle.sBackgroundColorShift = wEffectTimes`.
+                        b.bg_color_shift = m.total_frames as i16 as i32;
+                        b.heroes[h].pose = HeroPose::CastPrep;
+                        b.heroes[h].pose_ticks = 14;
+                        b.fire = Some(FireAnim {
+                            fire_id: 0xFFFF,
+                            frame: (s_step - 1) as u16,
+                            x: 160,
+                            y: 100,
+                            target_all: m.target_all,
+                            target_enemy: m.target_enemy,
+                            is_summon: true,
+                            summon_sprite,
+                            summon_x_offset: m.x_offset,
+                            summon_y_offset: m.y_offset,
+                        });
+                        let ms = if s_step == 1 {
+                            // Authentic SDLPAL `fight.c:3152` -> `battle.c:636-641`:
+                            // `PAL_BattleFadeScene()` (`12 * 6 * 16 = 1152 ms`).
+                            1152
+                        } else {
+                            ((m.speed.max(0) + 5) * 10).max(40) as u32
+                        };
+                        self.sleep_ms(ms);
+                        return Some(stage + 1);
+                    }
+                    b.heroes[h].pose = HeroPose::CastRelease;
+                    b.heroes[h].pose_ticks = 14;
+                    let fi = (s_step - last_summon_step - 1) as i32;
+                    let (n_fire, d_fire) = match sub_fire_id {
+                        12 => (15, 0),
+                        13 => (8, 0),
+                        14 => (8, 0),
+                        15 => (16, 8),
+                        17 => (13, 0),
+                        34 => (11, 0),
+                        44 => (16, 0),
+                        46 => (10, 0),
+                        52 => (8, 0),
+                        _ => (9, 0),
+                    };
+                    let fire_frame = if fi < n_fire {
+                        fi
+                    } else {
+                        ((fi - d_fire) % (n_fire - d_fire).max(1)) + d_fire
+                    } as u16;
+                    let blow_val = b.blow;
+                    if blow_val != 0 {
+                        let blow = if blow_val > 0 {
+                            self.world.rng.random_long(0, blow_val)
+                        } else {
+                            self.world.rng.random_long(blow_val, 0)
+                        };
+                        for e in &mut b.enemies {
+                            if e.hp > 0 {
+                                e.x += blow;
+                                e.y += blow / 2;
+                            }
+                        }
+                    }
+                    b.fire = Some(FireAnim {
+                        fire_id: sub_fire_id.max(0) as u16,
+                        frame: fire_frame,
+                        x: if m.target_all { 160 } else { x },
+                        y: if m.target_all { 100 } else { y },
+                        target_all: m.target_all,
+                        target_enemy: m.target_enemy,
+                        is_summon: true,
+                        summon_sprite,
+                        summon_x_offset: m.x_offset,
+                        summon_y_offset: m.y_offset,
+                    });
+                    let off_ms = ((sub_speed + 5) * 10).max(40) as u32;
+                    self.sleep_ms(off_ms);
+                    return Some(if s_step >= fire_end_step { 15 } else { stage + 1 });
+                }
                 let frame = (stage - 1) as u16;
+                let fire_id = self.resolve_fire_effect_id(&m);
                 let b = self.battle.as_mut().unwrap();
+                let blow_val = b.blow;
+                if blow_val != 0 {
+                    let blow = if blow_val > 0 {
+                        self.world.rng.random_long(0, blow_val)
+                    } else {
+                        self.world.rng.random_long(blow_val, 0)
+                    };
+                    for e in &mut b.enemies {
+                        if e.hp > 0 {
+                            e.x += blow;
+                            e.y += blow / 2;
+                        }
+                    }
+                }
                 if stage >= 6 {
                     b.heroes[h].pose = HeroPose::CastRelease;
                     b.heroes[h].pose_ticks = 14;
@@ -700,24 +985,38 @@ impl Game {
                     let hh = b.heroes.get(target).unwrap_or(&b.heroes[h]);
                     (hh.x, hh.y)
                 };
-                let is_summon = m.magic_type == 9;
+                let summon_sprite = None;
                 b.fire = Some(FireAnim {
-                    fire_id: m.fire_effect_id as u16,
+                    fire_id: fire_id.max(0) as u16,
                     frame,
-                    x: if is_summon { 160 } else { x },
-                    y: if is_summon { 100 } else { y },
+                    x,
+                    y,
                     target_all: m.target_all,
                     target_enemy: m.target_enemy,
-                    is_summon,
+                    is_summon: false,
+                    summon_sprite,
+                    summon_x_offset: 0,
+                    summon_y_offset: 0,
                 });
-                self.sleep_ms(45);
+                // Authentic SDLPAL `fight.c:2729-2730`: `(wSpeed + 5) * 10 ms` per frame.
+                let off_ms = ((m.speed.max(0) + 5) * 10).max(40) as u32;
+                self.sleep_ms(off_ms);
                 Some(stage + 1)
             }
             15 => {
                 let b = self.battle.as_mut().unwrap();
-                b.fire = None;
+                if m.magic_type == 9 {
+                    if let Some(f) = b.fire.as_mut() {
+                        f.fire_id = 0xFFFF;
+                    }
+                } else {
+                    b.fire = None;
+                    b.bg_color_shift = 0;
+                }
                 b.dim_bg = false;
                 if self.world.roles[role].hp <= 0 {
+                    b.fire = None;
+                    b.bg_color_shift = 0;
                     return None;
                 }
                 if !m.target_enemy {
@@ -757,6 +1056,18 @@ impl Game {
                         .map(|x| x.role)
                         .unwrap_or(role);
                     self.vmc.current_target_role = target_role;
+                    if m.magic_type == 8 {
+                        if succ_l != NO_LABEL {
+                            let pos = self
+                                .world
+                                .magic_script_pos
+                                .get(&magic_id)
+                                .copied()
+                                .unwrap_or_else(|| ScriptPos::new(succ_l, 0));
+                            self.request_script_pos(pos, super::super::vm::Caller::MagicSuccess(magic_id));
+                        }
+                        return Some(99);
+                    }
                     self.sleep_ms(300);
                     if succ_l != NO_LABEL {
                         let pos = self
@@ -871,7 +1182,7 @@ impl Game {
                             death_sfx = e.sfx_death;
                         }
                         let (x, y) = (e.x, e.y);
-                        b.float(x, y - 30, format!("-{dmg}"), GOLD);
+                        b.float(x, (y - 115).max(10), format!("{dmg}"), BLUE);
                     }
                 }
                 if death_sfx > 0 {
@@ -880,10 +1191,67 @@ impl Game {
                 // SDLPAL `fight.c:4328-4329`: Magic +RandomLong(2, 3), MagicPower +1.
                 let magic_inc = self.world.rng.random_long(2, 3) as u32;
                 if let Some(b) = self.battle.as_mut() {
+                    b.blow = 0;
                     b.add_hidden_exp_count(role, 1, magic_inc);
                     b.add_hidden_exp_count(role, 3, 1);
                 }
+                if m.magic_type == 9 {
+                    // Authentic SDLPAL `fight.c:759,889-912,4321-4322` -> `battle.c:636-641`:
+                    // `fFade` (`1152 ms`) only runs when an enemy was KO'ed; when all enemies
+                    // survive, only wait `PostMagicAnim (160) + Delay(5) (200) + Delay(1) (40) = 400 ms`
+                    // before clearing the summoned god and running its single `1152 ms` fade-out.
+                    let enemy_ko = self
+                        .battle
+                        .as_ref()
+                        .map(|b| b.enemies.iter().any(|e| e.hp <= 0 && !e.reward_collected))
+                        .unwrap_or(false);
+                    self.sleep_ms(if enemy_ko { 1192 } else { 400 });
+                    return Some(101);
+                }
                 self.sleep_ms(300);
+                None
+            }
+            101 => {
+                let victory = if let Some(b) = self.battle.as_mut() {
+                    b.fire = None;
+                    b.bg_color_shift = 0;
+                    b.all_enemies_dead()
+                } else {
+                    false
+                };
+                // On victory, `flow.rs` `ActQueue` immediately runs the final `1152 ms`
+                // `PAL_BattleFadeScene()` before `Phase::Rewards`, so only sleep here when
+                // enemies remain alive.
+                if !victory {
+                    self.sleep_ms(1152);
+                }
+                None
+            }
+            99 => {
+                // Authentic SDLPAL `fight.c:4226-4232`: `kMagicTypeTrance` (e.g. 夢蛇) runs
+                // 6× `PAL_BattleDelay(1, 0, TRUE)` (`240 ms`) brightening the caster after
+                // `script_success`, followed by `PAL_BattleFadeScene()` (`1152 ms`, stage 100).
+                if !self.battle.as_ref().map(|b| b.active).unwrap_or(false)
+                    || self.vmc.item_script_failed
+                {
+                    self.vmc.item_script_failed = false;
+                    return None;
+                }
+                if let Some(b) = self.battle.as_mut() {
+                    if let Some(hero) = b.heroes.get_mut(h) {
+                        hero.color_shift_ticks = 12;
+                    }
+                }
+                self.sleep_ms(240);
+                Some(100)
+            }
+            100 => {
+                if let Some(b) = self.battle.as_mut() {
+                    if let Some(hero) = b.heroes.get_mut(h) {
+                        hero.color_shift_ticks = 0;
+                    }
+                }
+                self.sleep_ms(1152);
                 None
             }
             _ => None,

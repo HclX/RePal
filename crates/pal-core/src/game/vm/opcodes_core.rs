@@ -38,6 +38,22 @@ impl Game {
                 if max <= 0 {
                     self.update_caller(caller, target);
                     Flow::End(true)
+                } else if auto {
+                    // Authentic SDLPAL 0x0002 (`script.c:3536-3549`): uses per-event
+                    // `wScriptIdleFrameCountAuto` (persisted in `.rpg` saves).
+                    let next = ScriptPos::new(cur.label, cur.idx + 1);
+                    if let Some(ev) = self.world.event_mut(ev_id) {
+                        ev.idle_auto += 1;
+                        if ev.idle_auto < max {
+                            self.update_caller(caller, target);
+                        } else {
+                            ev.idle_auto = 0;
+                            self.update_caller(caller, next);
+                        }
+                    } else {
+                        self.update_caller(caller, next);
+                    }
+                    Flow::End(true)
                 } else {
                     let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
                     let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
@@ -47,14 +63,9 @@ impl Game {
                         Flow::End(true)
                     } else {
                         self.world.script_counters.remove(&key);
-                        if auto {
-                            self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
-                            Flow::End(true)
-                        } else {
-                            // Authentic SDLPAL 0x0002 (`script.c:3231-3238`): once foreground repeat
-                            // count reaches `a[1]`, reset counter and continue to next instruction.
-                            Flow::Next
-                        }
+                        // Authentic SDLPAL 0x0002 (`script.c:3231-3238`): once foreground repeat
+                        // count reaches `a[1]`, reset counter and continue to next instruction.
+                        Flow::Next
                     }
                 }
             }
@@ -67,17 +78,37 @@ impl Game {
                     self.persist_auto_ip(fr);
                     Flow::End(true)
                 } else if a[1] > 0 {
-                    let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
-                    let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
-                    if c < a[1] {
-                        self.world.script_counters.insert(key, c);
-                        goto(ins.lbl[0])
-                    } else {
-                        self.world.script_counters.remove(&key);
+                    if auto {
+                        // Authentic SDLPAL 0x0003 (`script.c:3551-3566`): uses per-event
+                        // `wScriptIdleFrameCountAuto` (persisted in `.rpg` saves).
+                        if let Some(ev) = self.world.event_mut(ev_id) {
+                            ev.idle_auto += 1;
+                            if ev.idle_auto < a[1] {
+                                return goto(ins.lbl[0]);
+                            }
+                            ev.idle_auto = 0;
+                        }
                         if ins.lbl[2] != NO_LABEL {
-                            goto(ins.lbl[2])
+                            // SDLPAL 0x0003 (`script.c:3551-3566`): when `wScriptIdleFrameCountAuto`
+                            // reaches `a[1]`, reset and yield so `else_jump` runs on the next frame.
+                            self.update_caller(caller, ScriptPos::new(ins.lbl[2], 0));
+                            Flow::End(true)
                         } else {
                             Flow::Next
+                        }
+                    } else {
+                        let key = CounterKey { wait: false, event_id: ev_id, pos: cur };
+                        let c = self.world.script_counters.get(&key).copied().unwrap_or(0) + 1;
+                        if c < a[1] {
+                            self.world.script_counters.insert(key, c);
+                            goto(ins.lbl[0])
+                        } else {
+                            self.world.script_counters.remove(&key);
+                            if ins.lbl[2] != NO_LABEL {
+                                goto(ins.lbl[2])
+                            } else {
+                                Flow::Next
+                            }
                         }
                     }
                 } else {
@@ -173,7 +204,13 @@ impl Game {
                             };
                             let sp_s = norm(&s.speaker);
                             let sp_t = norm(&s.speaker_hant);
-                            if sp_s != norm(hans) && sp_t != norm(hant) {
+                            let matches_alias = matches!(
+                                (self.vmc.dialogue.portrait_id, sp_s.as_str(), sp_t.as_str()),
+                                (37, "醉道士", _) | (37, _, "醉道士")
+                                    | (73, "青儿", _) | (73, _, "青兒")
+                                    | (82, "姥姥", _) | (82, _, "姥姥")
+                            );
+                            if sp_s != norm(hans) && sp_t != norm(hant) && !matches_alias {
                                 self.vmc.dialogue.portrait_id = 0;
                             }
                         }
@@ -184,12 +221,7 @@ impl Game {
                 // the speaker prefix in M.MSG; infer from `portrait_id` (#120) or the preceding
                 // speaker in the same dialogue block (#123), except for `『...』` system notices.
                 if speaker.is_empty() && !is_bracket_notice {
-                    if d.portrait_id > 0 {
-                        if let Some((hans, hant, en)) = portrait_default_speaker(d.portrait_id) {
-                            speaker = self.world.t3(hans, hant, en).to_string();
-                        }
-                    }
-                    if speaker.is_empty() && (!d.last_speaker.0.is_empty() || !d.last_speaker.1.is_empty()) {
+                    if !d.last_speaker.0.is_empty() || !d.last_speaker.1.is_empty() {
                         speaker = if self.world.lang.is_en() {
                             self.data
                                 .i18n_en
@@ -205,6 +237,8 @@ impl Game {
                     self.vmc.need_fade_in = false;
                     self.world.view.fade_alpha = 0.0;
                 }
+                self.last_say_typewriter_delay_ms = s.typewriter_delay_ms;
+                self.last_say_auto_wait = s.auto_wait_ticks;
                 self.emit(HostCmd::ShowDialogue { speaker, text, side: d.side, portrait: d.portrait_id });
                 Flow::Wait(Wait::Dialogue)
             }
@@ -259,6 +293,10 @@ impl Game {
                 }
                 // Authentic SDLPAL 0x0005 (`script.c:3269-3296`): clear dialogue, optionally reset
                 // party standing frames if `a[2] != 0`, redraw, and delay `(a[1] ? a[1] : 1) * 60 ms`.
+                // `PAL_ClearDialog` (`text.c:1777-1783`) resets `kDialogCenter` back to `kDialogUpper`.
+                if self.vmc.dialogue.side == 0 {
+                    self.vmc.dialogue = DialogueStyle { side: 1, portrait_id: 0, font_color: 0, last_speaker: Default::default() };
+                }
                 self.emit(HostCmd::HideDialogue);
                 if a[2] != 0 {
                     for m in &mut self.world.party {
@@ -307,11 +345,16 @@ impl Game {
                     return Flow::End(true);
                 }
                 let ticks = ins.arg_nz(0, 1).clamp(1, 60);
-                let mut q = VecDeque::from([Tl::FadeInIfNeeded]);
-                // Match SDLPAL `case 0x0009` (`script.c:3345-3373`): sleep FRAME_TIME before PAL_GameUpdate.
-                for _ in 0..ticks {
+                // Match SDLPAL `case 0x0009` (`script.c:3345-3373`): sleep FRAME_TIME, call
+                // `PAL_GameUpdate()`, then render (running any deferred `PAL_FadeIn` on the
+                // first iteration after `PAL_GameUpdate`).
+                let mut q = VecDeque::new();
+                for i in 0..ticks {
                     q.push_back(Tl::Sleep(FRAME_TICKS));
                     q.push_back(Tl::AutoTick);
+                    if i == 0 {
+                        q.push_back(Tl::FadeInIfNeeded);
+                    }
                 }
                 Flow::Wait(Wait::Timeline(q))
             }
@@ -336,6 +379,7 @@ impl Game {
                 self.world.party_layer = ins.s16(2);
                 let (dx, dy) = (ins.s16(0), ins.s16(1));
                 if dx != 0 || dy != 0 {
+                    self.party_walk_step_frame = Some(self.auto_frame_num);
                     let lead = self.world.leader().clone();
                     let (nx, ny) = (lead.x + dx, lead.y + dy);
                     let grid = &self.grid;
@@ -375,14 +419,18 @@ impl Game {
                 let mut np = Vec::new();
                 for &r in a.iter().take(ins.argc as usize) {
                     if (1..=6).contains(&r) {
-                        // Place newly-formed followers on the guaranteed-walkable leader tile (#170, #249)
-                        // rather than blindly offsetting into walls/cliffs; they fan out naturally via trail.
+                        // Authentic SDLPAL 0x0075 (`script.c:2164-2197`) + 0x0046 (`script.c:1690-1700`):
+                        // preserve existing `rgParty[i]` coordinates/dir/frame when updating roles in place;
+                        // for newly-added slots, seed from `rgTrail[i]` (populated for all 6 slots by 0x0046).
+                        let slot = np.len();
+                        let existing = self.world.party.get(slot);
+                        let trail_pos = self.world.trail.get(slot);
                         np.push(super::super::world::PartyMember {
                             role_id: (r - 1) as u16,
-                            x: prev.x,
-                            y: prev.y,
-                            dir: prev.dir,
-                            frame: 0,
+                            x: existing.map(|m| m.x).or_else(|| trail_pos.map(|t| t.0)).unwrap_or(prev.x),
+                            y: existing.map(|m| m.y).or_else(|| trail_pos.map(|t| t.1)).unwrap_or(prev.y),
+                            dir: existing.map(|m| m.dir).or_else(|| trail_pos.map(|t| t.2)).unwrap_or(prev.dir),
+                            frame: existing.map(|m| m.frame).unwrap_or(0),
                         });
                     }
                 }
@@ -426,15 +474,17 @@ impl Game {
                     self.suppressed.clear();
                     self.just_changed_scene = true;
                     let map_id = self.world.current_scene().map(|s| s.map_id).unwrap_or(0);
-                    self.emit(HostCmd::LoadScene { scene_id: next as u16, map_id });
-                    self.emit(HostCmd::SceneChanged(next as u16));
                     if auto {
+                        self.world.screen_wave = 0;
+                        self.emit(HostCmd::LoadScene { scene_id: next as u16, map_id });
+                        self.emit(HostCmd::SceneChanged(next as u16));
                         self.loading_scene = true;
                         return Flow::Next;
                     }
-                    // Resume at the following instruction once assets arrive.
-                    fr.pos.idx += 1;
-                    return Flow::Wait(Wait::SceneAssets);
+                    // Authentic SDLPAL `script.c:1878`: defer `kLoadScene` until the current
+                    // trigger script finishes (so trailing `0x0050` `PAL_FadeOut` fades the OLD scene).
+                    self.vmc.pending_load_scene = Some((next as u16, map_id));
+                    return Flow::Next;
                 }
                 Flow::Next
             }
@@ -572,6 +622,10 @@ impl Game {
                         e.current_frame = a[2];
                     }
                 }
+                if auto {
+                    self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                    return Flow::End(true);
+                }
                 Flow::Next
             }
             "npc_set_dir_frame" => {
@@ -624,7 +678,7 @@ impl Game {
                     }
                     self.clear_walk_state(id);
                 }
-                if auto && name == "event_move_pos" {
+                if auto {
                     self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
                     return Flow::End(true);
                 }
@@ -634,6 +688,10 @@ impl Game {
                 // SDLPAL 0x007E: unconditionally set `sLayer = rgwOperand[1]` (including 0).
                 if let Some(e) = self.resolve_event(a[0], ev_id).and_then(|id| self.world.event_mut(id)) {
                     e.layer = ins.s16(1);
+                }
+                if auto {
+                    self.update_caller(caller, ScriptPos::new(cur.label, cur.idx + 1));
+                    return Flow::End(true);
                 }
                 Flow::Next
             }

@@ -515,8 +515,18 @@ impl Game {
                 }
             }
         }
-        if matches!(phase, Phase::SceneEnter) {
+        if matches!(phase, Phase::SceneEnter) && !self.vmc.need_fade_in {
             self.world.view.fade_alpha = 0.0;
+        }
+        if let Some((sid, map_id)) = self.vmc.pending_load_scene.take() {
+            // Reset wave on actual scene load (`res.c:238`), after any trailing `PAL_FadeOut`.
+            self.world.screen_wave = 0;
+            self.emit(HostCmd::LoadScene { scene_id: sid, map_id });
+            self.emit(HostCmd::SceneChanged(sid));
+            if let Some(t) = self.fg.as_mut() {
+                t.wait = Wait::SceneAssets;
+            }
+            return false;
         }
         if self.vmc.pending_scene_enter {
             self.vmc.pending_scene_enter = false;
@@ -537,12 +547,14 @@ impl Game {
     fn finish_foreground(&mut self) {
         if self.vmc.need_fade_in {
             self.vmc.need_fade_in = false;
+            self.vmc.ran_fade_in = true;
             if let Some(t) = self.fg.as_mut() {
                 // SDLPAL `scene.c:509-514`: run deferred PAL_FadeIn (600 ms) before returning control.
-                t.wait = Wait::Timeline(fade_in_steps().into_iter().collect());
+                t.wait = Wait::Timeline(fade_in_steps(self.vmc.fade_phase_snapped).into_iter().collect());
                 return;
             }
         }
+        let ran_fade_in = std::mem::take(&mut self.vmc.ran_fade_in);
         let Some(t) = self.fg.take() else { return };
         if self.world.view.fade_alpha > 0.0 {
             self.world.view.fade_alpha = 0.0;
@@ -551,8 +563,20 @@ impl Game {
         self.world.view.cam_override = None;
         self.emit(HostCmd::HideDialogue);
         self.sync_obstacles(0);
+        if matches!(t.kind, FgKind::SceneEnter(_)) || matches!(t.phase, Phase::SceneEnter) {
+            self.world.view.fade_alpha = 0.0;
+            // SDLPAL `game.c:75-85` / `play.c:538`:
+            // - After a blocking `PAL_FadeIn` (600 ms), `dwTime` is already in the past -> run immediately (`0`).
+            // - After a seamless `SceneEnter` (no fade), `PAL_StartFrame()` returns early -> wait `FRAME_TIME` (`AUTO_TICKS`).
+            self.auto_cd = if ran_fade_in { 0 } else { crate::game::AUTO_TICKS };
+        } else if matches!(t.kind, FgKind::Event(_)) {
+            // SDLPAL `play.c:504`: `UTIL_Delay(50)` after `PAL_RunTriggerScript()` (3 ticks = 60 ms
+            // on the 50 Hz clock, not a full 100 ms `FRAME_TIME`).
+            self.auto_cd = self.auto_cd.min(3);
+            self.vmc.just_finished_event = true;
+        }
         match t.kind {
-            FgKind::SceneEnter(_) => self.world.view.fade_alpha = 0.0,
+            FgKind::SceneEnter(_) => {}
             FgKind::UseItem(item) => {
                 let ok = t.result && !self.vmc.item_script_failed;
                 self.vmc.using_item = false;
@@ -584,11 +608,17 @@ impl Game {
                 if *cd > 0 && (!consume || { *cd -= 1; *cd > 0 }) {
                     false
                 } else {
+                    let already_at_goal = {
+                        let lead = self.world.leader();
+                        lead.x == *gx && lead.y == *gy
+                    };
                     let finished = self.walk_party_iteration(*gx, *gy, *speed, *ride, guard);
-                    // Authentic SDLPAL `PAL_PartyWalkTo` & `PAL_PartyRideEventObject` both call
-                    // `PAL_GameUpdate(FALSE)` once per `FRAME_TIME` (100 ms) step so companion
-                    // auto-scripts (e.g. Zhang Sige rowing alongside the boat) animate in lockstep.
-                    self.tick_auto_scripts();
+                    if !already_at_goal {
+                        // Authentic SDLPAL `PAL_PartyWalkTo` & `PAL_PartyRideEventObject` call
+                        // `PAL_GameUpdate(FALSE)` once per `FRAME_TIME` (100 ms) step inside the
+                        // `while (xOffset != 0 || yOffset != 0)` loop; skip for zero-distance walks.
+                        self.tick_auto_scripts();
+                    }
                     if !finished {
                         *cd = *interval;
                     }
@@ -668,12 +698,12 @@ impl Game {
                     self.world.view.crossfade_alpha = 1.0;
                 }
                 Tl::CrossfadeAlpha(a) => self.world.view.crossfade_alpha = a,
-                Tl::AutoTick => self.tick_auto_scripts(),
+                Tl::AutoTick => self.tick_auto_scripts_no_trigger(),
                 Tl::NeedFadeIn(b) => self.vmc.need_fade_in = b,
                 Tl::FadeInIfNeeded => {
                     if self.vmc.need_fade_in && !self.vmc.pending_scene_enter {
                         self.vmc.need_fade_in = false;
-                        for s in fade_in_steps().into_iter().rev() {
+                        for s in fade_in_steps(self.vmc.fade_phase_snapped).into_iter().rev() {
                             q.push_front(s);
                         }
                     }
@@ -692,13 +722,21 @@ impl Game {
     }
 }
 
-fn fade_in_steps() -> Vec<Tl> {
-    // SDLPAL `PAL_FadeIn(..., iDelay=1)` (`palette.c:232`): 600 ms total.
-    let s = ms_to_ticks(60);
-    let mut v = Vec::new();
-    for i in (0..10).rev() {
-        v.push(Tl::Alpha(i as f32 / 10.0));
-        v.push(Tl::Sleep(s));
+fn fade_in_steps(snapped: bool) -> Vec<Tl> {
+    // SDLPAL `PAL_FadeOut(1)` ends with a final `UTIL_Delay(10)` at `j == 0` (`palette.c:185`),
+    // so `PAL_FadeIn(..., iDelay=1)` (`palette.c:232-261`) starts on odd `j` (`+10 ms` phase)
+    // before any blocking modal snaps the clock to a 100 ms boundary (even `j`).
+    let mut v = Vec::with_capacity(63);
+    for k in 0..=30 {
+        let j = if k == 0 {
+            0.0
+        } else if snapped {
+            (k * 2) as f32
+        } else {
+            (k * 2 - 1) as f32
+        };
+        v.push(Tl::Alpha(1.0 - j / 64.0));
+        v.push(Tl::Sleep(1));
     }
     v.push(Tl::Alpha(0.0));
     v

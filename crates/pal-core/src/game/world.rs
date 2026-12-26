@@ -399,7 +399,7 @@ impl Default for ViewState {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DialogueStyle {
     /// `0 = center`, `1 = left (upper)`, `2 = right (lower)`.
     pub side: u8,
@@ -407,6 +407,18 @@ pub struct DialogueStyle {
     pub font_color: i32,
     /// Last explicit speaker `(zh_cn, zh_tw)` in the current dialogue position block (#123).
     pub last_speaker: (String, String),
+}
+
+impl Default for DialogueStyle {
+    fn default() -> Self {
+        // Authentic SDLPAL `text.c:888,1782,1814`: `g_TextLib.bDialogPosition` defaults to `kDialogUpper` (1).
+        Self {
+            side: 1,
+            portrait_id: 0,
+            font_color: 0,
+            last_speaker: (String::new(), String::new()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

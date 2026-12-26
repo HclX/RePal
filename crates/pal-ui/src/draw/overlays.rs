@@ -56,6 +56,7 @@ pub fn should_draw_ai_thought_overlay(
             | UiView::RemakeSubmenu
             | UiView::StatusFbp000
             | UiView::EquipFbp001
+            | UiView::EquipItemTarget { .. }
             | UiView::MagicGrid
             | UiView::FieldMagicTarget { .. }
             | UiView::ItemGrid

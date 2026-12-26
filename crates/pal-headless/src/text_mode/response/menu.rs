@@ -232,6 +232,11 @@ pub fn build_ui_menu(rt: &PalRuntime) -> Option<serde_json::Value> {
             "item_id": item_id,
             "target_idx": target_idx,
         })),
+        UiView::EquipItemTarget { item_id, target_idx } => Some(serde_json::json!({
+            "kind": "equip_item_target",
+            "item_id": item_id,
+            "target_idx": target_idx,
+        })),
         UiView::MagicGrid => {
             let cols = if ui.lang.is_en() { 2usize } else { 3usize };
             let rows = 6usize;

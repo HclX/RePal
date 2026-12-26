@@ -34,6 +34,19 @@ const STATUS_PROTECT: u16 = 6;
 const STATUS_HASTE: u16 = 7;
 const STATUS_DUAL_ATTACK: u16 = 8;
 
+/// Exact frame counts for all 55 1995 DOS PAL1 `FIRE.MKF` effects (`graphics/fire/fire_000..054.json`).
+pub(super) const fn fire_effect_frame_count(fire_id: i32) -> i32 {
+    match fire_id {
+        0 => 8, 1 => 7, 2 => 16, 3 => 8, 4 => 5, 5 => 26, 6 => 12, 7 => 16, 8 => 13, 9 => 6,
+        10 => 10, 11 => 14, 12 => 15, 13 => 8, 14 => 8, 15 => 16, 16 => 8, 17 => 13, 18 => 12,
+        19 => 3, 20 => 6, 21 => 33, 22 => 11, 23 => 22, 24 => 7, 25 => 20, 26 => 31, 27 => 20,
+        28 => 24, 29 => 24, 30 => 36, 31 => 8, 32 => 16, 33 => 38, 34 => 11, 35 => 15, 36 => 20,
+        37 => 25, 38 => 9, 39 => 40, 40 => 17, 41 => 24, 42 => 38, 43 => 6, 44 => 16, 45 => 7,
+        46 => 10, 47 => 10, 48 => 9, 49 => 8, 50 => 7, 51 => 6, 52 => 8, 53 => 16, 54 => 15,
+        _ => 0,
+    }
+}
+
 /// Authentic 1995 DOS PAL1 `DATA.MKF` chunk 13 (`ENEMYPOS[slot][count - 1]`).
 pub const ENEMY_POS: [[(i32, i32); 5]; 5] = [
     [(100, 110), (70, 130), (70, 140), (70, 140), (70, 140)],
@@ -90,6 +103,7 @@ pub struct BattleEnemy {
     pub magic_frames: i32,
     pub attack_frames: i32,
     pub idle_anim_speed: i32,
+    pub act_wait_frames: i32,
     pub name: String,
     pub name_hant: String,
     pub hp: i32,
@@ -147,6 +161,8 @@ pub struct BattleHero {
     pub y: i32,
     pub lunge: (i32, i32),
     pub flash: i32,
+    /// Remaining 50 Hz ticks of SDLPAL `iColorShift = 1..=10` summon cast-prep brighten (`fight.c:3120-3128`).
+    pub color_shift_ticks: i32,
     pub pose: HeroPose,
     pub pose_ticks: u16,
     pub atb_pct: u8,
@@ -245,6 +261,9 @@ pub struct FireAnim {
     pub target_all: bool,
     pub target_enemy: bool,
     pub is_summon: bool,
+    pub summon_sprite: Option<u16>,
+    pub summon_x_offset: i32,
+    pub summon_y_offset: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,6 +317,10 @@ pub struct BattleCtx {
     /// Transient battle screen-shake ticks & intensity (purely visual).
     pub shake_ticks: u16,
     pub shake_level: u8,
+    /// Visual wind knockback parameter set by opcode `0x006B` (`g_Battle.iBlow`).
+    pub blow: i32,
+    /// Battle background low-nibble palette shift (`g_Battle.sBackgroundColorShift`, `battle.c:59-77`).
+    pub bg_color_shift: i32,
     enemy_fire_ticks: u16,
     field_elem: [i32; 5],
     phase: Phase,
@@ -360,6 +383,8 @@ impl Default for BattleCtx {
             dim_bg: false,
             shake_ticks: 0,
             shake_level: 0,
+            blow: 0,
+            bg_color_shift: 0,
             enemy_fire_ticks: 0,
             field_elem: [0; 5],
             phase: Phase::RoundStart,
@@ -395,15 +420,19 @@ impl BattleCtx {
     }
 
     /// SDLPAL `fight.c:753-754`: bank EXP & cash from any newly KO'd enemies immediately so
-    /// summoned enemies overwriting dead slots never lose rewards.
-    pub(crate) fn collect_dead_enemy_rewards(&mut self) {
+    /// summoned enemies overwriting dead slots never lose rewards. Returns `true` if at least one
+    /// newly KO'd enemy was collected (used to trigger `PAL_BattleFadeScene()` per `fight.c:888-894`).
+    pub(crate) fn collect_dead_enemy_rewards(&mut self) -> bool {
+        let mut any = false;
         for e in &mut self.enemies {
             if e.hp <= 0 && !e.reward_collected {
                 e.reward_collected = true;
                 self.exp_gained = self.exp_gained.saturating_add(e.exp.max(0));
                 self.cash_gained = self.cash_gained.saturating_add(e.cash.max(0));
+                any = true;
             }
         }
+        any
     }
 
     pub(super) fn add_hidden_exp_count(&mut self, role: usize, stat_idx: usize, delta: u32) {
@@ -511,8 +540,6 @@ impl BattleCtx {
     }
 }
 
-const RED: [u8; 3] = [0xff, 0x6e, 0x6e];
-const HERO_HIT: [u8; 3] = [0xff, 0x52, 0x52];
 const GOLD: [u8; 3] = [0xff, 0xd1, 0x66];
 const GREEN: [u8; 3] = [0x69, 0xf0, 0xae];
 const CYAN: [u8; 3] = [0x8b, 0xe9, 0xfd];
@@ -554,6 +581,7 @@ impl Game {
                 e.magic_frames = d.magic_frames;
                 e.attack_frames = d.attack_frames;
                 e.idle_anim_speed = d.idle_anim_speed;
+                e.act_wait_frames = d.act_wait_frames;
                 e.name = d.name.clone();
                 e.name_hant = d.name_hant.clone();
                 e.max_hp = hp.max(12);
@@ -743,6 +771,13 @@ impl Game {
             }
             _ => false,
         }
+    }
+
+    /// True while the battle is in command selection (`PreTurn` / `Command`) for the current round.
+    pub fn battle_selecting_actions(&self) -> bool {
+        self.battle
+            .as_ref()
+            .is_some_and(|b| matches!(b.phase, Phase::PreTurn(_) | Phase::Command(_)))
     }
 
     pub(crate) fn battle_victory_ack(&mut self) {
@@ -2002,9 +2037,9 @@ mod batch_d1_parity_tests {
         let hp_before = g.battle.as_ref().unwrap().enemies[0].hp;
         g.cmds.clear();
 
-        // Explicit throw via encode_throw_target(0) throws even though `usable == true`
-        // and decrements inventory even though `consumable == false` (`fight.c:4390-4400`).
-        let _ = g.battle_hero_action(
+        // Explicit throw via encode_throw_target(0) throws even though `usable == true`:
+        // stage 0 plays the 640ms windup (`fight.c:4332-4360`) before running/consuming.
+        let next = g.battle_hero_action(
             0,
             BattleCmd::ItemTarget {
                 item: 450,
@@ -2012,9 +2047,21 @@ mod batch_d1_parity_tests {
             },
             0,
         );
+        assert_eq!(next, Some(1));
+        assert_eq!(g.world.inventory.get(&450), Some(&2));
+        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::PlaySfx(10))));
+        // Stage 1 deals damage and decrements inventory even though `consumable == false` (`fight.c:4367`).
+        let done = g.battle_hero_action(
+            0,
+            BattleCmd::ItemTarget {
+                item: 450,
+                target: encode_throw_target(0),
+            },
+            1,
+        );
+        assert_eq!(done, None);
         assert!(g.battle.as_ref().unwrap().enemies[0].hp < hp_before);
         assert_eq!(g.world.inventory.get(&450), Some(&1));
-        assert!(g.cmds.iter().any(|c| matches!(c, HostCmd::PlaySfx(10))));
     }
 
     #[test]
@@ -2051,10 +2098,13 @@ mod batch_d1_parity_tests {
         );
         g.battle_begin(1, true);
 
-        // 1. MP deducted in stage 0 BEFORE script_use runs; stage 15 requests script_success -> stage 17 deals 0 damage.
+        // 1. Pre-magic anim plays in stage 0 (640 ms, MP untouched); stage 18 deducts MP BEFORE
+        // script_use runs; stage 15 requests script_success -> stage 17 deals 0 damage.
         let mp_before = g.world.roles[0].mp;
         let hp_before = g.battle.as_ref().unwrap().enemies[0].hp;
-        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 0), Some(16));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 0), Some(18));
+        assert_eq!(g.world.roles[0].mp, mp_before, "MP must not be deducted until after pre-magic anim");
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 360, target: 0 }, 18), Some(16));
         assert_eq!(g.world.roles[0].mp, mp_before - 15, "MP must be deducted before script_use");
         assert!(g.battle.as_mut().unwrap().script_request.take().is_some());
 
@@ -2073,7 +2123,8 @@ mod batch_d1_parity_tests {
         assert_eq!(g.world.roles[0].mp, mp_before - 15, "MP must not be deducted twice");
 
         // 2. base_damage > 0 offensive magic runs script_success in stage 15, then deals damage in stage 17.
-        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 0), Some(16));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 0), Some(18));
+        assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 18), Some(16));
         assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 16), Some(15));
         assert_eq!(g.battle_hero_action(0, BattleCmd::Magic { magic: 361, target: 0 }, 15), Some(17));
         assert_eq!(g.battle.as_ref().unwrap().enemies[0].hp, hp_before, "damage happens in stage 17 after script_success");

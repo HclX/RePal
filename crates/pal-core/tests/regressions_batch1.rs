@@ -536,14 +536,16 @@ fn issue170_follower_trail_restored_from_dos_rpg_and_no_wall_clip_on_spawn() {
         (656, 520),
         "follower must advance 1 trail slot through the doorway on step 1"
     );
-    // Step 2 SW: (656,520) -> (640,512)
+    // Step 2 SW: SDLPAL 2-hero formation (`scene.c:696-723`, #113) offsets follower from
+    // `trail[1]` `(624,504,0)` by `(+16,-8)` -> `(640,496)`.
     assert!(h.game.try_manual_step(0));
-    assert_eq!((h.game.world.party[1].x, h.game.world.party[1].y), (640, 512));
+    assert_eq!((h.game.world.party[1].x, h.game.world.party[1].y), (640, 496));
 
-    // Scene entry / `set_party_world_pos` must never offset followers blindly off the walkable tile.
+    // Authentic SDLPAL `0x0046` (`script.c:1672-1700`) staggers followers backwards along `lead_dir`
+    // (`dir = 0` -> `(+16, -8)`).
     h.game.world.set_party_world_pos(256, 1600);
     assert_eq!((h.game.world.party[0].x, h.game.world.party[0].y), (256, 1600));
-    assert_eq!((h.game.world.party[1].x, h.game.world.party[1].y), (256, 1600));
+    assert_eq!((h.game.world.party[1].x, h.game.world.party[1].y), (272, 1592));
 }
 
 /// Audit regressions (#241, #246, #248, #253, #254, #268):

@@ -49,66 +49,78 @@ impl Game {
         }
 
         // Authentic SDLPAL `PAL_StartFrame()` order (`play.c:534` before `543`, #114):
-        // check proximity triggers and tick auto scripts BEFORE processing party movement,
-        // so stepping onto a trigger tile fires on the NEXT 10 Hz frame instead of the same tick.
+        // check proximity triggers, tick auto scripts, and process party movement on the
+        // SAME 10 Hz `FRAME_TIME` cadence so idle-to-walk transitions cannot step between
+        // 10 Hz frames (ahead of SDLPAL).
         if self.auto_cd > 0 {
             self.auto_cd -= 1;
         }
-        if self.auto_cd == 0 {
-            self.auto_cd = AUTO_TICKS;
-            self.check_proximity_triggers();
-            if self.fg.is_some() {
-                return;
-            }
-            self.tick_auto_scripts();
-            if self.fg.is_some() {
-                return;
-            }
+        if self.auto_cd != 0 {
+            self.move_cd = self.auto_cd;
+            return;
+        }
+        self.auto_cd = AUTO_TICKS;
+        self.check_proximity_triggers();
+        if self.fg.is_some() {
+            self.move_cd = 0;
+            return;
+        }
+        self.tick_auto_scripts();
+        if self.fg.is_some() {
+            self.move_cd = 0;
+            return;
         }
 
-        if self.move_cd > 0 {
-            self.move_cd -= 1;
-        }
-        if self.move_cd == 0 {
-            if input.held_dir >= 0 {
+        self.move_cd = 0;
+        if input.held_dir >= 0 {
+            self.auto_walk.clear();
+            self.pending_click_event = 0;
+            self.held_step(input.held_dir as u8);
+            self.move_cd = MOVE_TICKS;
+        } else if let Some((wx, wy)) = input.steer {
+            let lead = self.world.leader().clone();
+            if ((wx - lead.x) as f64).hypot((wy - lead.y) as f64) > 12.0 {
                 self.auto_walk.clear();
                 self.pending_click_event = 0;
-                self.held_step(input.held_dir as u8);
+                let dir = direction_between(lead.x, lead.y, wx, wy);
+                self.try_manual_step(dir);
                 self.move_cd = MOVE_TICKS;
-            } else if let Some((wx, wy)) = input.steer {
-                let lead = self.world.leader().clone();
-                if ((wx - lead.x) as f64).hypot((wy - lead.y) as f64) > 12.0 {
-                    self.auto_walk.clear();
-                    self.pending_click_event = 0;
-                    let dir = direction_between(lead.x, lead.y, wx, wy);
-                    self.try_manual_step(dir);
-                    self.move_cd = MOVE_TICKS;
-                } else {
-                    self.reset_party_frames();
-                }
-            } else if let Some((x, y)) = self.auto_walk.pop_front() {
-                let lead = self.world.leader().clone();
-                let dir = direction_between(lead.x, lead.y, x, y);
-                let grid = &self.grid;
-                self.world.step_party_to_checked(x, y, dir, |fx, fy| {
-                    let (tx, ty, th) = world_to_half_tile(fx, fy);
-                    grid.is_party_blocked(tx, ty, th)
-                });
-                self.move_cd = MOVE_TICKS;
-                if self.auto_walk.is_empty() && self.pending_click_event > 0 && self.fg.is_none() {
-                    let id = std::mem::take(&mut self.pending_click_event);
-                    self.talk_if_close(id, 56.0);
-                }
             } else {
                 self.reset_party_frames();
             }
+        } else if let Some((x, y)) = self.auto_walk.pop_front() {
+            let lead = self.world.leader().clone();
+            let dir = direction_between(lead.x, lead.y, x, y);
+            let grid = &self.grid;
+            self.world.step_party_to_checked(x, y, dir, |fx, fy| {
+                let (tx, ty, th) = world_to_half_tile(fx, fy);
+                grid.is_party_blocked(tx, ty, th)
+            });
+            self.move_cd = MOVE_TICKS;
+            if self.auto_walk.is_empty() && self.pending_click_event > 0 && self.fg.is_none() {
+                let id = std::mem::take(&mut self.pending_click_event);
+                self.talk_if_close(id, 56.0);
+            }
+        } else {
+            self.reset_party_frames();
         }
     }
 
     fn reset_party_frames(&mut self) {
-        for m in &mut self.world.party {
+        let follower_dir = self.world.trail.get(2).map(|t| t.2);
+        for (i, m) in self.world.party.iter_mut().enumerate() {
             m.frame = 0;
+            // Authentic SDLPAL `PAL_UpdatePartyGestures(FALSE)` (`scene.c:763-771`):
+            // standing followers take their facing direction from `rgTrail[2].wDirection`.
+            if i > 0 {
+                if let Some(d) = follower_dir {
+                    m.dir = d;
+                }
+            }
         }
+        // Authentic SDLPAL `PAL_UpdatePartyGestures(FALSE)` (`scene.c:779-780`):
+        // flip bit 1 so the next walk alternates which foot leads off.
+        self.world.party_step_phase = (self.world.party_step_phase & 2) ^ 2;
     }
 
     /// Authentic SDLPAL `play.c:120-148`: on touch trigger (`trigger_mode >= 4`), reset directional
@@ -300,7 +312,11 @@ impl Game {
                         }
                     }
                 }
-                return self.trigger_event(id);
+                let triggered = self.trigger_event(id);
+                if triggered {
+                    self.vmc.from_search = true;
+                }
+                return triggered;
             }
         }
         false
@@ -454,7 +470,7 @@ impl Game {
         for ins in block.iter().skip(ev.trigger.idx as usize) {
             match ins.op {
                 op::SCENE_CHANGE => return true,
-                op::END | op::PAUSE_YIELD | op::REPLACE_AND_YIELD => break,
+                op::END | op::PAUSE_YIELD | op::REPLACE_AND_YIELD | op::SAY | op::BATTLE_START => break,
                 _ => {}
             }
         }

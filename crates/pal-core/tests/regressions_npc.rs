@@ -195,6 +195,13 @@ fn monsters_wander_chase_and_respect_incense() {
     let mut closest = before;
     for _ in 0..16 {
         h.auto_tick();
+        if !h.game.is_busy() {
+            h.game.check_proximity_triggers_now();
+            h.pump();
+            if h.game.is_busy() {
+                assert!(h.settle(50_000));
+            }
+        }
         let e = h.game.world.event(638).unwrap();
         let l = h.game.world.leader();
         closest = closest.min(iso(l.x, l.y, e.x, e.y));
@@ -259,6 +266,9 @@ fn quest_wine_and_medicine_items() {
     assert_eq!(w.item_count(272), 0);
     assert_eq!(lbl(w.event(20).unwrap().trigger), "s_1425");
     assert!(h.dialogues.iter().any(|d| d.contains("山神庙")));
+    // `s_1396` runs one instruction per frame (yields on `replace_and_yield`), so tick twice
+    // to ensure `event_sync_state(63)` observes `ev#63.state == 0` after `s_13ca` ran `wait_ticks`.
+    h.auto_tick();
     h.auto_tick();
     assert_eq!(h.game.world.event(64).unwrap().state, 0);
     assert_eq!(h.game.world.event(65).unwrap().state, 0);
@@ -305,7 +315,9 @@ fn walking_npcs_respect_walls() {
     assert_eq!(e.current_frame, 0, "Ev#27 must finish 8-step s_135d walk on standing frame 0 (#5)");
 
     // Solid NPCs facing a wall turn and animate but do not move.
-    for (d, sx, sy) in [(0u8, 1360, 960), (1, 1360, 960), (1, 1256, 1012), (2, 1312, 984), (3, 1300, 970)] {
+    // Note: `(1312, 976)` (`(41, 61, 0)`) replaces legacy `(1312, 984)` whose `+4,-2` step
+    // lands on open `(41, 61, 1)` under SDLPAL's exact diamond mapping (`scene.c:562-597`).
+    for (d, sx, sy) in [(0u8, 1360, 960), (1, 1360, 960), (1, 1256, 1012), (2, 1312, 976), (3, 1300, 970)] {
         let l = h.game.prog.load_block("_t_walk", &serde_json::json!([{"op": format!("npc_walk_dir_{d}")}, {"op": "end"}])).unwrap();
         set(&mut h, 27, 2, sx, sy, l);
         h.auto_tick();

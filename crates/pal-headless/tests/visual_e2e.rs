@@ -69,28 +69,26 @@ fn e2e_field_menus_status_equip_magic_items_system_pawnshop_battle() {
     assert!(app.non_black_pixel_ratio() > 0.50);
     app.export_png(out_dir.join("05_status_fbp000.png")).unwrap();
 
-    // Back to RootMenu -> 物品 -> 裝備 (FBP_001)
+    // Back to RootMenu -> 物品 -> 裝備 (SDLPAL uigame.c:901-913: ItemGrid in equip mode)
     app.press_key(UiKey::Cancel);
     assert_eq!(app.ui.view, UiView::RootMenu);
     app.press_key(UiKey::Down); // 仙術
     app.press_key(UiKey::Down); // 物品
     app.press_key(UiKey::Confirm);
     assert_eq!(app.ui.view, UiView::ItemSubmenu);
-    app.press_key(UiKey::Down); // 裝備
-    app.press_key(UiKey::Confirm);
-    if matches!(app.ui.view, UiView::RoleSelect(_)) {
-        app.press_key(UiKey::Confirm);
-    }
-    assert_eq!(app.ui.view, UiView::EquipFbp001);
+    app.press_key(UiKey::Confirm); // 裝備 (cursor 0) -> ItemGrid (equip mode)
+    assert_eq!(app.ui.view, UiView::ItemGrid);
+    assert!(app.ui.item_grid_equip_mode);
     app.render_settled_frame();
     app.export_png(out_dir.join("06_equip_fbp001.png")).unwrap();
 
     // Back to ItemSubmenu -> 使用 (3-col ItemGrid)
     app.press_key(UiKey::Cancel);
     assert_eq!(app.ui.view, UiView::ItemSubmenu);
-    app.press_key(UiKey::Up); // 使用
+    app.press_key(UiKey::Down); // 使用 (cursor 1)
     app.press_key(UiKey::Confirm);
     assert_eq!(app.ui.view, UiView::ItemGrid);
+    assert!(!app.ui.item_grid_equip_mode);
     app.render_settled_frame();
     app.export_png(out_dir.join("07_item_grid.png")).unwrap();
 
@@ -109,6 +107,10 @@ fn e2e_field_menus_status_equip_magic_items_system_pawnshop_battle() {
 
     // Back to RootMenu -> 系統 submenu
     app.press_key(UiKey::Cancel);
+    if matches!(app.ui.view, UiView::RoleSelect(_)) {
+        app.press_key(UiKey::Cancel);
+    }
+    assert_eq!(app.ui.view, UiView::RootMenu);
     app.press_key(UiKey::Down); // 物品
     app.press_key(UiKey::Down); // 系統
     app.press_key(UiKey::Confirm);
@@ -364,72 +366,101 @@ fn regression_issue_35_screen_wave_hd_and_retro_parity() {
         app.world.wave_amplitude
     );
 
-    // Settle assets first, then compare unwaved vs waved HD frame at exact frame_count
+    // Settle assets first, then compare unwaved vs waved HD frame using SDLPAL PAL_ApplyWave (#116).
     app.render_settled_frame();
+    if let Some(g) = app.game.as_mut() {
+        g.world.screen_wave = 0;
+    }
+    app.world.screen_wave = 0;
     app.world.wave_amplitude = 0.0;
+    app.world.wave_index = Some(3);
+    app.world.frame_count = 10;
     app.render_settled_frame();
-    let unwaved_hd = app.compositor.fb.pixels.clone();
+    let unwaved_hd = app.compositor.fb.clone();
 
+    if let Some(g) = app.game.as_mut() {
+        g.world.screen_wave = 2;
+    }
+    app.world.screen_wave = 2;
     app.world.wave_amplitude = 3.6;
-    app.world.frame_count = 9;
+    app.world.wave_index = Some(3);
+    app.world.frame_count = 10;
     app.render_settled_frame();
-    let fc_hd = app.world.frame_count;
+    let phase_hd = app.world.wave_index.unwrap_or((app.world.frame_count.saturating_sub(1) / 5) as usize % 32);
     let waved_hd = app.compositor.fb.pixels.clone();
 
-    let row_shift_mae = |unwaved: &[u8], waved: &[u8], w: usize, h: usize, amp: f32, freq: f32, phase: f32| -> f64 {
-        let mut diff_sum = 0u64;
-        for y in 0..h {
-            let shift = ((y as f32 * freq + phase).sin() * amp).round() as i32;
-            let row_off = y * w * 4;
-            for x in 0..w {
-                let sx = (x as i32 - shift).clamp(0, w as i32 - 1) as usize;
-                let wi = row_off + x * 4;
-                let ui = row_off + sx * 4;
-                for c in 0..3 {
-                    diff_sum += unwaved[ui + c].abs_diff(waved[wi + c]) as u64;
-                }
+    let mut expected_hd = unwaved_hd.clone();
+    expected_hd.apply_sdlpal_wave(2, phase_hd, 4);
+    let mut unscaled_hd = unwaved_hd.clone();
+    unscaled_hd.apply_sdlpal_wave(2, phase_hd, 1);
+
+    let fb_mae = |a: &[u8], b: &[u8]| -> f64 {
+        let n = a.len() / 4;
+        let mut sum = 0u64;
+        for i in 0..n {
+            for c in 0..3 {
+                sum += a[i * 4 + c].abs_diff(b[i * 4 + c]) as u64;
             }
         }
-        diff_sum as f64 / (w * h * 3) as f64
+        sum as f64 / (n * 3) as f64
     };
 
-    let phase_hd = (fc_hd as f32) * 0.15;
-    let mae_expected_hd = row_shift_mae(&unwaved_hd, &waved_hd, 1280, 800, 3.6 * 4.0, 0.02, phase_hd);
-    let mae_unscaled_hd = row_shift_mae(&unwaved_hd, &waved_hd, 1280, 800, 3.6, 0.08, phase_hd);
+    let mae_expected_hd = fb_mae(&expected_hd.pixels, &waved_hd);
+    let mae_unscaled_hd = fb_mae(&unscaled_hd.pixels, &waved_hd);
+    let mae_raw_hd = fb_mae(&expected_hd.pixels, &unwaved_hd.pixels);
+    let mut mae_by_p = Vec::new();
+    for p in 0..32usize {
+        let mut t = unwaved_hd.clone();
+        t.apply_sdlpal_wave(2, p, 4);
+        mae_by_p.push((p, fb_mae(&t.pixels, &waved_hd)));
+    }
+    mae_by_p.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    // SDLPAL PAL_MakeScene applies PAL_ApplyWave to background tiles BEFORE sprites/cover tiles,
+    // so characters stay sharp while the background waves (`MAE ~ 1.0` vs `raw ~ 4.2`).
     assert!(
-        mae_expected_hd < 1.0,
-        "HD waved frame must match 4x scaled wave (MAE={:.3})",
-        mae_expected_hd
+        mae_expected_hd < 1.5,
+        "HD waved frame must match 4x scaled SDLPAL wave (phase={phase_hd}, MAE={:.3}, raw={:.3})",
+        mae_expected_hd,
+        mae_raw_hd,
+    );
+    assert_eq!(
+        mae_by_p[0].0, phase_hd,
+        "exact phase {phase_hd} must be the closest match (got {:?})",
+        &mae_by_p[..3],
     );
     assert!(
-        mae_unscaled_hd > 5.0,
-        "HD waved frame must not match unscaled 1x wave (MAE={:.3})",
+        mae_unscaled_hd > 2.0,
+        "HD waved frame must not match unscaled 1x SDLPAL wave (MAE={:.3})",
         mae_unscaled_hd
     );
 
-    // Switch live to Retro and verify 1x wave parity
+    // Switch live to Retro and verify 1x SDLPAL wave parity
     app.set_hd_mode(false);
+    if let Some(g) = app.game.as_mut() {
+        g.world.screen_wave = 0;
+    }
+    app.world.screen_wave = 0;
     app.world.wave_amplitude = 0.0;
+    app.world.wave_index = Some(3);
+    app.world.frame_count = 10;
     app.render_settled_frame();
-    let unwaved_retro = app.compositor.fb.pixels.clone();
+    let unwaved_retro = app.compositor.fb.clone();
 
+    if let Some(g) = app.game.as_mut() {
+        g.world.screen_wave = 2;
+    }
+    app.world.screen_wave = 2;
     app.world.wave_amplitude = 3.6;
-    app.world.frame_count = 9;
+    app.world.wave_index = Some(3);
+    app.world.frame_count = 10;
     app.render_settled_frame();
-    let fc_retro = app.world.frame_count;
-    let waved_retro = app.compositor.fb.pixels.clone();
-    let mae_expected_retro = row_shift_mae(
-        &unwaved_retro,
-        &waved_retro,
-        320,
-        200,
-        3.6,
-        0.08,
-        (fc_retro as f32) * 0.15,
-    );
+    let phase_retro = app.world.wave_index.unwrap_or((app.world.frame_count.saturating_sub(1) / 5) as usize % 32);
+    let mut expected_retro = unwaved_retro;
+    expected_retro.apply_sdlpal_wave(2, phase_retro, 1);
+    let mae_expected_retro = fb_mae(&expected_retro.pixels, &app.compositor.fb.pixels);
     assert!(
-        mae_expected_retro < 1.0,
-        "Retro waved frame must match 1x wave (MAE={:.3})",
+        mae_expected_retro < 1.5,
+        "Retro waved frame must match 1x SDLPAL wave (MAE={:.3})",
         mae_expected_retro
     );
 }

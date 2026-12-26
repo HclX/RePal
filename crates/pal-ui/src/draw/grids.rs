@@ -54,9 +54,24 @@ pub(super) fn draw_magic_grid(
     s: i32,
     hd: bool,
 ) {
+    draw_magic_grid_ex(fb, cache, fonts, ui, state, s, hd, false, ui.active_role_idx);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_magic_grid_ex(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    ui: &mut UiState,
+    state: &GameState,
+    s: i32,
+    hd: bool,
+    in_battle: bool,
+    active_role_idx: usize,
+) {
     let role_id = state
         .party
-        .get(ui.active_role_idx)
+        .get(active_role_idx)
         .map(|p| p.role_id as usize)
         .unwrap_or(0)
         .min(5);
@@ -84,13 +99,16 @@ pub(super) fn draw_magic_grid(
             let sel = idx == ui.grid_cursor;
             let mname = ui.catalog.magic_name(magic_id);
             let cost = ui.catalog.magic_cost(magic_id);
-            let enabled = cost <= role.mp
-                && ui
-                    .catalog
+            let usable_here = if in_battle {
+                true
+            } else {
+                ui.catalog
                     .magic_usable_outside
                     .get(&magic_id)
                     .copied()
-                    .unwrap_or(true);
+                    .unwrap_or(true)
+            };
+            let enabled = cost <= role.mp && usable_here;
             let color = match (sel, enabled) {
                 (true, true) => ui.classic_selected_color(),
                 (true, false) => Color([212, 108, 92, 255]),
@@ -130,25 +148,27 @@ pub(super) fn draw_magic_grid(
         blit_atlas_frame(fb, cache, "ui", "spriteui", SPR_SLASH, 45, 14, 1, false);
         draw_pal_number(fb, cache, mp_cost as u32, 4, 15, 14, NumColor::Yellow, true, 1, false);
         draw_pal_number(fb, cache, role.mp as u32, 4, 50, 14, NumColor::Cyan, true, 1, false);
-        draw_player_info_box(
-            fb,
-            cache,
-            fonts,
-            45,
-            165,
-            role.role_id,
-            role.avatar_rgm,
-            role.hp,
-            role.max_hp,
-            role.mp,
-            role.max_mp,
-            100,
-            false,
-            false,
-            &[],
-            1,
-            false,
-        );
+        if !in_battle {
+            draw_player_info_box(
+                fb,
+                cache,
+                fonts,
+                45,
+                165,
+                role.role_id,
+                role.avatar_rgm,
+                role.hp,
+                role.max_hp,
+                role.mp,
+                role.max_mp,
+                100,
+                false,
+                false,
+                &[],
+                1,
+                false,
+            );
+        }
         return;
     }
 
@@ -259,8 +279,22 @@ pub(super) fn draw_item_grid(
     s: i32,
     hd: bool,
 ) {
+    draw_item_grid_ex(fb, cache, fonts, ui, state, s, hd, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_item_grid_ex(
+    fb: &mut Framebuffer,
+    cache: &mut AssetCache,
+    fonts: &mut FontEngine,
+    ui: &mut UiState,
+    state: &GameState,
+    s: i32,
+    hd: bool,
+    in_battle: bool,
+) {
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
-    let items: Vec<(u16, u16)> = if classic_wor16 && !state.inventory_order.is_empty() {
+    let items: Vec<(u16, u16)> = if !state.inventory_order.is_empty() {
         let mut out = Vec::with_capacity(state.inventory.len());
         for &id in &state.inventory_order {
             if let Some(&q) = state.inventory.get(&id) {
@@ -300,7 +334,7 @@ pub(super) fn draw_item_grid(
         );
     } else {
         let cols = if ui.lang.is_en() { 2usize } else { 3usize };
-        let rows_per_page = if classic_wor16 && !ui.lang.is_en() { 7usize } else { 6usize };
+        let rows_per_page = if !ui.lang.is_en() { 7usize } else { 6usize };
         let per_page = cols * rows_per_page;
         let col_w = if ui.lang.is_en() { 146 } else if classic_wor16 { 100 } else { 99 };
         let font_px = if classic_wor16 && !ui.lang.is_en() {
@@ -320,10 +354,23 @@ pub(super) fn draw_item_grid(
             let col = (slot % cols) as i32;
             let row = (slot / cols) as i32;
             let cx = if classic_wor16 { 15 + col * col_w } else { 14 + col * col_w };
-            let cy = if classic_wor16 { 12 + row * 18 } else { 13 + row * 19 };
+            let cy = if classic_wor16 { 12 + row * 18 } else { 10 + row * 17 };
             let sel = idx == ui.grid_cursor;
             let name = ui.catalog.item_name(item_id);
-            let usable = if ui.item_grid_equip_mode {
+            let usable = if in_battle {
+                match ui.battle_item_filter {
+                    crate::state::BattleItemFilter::UseOnly => {
+                        ui.catalog.item_usable.get(&item_id).copied().unwrap_or(false)
+                    }
+                    crate::state::BattleItemFilter::ThrowOnly => {
+                        ui.catalog.item_throwable.get(&item_id).copied().unwrap_or(false)
+                    }
+                    crate::state::BattleItemFilter::All => {
+                        ui.catalog.item_usable.get(&item_id).copied().unwrap_or(false)
+                            || ui.catalog.item_throwable.get(&item_id).copied().unwrap_or(false)
+                    }
+                }
+            } else if ui.item_grid_equip_mode {
                 ui.catalog.item_equip_slot.contains_key(&item_id)
             } else {
                 ui.catalog.item_usable.get(&item_id).copied().unwrap_or(true)
@@ -349,7 +396,7 @@ pub(super) fn draw_item_grid(
                 Color::BLACK,
             );
             // SDLPAL `itemmenu.c:211`: only display amount when qty > 1.
-            if !classic_wor16 || qty > 1 {
+            if qty > 1 {
                 let ny = if classic_wor16 { cy + 5 } else { cy + 3 };
                 draw_pal_number(fb, cache, qty as u32, 2, cx + num_dx, ny, NumColor::Cyan, true, s, hd);
             }
@@ -404,8 +451,8 @@ pub(super) fn draw_item_grid(
         if classic_wor16 {
             blit_atlas_frame(fb, cache, "ui", "ball", ui.catalog.item_icon(item_id), ibx + 8, iby + 7, 1, false);
             if let Some(desc) = ui.catalog.item_descs.get(&item_id) {
-                // Classic SDLPAL wraps descriptions within x=75..315 (~240px) and breaks after '。'.
-                for (li, line) in wrap_classic_desc_lines(desc, 240, true).iter().take(3).enumerate() {
+                // Classic SDLPAL `itemmenu.c:244-255` only breaks on explicit '*' ('\n'), never on '。'.
+                for (li, line) in wrap_classic_desc_lines(desc, 240, false).iter().take(3).enumerate() {
                     fonts.draw_text_outlined(
                         fb,
                         75,
@@ -478,6 +525,69 @@ pub(super) fn draw_save_load_slots(
         ui.save_tab
     };
     let slot_count = ui.active_save_list(mode).len();
+    if ui.classic_strict
+        && !hd
+        && matches!(mode, SaveSlotMode::SaveInGame | SaveSlotMode::LoadInGame)
+    {
+        // Authentic SDLPAL `PAL_SaveSlotMenu()` (`uigame.c:199-221`):
+        // 5 fixed single-line boxes at `(195, 7 + 38 * i)` with width 6 and labels
+        // `進度一..進度五` at `(210, 17 + 38 * i)`.
+        let labels = match ui.lang {
+            pal_core::Language::En => ["Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5"],
+            pal_core::Language::ZhHans => ["进度一", "进度二", "进度三", "进度四", "进度五"],
+            pal_core::Language::ZhHant => ["進度一", "進度二", "進度三", "進度四", "進度五"],
+        };
+        let classic_wor16 = s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en();
+        let font_px = if classic_wor16 { 16 } else { (10 * s) as u16 };
+        let sel = ui.save_slot_cursor % 5;
+        for (i, label) in labels.iter().enumerate() {
+            let by = 7 + 38 * (i as i32);
+            let (bw, bh) = draw_pal_single_line_box(fb, cache, 195, by, 6, s, hd);
+            let color = if i == sel {
+                if classic_wor16 {
+                    ui.classic_selected_color()
+                } else {
+                    Color::GOLD_HI
+                }
+            } else if classic_wor16 {
+                Color([196, 184, 172, 255])
+            } else {
+                Color::PAPER_TEXT
+            };
+            fonts.draw_text_outlined(
+                fb,
+                210 * s,
+                (17 + 38 * (i as i32)) * s,
+                label,
+                font_px,
+                color,
+                Color::BLACK,
+            );
+            // Authentic SDLPAL `PAL_SaveSlotMenu()` (`uigame.c:213-220`):
+            // right-aligned 4-digit yellow bitmap `GetSavedTimes(i + 1)` at `(270, 21 + 38 * i)`.
+            let saved_times = ui.save_slots.get(i).map(|sl| sl.saved_times).unwrap_or(0);
+            draw_pal_number(
+                fb,
+                cache,
+                saved_times,
+                4,
+                270,
+                21 + 38 * (i as i32),
+                NumColor::Yellow,
+                true,
+                s,
+                hd,
+            );
+            ui.hit_rects.push(HitRect {
+                x: 195,
+                y: by,
+                w: bw,
+                h: bh,
+                tag: HitTag::SaveSlot(i),
+            });
+        }
+        return;
+    }
     let page_size = 5usize;
     let total_slots = slot_count.max(1);
     let total_pages = (total_slots + page_size - 1) / page_size;

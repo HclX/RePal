@@ -38,25 +38,35 @@ mod tests {
         ui.on_key(UiKey::Confirm, &state, None);
         assert_eq!(ui.view, UiView::StatusFbp000);
 
-        // Esc back to RootMenu
+        // In normal HD/Classic mode, Esc from Status returns to RootMenu.
         ui.on_key(UiKey::Cancel, &state, None);
         assert_eq!(ui.view, UiView::RootMenu);
 
-        // Move down to 物品 (index 2), enter ItemSubmenu, select 裝備 -> EquipFbp001
+        // Re-enter ItemSubmenu (index 2), select 裝備 (0) -> ItemGrid equip mode
         ui.on_key(UiKey::Down, &state, None);
         ui.on_key(UiKey::Down, &state, None);
         ui.on_key(UiKey::Confirm, &state, None);
         assert_eq!(ui.view, UiView::ItemSubmenu);
 
-        ui.on_key(UiKey::Down, &state, None);
         ui.on_key(UiKey::Confirm, &state, None);
-        assert_eq!(ui.view, UiView::EquipFbp001);
+        assert_eq!(ui.view, UiView::ItemGrid);
+        assert!(ui.item_grid_equip_mode);
 
-        // Back out with Cancel all the way to Field (UiView::None)
+        // Cancel from ItemGrid returns to ItemSubmenu -> RootMenu -> Field in normal mode.
         ui.on_key(UiKey::Cancel, &state, None);
         assert_eq!(ui.view, UiView::ItemSubmenu);
         ui.on_key(UiKey::Cancel, &state, None);
         assert_eq!(ui.view, UiView::RootMenu);
+        ui.on_key(UiKey::Cancel, &state, None);
+        assert_eq!(ui.view, UiView::None);
+
+        // In `classic_strict`, Status exits straight to the field (`uigame.c:1010`).
+        ui.classic_strict = true;
+        ui.on_key(UiKey::MenuToggle, &state, None);
+        assert_eq!(ui.view, UiView::RootMenu);
+        ui.root_cursor = 0;
+        ui.on_key(UiKey::Confirm, &state, None);
+        assert_eq!(ui.view, UiView::StatusFbp000);
         ui.on_key(UiKey::Cancel, &state, None);
         assert_eq!(ui.view, UiView::None);
     }
@@ -230,17 +240,18 @@ mod tests {
         let act_m = ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(act_m, UiAction::BattleCastMagic { magic_id: 315, enemy_idx: 0 });
 
-        // Down selects 雜項 (cursor 3) -> Confirm opens MiscMenu -> Item (0) opens SelectItem -> Confirm uses item 99
+        // Down selects 雜項 (cursor 3) -> Confirm opens MiscMenu (0=Auto, 1=Item, 2=Defend, 3=Flee, 4=Status)
         ui.on_key(UiKey::Down, &state, Some(&mut battle));
         assert_eq!(ui.battle_cmd_cursor, 3);
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::MiscMenu));
+        ui.on_key(UiKey::Down, &state, Some(&mut battle)); // Item (1)
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectItem));
         let act_i = ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(act_i, UiAction::BattleUseItem { item_id: 99 });
 
-        // MiscMenu -> Down selects 防禦 (1) -> Confirm emits BattleDefend
+        // MiscMenu -> Down (from remembered Item 1) selects 防禦 (2) -> Confirm emits BattleDefend
         ui.on_key(UiKey::Down, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::MiscMenu));
@@ -265,15 +276,17 @@ mod tests {
         assert_eq!(ui.dialog.page, 0);
         assert_eq!(ui.dialog.speaker, "Auntie Li");
 
-        // Confirm on page 0 advances to page 1 without closing dialog
+        // First Confirm skips typewriter (after UTIL_Delay(24)), second turns to page 1.
+        ui.dialog.classic_typewriter_chars = None;
         let act1 = ui.on_key(UiKey::Confirm, &state, None);
         assert_eq!(act1, UiAction::None);
         assert_eq!(ui.view, UiView::Dialog);
         assert_eq!(ui.dialog.page, 1);
         assert_eq!(ui.dialog.speaker, "Auntie Li");
 
-        // Advance to last page, then Confirm dismisses dialog
+        // Advance to last page (finished typing), then Confirm dismisses dialog
         ui.dialog.page = ui.dialog.total_pages - 1;
+        ui.dialog.classic_typewriter_chars = None;
         let act_end = ui.on_key(UiKey::Confirm, &state, None);
         assert_eq!(act_end, UiAction::DialogAdvance);
         assert_eq!(ui.view, UiView::None);
@@ -324,11 +337,12 @@ mod tests {
             }
         );
 
-        // Turn 1, Role 1 uses 2nd item (#101)
+        // Turn 1, Role 1 uses 2nd item (#101) via MiscMenu -> Down -> Item (1)
         battle.active_hero = 1;
         ui.open_battle_for_role(1);
         ui.on_key(UiKey::Down, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
+        ui.on_key(UiKey::Down, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
         ui.on_key(UiKey::Right, &state, Some(&mut battle));
         assert_eq!(
@@ -349,20 +363,20 @@ mod tests {
             }
         );
 
-        // Turn 2, Role 1: just press Confirm 3 times (Misc -> Item -> #101) to repeat item #101!
+        // Turn 2, Role 1: Misc -> Down -> Item (1) -> Confirm repeats item #101!
         battle.active_hero = 1;
         ui.open_battle_for_role(1);
         assert_eq!(ui.battle_cmd_cursor, 3);
-        ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
-        ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
+        ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // MiscMenu (1 = Item)
+        ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // SelectItem
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
             UiAction::BattleUseItem { item_id: 101 }
         );
 
-        // Field menu: ItemGrid remembers #101 across close/reopen
+        // Field menu: ItemGrid remembers #101 across close/reopen (ItemSubmenu: 0=Equip, 1=Use)
         ui.set_view(UiView::ItemSubmenu);
-        ui.item_sub_cursor = 0;
+        ui.item_sub_cursor = 1;
         ui.on_key(UiKey::Confirm, &state, None);
         ui.on_key(UiKey::Right, &state, None);
         assert_eq!(
@@ -419,7 +433,8 @@ mod tests {
         assert_eq!(ui.active_role_idx, 0);
         assert_eq!(ui.grid_cursor, 1);
 
-        // Multi-party single-target healing magic enters FieldMagicTarget (SDLPAL PAL_InGameMagicMenu)
+        // Multi-party single-target healing magic enters FieldMagicTarget:
+        // normal mode smart-targets lowest-HP% living party member (role 1 at 40%).
         state.roles[1].hp = 40;
         state.roles[1].max_hp = 100;
         ui.set_view(UiView::MagicGrid);
@@ -532,7 +547,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Pick 观音咒 (#297) -> enters SelectAllyForMagic defaulting to lowest HP% ally (idx 1 = 赵灵儿)
+        // Pick 观音咒 (#297) -> enters SelectAllyForMagic (normal mode smart-targets lowest HP% ally = slot 1)
         ui.open_battle();
         ui.on_key(UiKey::Left, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle));
@@ -613,15 +628,21 @@ mod tests {
             UiAction::BattleCoop { enemy_idx: 1 }
         );
 
-        // 2. Battle usable item list filters out equipment (#166), heals lowest HP% ally (#71 -> ally 1)
+        // 2. Battle usable item list filters out equipment (#166); normal mode smart-targets lowest HP% ally (slot 1)
         assert_eq!(ui.battle_usable_items(&state).len(), 2);
         ui.open_battle();
         ui.on_key(UiKey::Down, &state, Some(&mut battle));
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // MiscMenu
+        ui.on_key(UiKey::Down, &state, Some(&mut battle)); // Item (1)
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // SelectItem (item 0 = #71)
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
         assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForItem(71)));
         assert_eq!(battle.selected_ally, Some(1));
+        // Cancel returns to SelectItem (SDLPAL keeps `kBattleMenuUseItemSelect` active)
+        assert_eq!(ui.on_key(UiKey::Cancel, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectItem));
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::SelectAllyForItem(71)));
         assert_eq!(
             ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
             UiAction::BattleUseItemTarget { item_id: 71, target: 1 }
@@ -629,7 +650,8 @@ mod tests {
 
         // 3. Throwable item (#140) selects enemy target
         ui.open_battle();
-        ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // MiscMenu (remembered Misc)
+        ui.on_key(UiKey::Down, &state, Some(&mut battle)); // Misc (3)
+        ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // MiscMenu (remembered Item=1)
         ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // SelectItem
         ui.on_key(UiKey::Right, &state, Some(&mut battle)); // cursor -> #140
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
@@ -639,11 +661,11 @@ mod tests {
             UiAction::BattleUseItemTarget { item_id: 140, target: 1 }
         );
 
-        // 4. MiscMenu -> Auto (cursor 2) emits BattleAuto; Cancel while auto_battle emits BattleCancelAuto
+        // 4. MiscMenu -> Auto (cursor 0 in SDLPAL 5-item menu) emits BattleAuto; Cancel while auto_battle emits BattleCancelAuto
         ui.open_battle();
-        ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // MiscMenu
-        ui.on_key(UiKey::Down, &state, Some(&mut battle)); // Defend (1)
-        ui.on_key(UiKey::Down, &state, Some(&mut battle)); // Auto (2)
+        ui.on_key(UiKey::Down, &state, Some(&mut battle)); // Misc (3)
+        ui.on_key(UiKey::Confirm, &state, Some(&mut battle)); // MiscMenu (remembered Item=1)
+        ui.on_key(UiKey::Up, &state, Some(&mut battle)); // Auto (0)
         assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::BattleAuto);
         battle.auto_battle = true;
         assert_eq!(ui.on_key(UiKey::Cancel, &state, Some(&mut battle)), UiAction::BattleCancelAuto);
@@ -970,11 +992,12 @@ mod tests {
         );
         state.roles[0].statuses.clear();
 
-        // 2. Cancel on hero 0 opens MiscMenu; Cancel on hero 1 emits undo (BattleCancelAuto)
+        // 2. Cancel on hero 0 stays on CommandWheel (resetting cursor); Cancel on hero 1 emits undo (BattleCancelAuto)
         battle.active_hero = 0;
         ui.open_battle_for_role(0);
         assert_eq!(ui.on_key(UiKey::Cancel, &state, Some(&mut battle)), UiAction::None);
-        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::MiscMenu));
+        assert_eq!(ui.view, UiView::BattleHud(BattleSubPhase::CommandWheel));
+        assert_eq!(ui.battle_cmd_cursor, 0);
 
         battle.active_hero = 1;
         ui.open_battle_for_role(1);
@@ -1029,5 +1052,118 @@ mod tests {
         ui.set_view(UiView::Title);
         assert_eq!(ui.save_marquee_offset_px, 0);
         assert_eq!(ui.save_marquee_tick, 0);
+    }
+
+    #[test]
+    fn field_item_target_memory_wrap_and_equip_item_menu() {
+        let mut state = GameState::new();
+        state.party.push(pal_core::state::PartyMember {
+            role_id: 1,
+            x: 0,
+            y: 0,
+            dir: 0,
+            frame: 0,
+        });
+        state.inventory.insert(107, 2);
+        state.inventory.insert(238, 1);
+
+        let mut ui = UiState::new();
+        ui.catalog.item_usable.insert(107, true);
+        ui.catalog.item_consumable.insert(107, true);
+        ui.catalog.item_target_all.insert(107, false);
+        ui.catalog.item_equip_slot.insert(238, 4);
+        ui.catalog.item_equip_mask.insert(238, 1 << 1); // role 1 only
+
+        // FieldItemTarget wraps around and remembers sSelectedPlayer across calls in `classic_strict`.
+        ui.classic_strict = true;
+        ui.item_grid_equip_mode = false;
+        ui.grid_cursor = 0;
+        ui.view = UiView::ItemGrid;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 0
+            }
+        );
+        // Up wraps 0 -> 1
+        assert_eq!(ui.on_key(UiKey::Up, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 1
+            }
+        );
+        // Cancel -> ItemGrid, reopen -> remembers slot 1
+        assert_eq!(ui.on_key(UiKey::Cancel, &state, None), UiAction::None);
+        assert_eq!(ui.view, UiView::ItemGrid);
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 1
+            }
+        );
+        // Shrink party to 1 -> resets memory to 0
+        state.party.truncate(1);
+        ui.view = UiView::ItemGrid;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::FieldItemTarget {
+                item_id: 107,
+                target_idx: 0
+            }
+        );
+
+        // EquipItemTarget opens even when active_role_idx (0) cannot equip the item.
+        state.party.push(pal_core::state::PartyMember {
+            role_id: 1,
+            x: 0,
+            y: 0,
+            dir: 0,
+            frame: 0,
+        });
+        ui.active_role_idx = 0;
+        ui.item_grid_equip_mode = true;
+        ui.grid_cursor = 1; // item 238
+        ui.view = UiView::ItemGrid;
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::EquipItemTarget {
+                item_id: 238,
+                target_idx: 0
+            }
+        );
+        // Role 0 cannot equip 238 -> ignored
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        // Wrap Up -> role 1, Confirm -> EquipItem
+        assert_eq!(ui.on_key(UiKey::Up, &state, None), UiAction::None);
+        assert_eq!(
+            ui.view,
+            UiView::EquipItemTarget {
+                item_id: 238,
+                target_idx: 1
+            }
+        );
+        assert_eq!(
+            ui.on_key(UiKey::Confirm, &state, None),
+            UiAction::EquipItem {
+                item_id: 238,
+                role_idx: 1,
+                slot: 4,
+            }
+        );
+        // When wLastUnequippedItem == 0, any key exits to ItemGrid
+        ui.view = UiView::EquipItemTarget {
+            item_id: 0,
+            target_idx: 1,
+        };
+        assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+        assert_eq!(ui.view, UiView::ItemGrid);
     }
 }

@@ -228,12 +228,23 @@ impl Game {
                     Flow::Next
                 } else {
                     let steps = mode.clamp(1, 256);
+                    // Authentic SDLPAL `0x007F` (`script.c:2331-2377`): `do { ... } while (++i < steps)`
+                    // applies the first pan step + `PAL_GameUpdate(FALSE)` immediately before the first
+                    // 100 ms `FRAME_TIME` delay.
+                    let lead = self.world.leader();
+                    let (cx, cy) = self.world.view.cam_override.unwrap_or((lead.x - 160, lead.y - 112));
+                    self.world.view.cam_override = Some((
+                        (cx + dx).clamp(0, 2048 - 320),
+                        (cy + dy).clamp(0, 2048 - 200),
+                    ));
+                    self.tick_auto_scripts();
                     let mut q = VecDeque::new();
-                    for _ in 0..steps {
+                    for _ in 1..steps {
+                        q.push_back(Tl::Sleep(5));
                         q.push_back(Tl::CamPanStep(dx, dy));
                         q.push_back(Tl::AutoTick);
-                        q.push_back(Tl::Sleep(5));
                     }
+                    q.push_back(Tl::Sleep(5));
                     Flow::Wait(Wait::Timeline(q))
                 }
             }
@@ -250,13 +261,15 @@ impl Game {
                 if auto {
                     return Flow::Next;
                 }
-                // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160`): 600 ms total.
-                let s = ms_to_ticks(60);
-                let mut q = VecDeque::new();
-                for i in 1..=10 {
-                    q.push_back(Tl::Alpha(i as f32 / 10.0));
-                    q.push_back(Tl::Sleep(s));
+                // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160-189`): 600 ms (30 ticks at 20 ms/tick),
+                // ramping `j` from 60 down to 0 with brightness `j / 64.0`, then snapping to black.
+                let mut q = VecDeque::with_capacity(64);
+                for k in 0..30 {
+                    let j = (60 - k * 2) as f32;
+                    q.push_back(Tl::Alpha(1.0 - j / 64.0));
+                    q.push_back(Tl::Sleep(1));
                 }
+                q.push_back(Tl::Alpha(1.0));
                 q.push_back(Tl::NeedFadeIn(true));
                 Flow::Wait(Wait::Timeline(q))
             }
@@ -265,7 +278,7 @@ impl Game {
                     return Flow::Next;
                 }
                 let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
-                q.extend(fade_in_steps());
+                q.extend(fade_in_steps(self.vmc.fade_phase_snapped));
                 Flow::Wait(Wait::Timeline(q))
             }
             "screen_fade_to_scene" => {
@@ -278,8 +291,10 @@ impl Game {
                 }
                 let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
                 if self.world.view.fade_alpha < 0.1 {
-                    let speed = ins.arg_or(0, 1).clamp(0, 8) as u32;
-                    let ticks_per_step = (speed + 1).clamp(1, 5);
+                    // SDLPAL `VIDEO_FadeScreen` (`video.c:1572-1586`): 12 * 6 * (wSpeed + 1) * 10 ms
+                    // = 3 * (wSpeed + 1) ticks (at 20 ms/tick) per 1/12 alpha step.
+                    let speed = ins.arg_or(0, 0).clamp(0, 8) as u32;
+                    let ticks_per_step = ((speed + 1) * 3).clamp(1, 30);
                     q.push_back(Tl::CrossfadeStart);
                     for i in 1..=12 {
                         let alpha = (12 - i) as f32 / 12.0;
@@ -287,30 +302,43 @@ impl Game {
                         q.push_back(Tl::CrossfadeAlpha(alpha));
                     }
                 } else {
-                    q.extend(fade_in_steps());
+                    q.extend(fade_in_steps(self.vmc.fade_phase_snapped));
                 }
                 Flow::Wait(Wait::Timeline(q))
             }
             "screen_fade_step" => {
-                // SDLPAL 0x0093: negative s16(a[0]) fades OUT to black & sets fNeedToFadeIn; positive fades IN.
+                // SDLPAL `0x0093` -> `PAL_SceneFade(wNumPalette, fNightPalette, (SHORT)a[0])`
+                // (`palette.c:265-386`).
                 if auto {
                     return Flow::Next;
                 }
-                if ins.s16(0) < 0 {
-                    // SDLPAL `PAL_FadeOut(iDelay=1)` (`palette.c:160`): 600 ms total.
-                    let s = ms_to_ticks(60);
-                    let mut q = VecDeque::new();
-                    for i in 1..=10 {
-                        q.push_back(Tl::Alpha(i as f32 / 10.0));
-                        q.push_back(Tl::Sleep(s));
-                    }
-                    q.push_back(Tl::NeedFadeIn(true));
-                    Flow::Wait(Wait::Timeline(q))
-                } else {
-                    let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
-                    q.extend(fade_in_steps());
-                    Flow::Wait(Wait::Timeline(q))
+                let mut step = ins.s16(0) as i32;
+                if step == 0 {
+                    step = 1;
                 }
+                let mut q = VecDeque::new();
+                if step < 0 {
+                    let mut i = 63i32;
+                    while i >= 0 {
+                        q.push_back(Tl::AutoTick);
+                        q.push_back(Tl::Alpha(1.0 - (i as f32) / 64.0));
+                        q.push_back(Tl::Sleep(5));
+                        i += step;
+                    }
+                    q.push_back(Tl::Alpha(1.0));
+                    q.push_back(Tl::NeedFadeIn(true));
+                } else {
+                    q.push_back(Tl::NeedFadeIn(false));
+                    let mut i = 0i32;
+                    while i < 64 {
+                        q.push_back(Tl::AutoTick);
+                        q.push_back(Tl::Alpha(1.0 - (i as f32) / 64.0));
+                        q.push_back(Tl::Sleep(5));
+                        i += step;
+                    }
+                    q.push_back(Tl::Alpha(0.0));
+                }
+                Flow::Wait(Wait::Timeline(q))
             }
             "screen_fade_red" => {
                 if auto {
@@ -1115,7 +1143,10 @@ impl Game {
                 Flow::Next
             }
             "battle_blow_enemies" => {
-                // SDLPAL 0x006B: sets visual wind knockback parameter `g_Battle.iBlow = (SHORT)a[0]` (never kills).
+                // SDLPAL 0x006B (`script.c:2053`): sets visual wind knockback `g_Battle.iBlow = (SHORT)a[0]`.
+                if let Some(b) = &mut self.battle {
+                    b.blow = a[0] as i16 as i32;
+                }
                 Flow::Next
             }
             "battle_enemies_escape" => {
@@ -1309,7 +1340,7 @@ impl Game {
                     return Flow::Next;
                 }
                 let mut q = VecDeque::from([Tl::NeedFadeIn(false)]);
-                q.extend(fade_in_steps());
+                q.extend(fade_in_steps(self.vmc.fade_phase_snapped));
                 Flow::Wait(Wait::Timeline(q))
             }
             "screen_backup" => {

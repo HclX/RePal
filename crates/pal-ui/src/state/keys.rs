@@ -81,6 +81,8 @@ impl UiState {
                         self.root_cursor = 0;
                         self.sys_sub_cursor = 0;
                         self.field_item_memory = 0;
+                        self.inv_cursor_idx = 0;
+                        self.field_item_target_cursor = 0;
                         self.view = UiView::None;
                         UiAction::NewGame
                     }
@@ -176,11 +178,22 @@ impl UiState {
                 _ => UiAction::None,
             },
             UiView::Dialog => {
-                // Multi-page dialogue pagination: advance through pages before showing choices or dismissing.
-                if self.dialog.page + 1 < self.dialog.total_pages {
-                    if matches!(key, UiKey::Confirm | UiKey::Cancel) {
-                        self.dialog.page += 1;
+                // Authentic SDLPAL `text.c:1602-1608`: `kKeySearch | kKeyMenu` while typing skips
+                // to the full page after the current `UTIL_Delay(delay_ms)` slice finishes.
+                if self.classic_strict && self.dialog.classic_typewriter_chars.is_some() {
+                    if matches!(key, UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle) {
+                        self.dialog.classic_skip_pending = true;
                     }
+                    return UiAction::None;
+                }
+                // Multi-page dialogue pagination: advance through pages before showing choices or dismissing.
+                // Authentic SDLPAL `text.c:1433`: `PAL_DialogWaitForKey` breaks on any keypress (`dwKeyPress != 0`).
+                if self.dialog.page + 1 < self.dialog.total_pages {
+                    self.dialog.page += 1;
+                    self.dialog.classic_typewriter_chars = Some(1);
+                    self.dialog.classic_typewriter_ms = 16;
+                    self.dialog.classic_wait_phase = None;
+                    self.dialog.classic_skip_pending = false;
                     return UiAction::None;
                 }
                 if !self.dialog.choices.is_empty() {
@@ -199,17 +212,16 @@ impl UiState {
                             self.view = UiView::None;
                             UiAction::DialogPickChoice(idx)
                         }
-                        UiKey::Cancel => {
+                        UiKey::Cancel | UiKey::MenuToggle => {
                             self.view = UiView::None;
                             UiAction::DialogPickChoice(n.saturating_sub(1))
                         }
                         _ => UiAction::None,
                     }
-                } else if matches!(key, UiKey::Confirm | UiKey::Cancel) {
+                } else {
+                    self.snapshot_prev_dialog();
                     self.view = UiView::None;
                     UiAction::DialogAdvance
-                } else {
-                    UiAction::None
                 }
             }
             UiView::RootMenu => {
@@ -246,7 +258,9 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        // Authentic SDLPAL `uigame.c:1010-1025`: in `classic_strict` (or when opened
+                        // via field hotkey), exit straight to the field; normal menu navigation returns to RootMenu.
+                        if self.classic_strict || self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -274,6 +288,37 @@ impl UiState {
             }
             UiView::StatusFbp000 => {
                 let n = state.party.len().max(1);
+                if self.classic_strict && !self.status_from_battle {
+                    // Authentic SDLPAL `PAL_PlayerStatus` (`uigame.c:1010-1011, 1269-1285`):
+                    // Up/Left at first member, Down/Right/Confirm at last member, or Menu/Cancel
+                    // exits straight back to the field (`goto out;`).
+                    match key {
+                        UiKey::Left | UiKey::Up | UiKey::PageUp => {
+                            if self.active_role_idx == 0 {
+                                self.opened_via_hotkey = false;
+                                self.view = UiView::None;
+                            } else {
+                                self.active_role_idx -= 1;
+                            }
+                            return UiAction::None;
+                        }
+                        UiKey::Right | UiKey::Down | UiKey::PageDown | UiKey::Confirm => {
+                            if self.active_role_idx + 1 >= n {
+                                self.opened_via_hotkey = false;
+                                self.view = UiView::None;
+                            } else {
+                                self.active_role_idx += 1;
+                            }
+                            return UiAction::None;
+                        }
+                        UiKey::Cancel | UiKey::MenuToggle => {
+                            self.opened_via_hotkey = false;
+                            self.view = UiView::None;
+                            return UiAction::None;
+                        }
+                        _ => return UiAction::None,
+                    }
+                }
                 match key {
                     UiKey::Left | UiKey::Up | UiKey::PageUp => {
                         self.active_role_idx = (self.active_role_idx + n - 1) % n;
@@ -286,7 +331,9 @@ impl UiState {
                     UiKey::Cancel | UiKey::MenuToggle | UiKey::Confirm => {
                         if self.status_from_battle {
                             self.status_from_battle = false;
-                            self.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                            let ret = self.status_return_phase.clone();
+                            self.status_return_phase = BattleSubPhase::CommandWheel;
+                            self.view = UiView::BattleHud(ret);
                         } else if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
@@ -377,20 +424,27 @@ impl UiState {
                     UiAction::None
                 }
                 UiKey::Cancel | UiKey::MenuToggle => {
-                    self.view = UiView::RootMenu;
+                    // Authentic SDLPAL `uigame.c:1021-1025`: in `classic_strict` (or hotkey),
+                    // exit straight to the field; normal menu navigation returns to RootMenu.
+                    if self.classic_strict || self.opened_via_hotkey {
+                        self.opened_via_hotkey = false;
+                        self.view = UiView::None;
+                    } else {
+                        self.view = UiView::RootMenu;
+                    }
                     UiAction::None
                 }
                 UiKey::Confirm => {
-                    if self.item_sub_cursor == 0 {
+                    // Authentic SDLPAL `uigame.c:901-913`: Equip (0) is on top and opens the
+                    // inventory grid in equip mode; Use (1) is below.
+                    if self.item_sub_cursor == 1 {
+                        self.item_grid_equip_mode = false;
                         self.restore_field_item_cursor(state);
                         self.view = UiView::ItemGrid;
-                    } else if state.party.len() > 1 {
-                        self.role_cursor = 0;
-                        self.view = UiView::RoleSelect(RoleSelectTarget::Equip);
                     } else {
-                        self.active_role_idx = 0;
-                        self.equip_slot_cursor = 0;
-                        self.view = UiView::EquipFbp001;
+                        self.item_grid_equip_mode = true;
+                        self.restore_field_item_cursor(state);
+                        self.view = UiView::ItemGrid;
                     }
                     UiAction::None
                 }
@@ -408,12 +462,13 @@ impl UiState {
                 let page_jump = cols * 7; // Authentic SDLPAL 7-row PgUp/PgDn paging (#274)
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        // Authentic SDLPAL `itemmenu.c:30` (`static int g_iCurItem`): persist last hovered item.
+                        // Authentic SDLPAL `itemmenu.c:30` (`iCurInvMenuItem`): persist last hovered item.
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
                         }
+                        self.inv_cursor_idx = self.grid_cursor;
                         self.item_grid_equip_mode = false;
-                        if self.opened_via_hotkey {
+                        if self.classic_strict || self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
                         } else {
@@ -425,57 +480,91 @@ impl UiState {
                         // Authentic SDLPAL: clamp at index 0, never exit grid on Left (#274).
                         if count > 0 && self.grid_cursor > 0 {
                             self.grid_cursor -= 1;
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Right => {
                         if count > 0 && self.grid_cursor + 1 < count {
                             self.grid_cursor += 1;
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= cols {
-                            self.grid_cursor -= cols;
-                        }
+                        // Authentic SDLPAL `itemmenu.c:107-108`: clamp `idx - cols` to `0`.
+                        self.grid_cursor = self.grid_cursor.saturating_sub(cols);
+                        self.inv_cursor_idx = self.grid_cursor;
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + cols < count {
-                            self.grid_cursor += cols;
+                        // Authentic SDLPAL `itemmenu.c:109-110`: clamp `idx + cols` to `count - 1`.
+                        if count > 0 {
+                            self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::PageUp => {
                         if count > 0 {
                             self.grid_cursor = self.grid_cursor.saturating_sub(page_jump);
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::PageDown => {
                         if count > 0 {
                             self.grid_cursor = (self.grid_cursor + page_jump).min(count - 1);
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Home => {
                         self.grid_cursor = 0;
+                        self.inv_cursor_idx = 0;
                         UiAction::None
                     }
                     UiKey::End => {
                         if count > 0 {
                             self.grid_cursor = count - 1;
+                            self.inv_cursor_idx = self.grid_cursor;
                         }
                         UiAction::None
                     }
                     UiKey::Confirm => {
                         if let Some(&item_id) = items.get(self.grid_cursor) {
                             self.field_item_memory = item_id;
+                            self.inv_cursor_idx = self.grid_cursor;
+                            if self.item_grid_equip_mode {
+                                // Authentic SDLPAL `play.c:350-358`, `itemmenu.c:285`, `uigame.c:1853`:
+                                // any equippable item opens `PAL_EquipItemMenu(wItem)` defaulting to
+                                // party slot 0, regardless of whether `active_role_idx` can equip it.
+                                if !self.catalog.item_equip_slot.contains_key(&item_id) {
+                                    return UiAction::None;
+                                }
+                                self.view = UiView::EquipItemTarget {
+                                    item_id,
+                                    target_idx: 0,
+                                };
+                                return UiAction::None;
+                            }
                             let usable = self.catalog.item_usable.get(&item_id).copied().unwrap_or(false);
                             let consumable = self.catalog.item_consumable.get(&item_id).copied().unwrap_or(false);
                             let target_all = self.catalog.item_target_all.get(&item_id).copied().unwrap_or(false);
-                            if usable && consumable && !target_all && state.party.len() > 1 {
-                                let target_idx = self.active_role_idx.min(state.party.len() - 1);
+                            if usable && consumable && !target_all {
+                                // In `classic_strict`, match SDLPAL static `sSelectedPlayer` (`uigame.c:1311,1320-1323`).
+                                // In normal HD/Classic, default to the currently selected role.
+                                let target_idx = if self.classic_strict {
+                                    let idx = if self.field_item_target_cursor < state.party.len() {
+                                        self.field_item_target_cursor
+                                    } else {
+                                        0
+                                    };
+                                    self.field_item_target_cursor = idx;
+                                    idx
+                                } else {
+                                    self.active_role_idx.min(state.party.len().saturating_sub(1))
+                                };
                                 self.view = UiView::FieldItemTarget { item_id, target_idx };
                                 UiAction::None
                             } else {
@@ -492,6 +581,12 @@ impl UiState {
                 }
             }
             UiView::FieldItemTarget { item_id, mut target_idx } => {
+                // Authentic SDLPAL `uigame.c:1467-1470`: once item count hits 0,
+                // any keypress exits `PAL_ItemUseMenu` back to `ItemGrid`.
+                if state.inventory.get(&item_id).copied().unwrap_or(0) == 0 {
+                    self.view = UiView::ItemGrid;
+                    return UiAction::None;
+                }
                 let n = state.party.len().max(1);
                 target_idx = target_idx.min(n - 1);
                 match key {
@@ -500,16 +595,22 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Left | UiKey::Up => {
+                        // Authentic SDLPAL `uigame.c:1473-1480`: wrap around `0 -> max`.
+                        let next_idx = (target_idx + n - 1) % n;
+                        self.field_item_target_cursor = next_idx;
                         self.view = UiView::FieldItemTarget {
                             item_id,
-                            target_idx: target_idx.saturating_sub(1),
+                            target_idx: next_idx,
                         };
                         UiAction::None
                     }
                     UiKey::Right | UiKey::Down => {
+                        // Authentic SDLPAL `uigame.c:1481-1488`: wrap around `max -> 0`.
+                        let next_idx = (target_idx + 1) % n;
+                        self.field_item_target_cursor = next_idx;
                         self.view = UiView::FieldItemTarget {
                             item_id,
-                            target_idx: (target_idx + 1).min(n - 1),
+                            target_idx: next_idx,
                         };
                         UiAction::None
                     }
@@ -517,6 +618,58 @@ impl UiState {
                         item_id,
                         role_idx: target_idx,
                     },
+                    _ => UiAction::None,
+                }
+            }
+            UiView::EquipItemTarget { item_id, mut target_idx } => {
+                // Authentic SDLPAL `uigame.c:2009-2012`: when `wLastUnequippedItem == 0`,
+                // any keypress exits `PAL_EquipItemMenu` back to `ItemGrid`.
+                if item_id == 0 {
+                    self.view = UiView::ItemGrid;
+                    return UiAction::None;
+                }
+                let n = state.party.len().max(1);
+                target_idx = target_idx.min(n - 1);
+                match key {
+                    UiKey::Cancel | UiKey::MenuToggle => {
+                        self.view = UiView::ItemGrid;
+                        UiAction::None
+                    }
+                    UiKey::Left | UiKey::Up => {
+                        // Authentic SDLPAL `uigame.c:2014-2021`: wrap around `0 -> max`.
+                        self.view = UiView::EquipItemTarget {
+                            item_id,
+                            target_idx: (target_idx + n - 1) % n,
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Right | UiKey::Down => {
+                        // Authentic SDLPAL `uigame.c:2022-2029`: wrap around `max -> 0`.
+                        self.view = UiView::EquipItemTarget {
+                            item_id,
+                            target_idx: (target_idx + 1) % n,
+                        };
+                        UiAction::None
+                    }
+                    UiKey::Confirm => {
+                        let Some(&slot) = self.catalog.item_equip_slot.get(&item_id) else {
+                            return UiAction::None;
+                        };
+                        let role_id = state
+                            .party
+                            .get(target_idx)
+                            .map(|p| p.role_id as usize)
+                            .unwrap_or(0);
+                        let mask = self.catalog.item_equip_mask.get(&item_id).copied().unwrap_or(0);
+                        if mask != 0 && (mask & (1 << role_id)) == 0 {
+                            return UiAction::None;
+                        }
+                        UiAction::EquipItem {
+                            item_id,
+                            role_idx: target_idx,
+                            slot: slot as usize,
+                        }
+                    }
                     _ => UiAction::None,
                 }
             }
@@ -537,9 +690,11 @@ impl UiState {
                 let page_jump = cols * 7;
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
-                        if self.opened_via_hotkey {
+                        if self.classic_strict || self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
+                        } else if state.party.len() > 1 {
+                            self.view = UiView::RoleSelect(RoleSelectTarget::Magic);
                         } else {
                             self.view = UiView::RootMenu;
                         }
@@ -559,14 +714,14 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Up => {
-                        if self.grid_cursor >= cols {
-                            self.grid_cursor -= cols;
-                        }
+                        // Authentic SDLPAL `magicmenu.c:111-112`: clamp `idx - cols` to `0`.
+                        self.grid_cursor = self.grid_cursor.saturating_sub(cols);
                         UiAction::None
                     }
                     UiKey::Down => {
-                        if self.grid_cursor + cols < count {
-                            self.grid_cursor += cols;
+                        // Authentic SDLPAL `magicmenu.c:113-114`: clamp `idx + cols` to `count - 1`.
+                        if count > 0 {
+                            self.grid_cursor = (self.grid_cursor + cols).min(count - 1);
                         }
                         UiAction::None
                     }
@@ -598,25 +753,29 @@ impl UiState {
                             let target_all = self.catalog.magic_target_all.get(&magic_id).copied().unwrap_or(false);
                             let mp_cost = self.catalog.magic_mp_cost.get(&magic_id).copied().unwrap_or(0);
                             if !target_all
-                                && state.party.len() > 1
                                 && state.roles[role_id].mp >= mp_cost
                             {
-                                // Default to lowest-HP% living party member (or active caster if all full HP).
-                                let default_target = state
-                                    .party
-                                    .iter()
-                                    .enumerate()
-                                    .filter_map(|(idx, pm)| {
-                                        let r = &state.roles[(pm.role_id as usize).min(5)];
-                                        if r.hp > 0 && r.hp < r.max_hp {
-                                            Some((idx, (r.hp as f64) / (r.max_hp.max(1) as f64)))
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                                    .map(|(idx, _)| idx)
-                                    .unwrap_or_else(|| self.active_role_idx.min(state.party.len() - 1));
+                                // In `classic_strict`, match SDLPAL `uigame.c:766` (slot 0).
+                                // In normal HD/Classic, default to lowest-HP% living party member.
+                                let default_target = if self.classic_strict {
+                                    0
+                                } else {
+                                    state
+                                        .party
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(idx, pm)| {
+                                            let r = &state.roles[(pm.role_id as usize).min(5)];
+                                            if r.hp > 0 && r.hp < r.max_hp {
+                                                Some((idx, (r.hp as f64) / (r.max_hp.max(1) as f64)))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                                        .map(|(idx, _)| idx)
+                                        .unwrap_or_else(|| self.active_role_idx.min(state.party.len() - 1))
+                                };
                                 self.view = UiView::FieldMagicTarget {
                                     caster_idx: self.active_role_idx,
                                     magic_id,
@@ -703,6 +862,8 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Cancel | UiKey::MenuToggle => {
+                        // Authentic SDLPAL `uigame.c:1031-1035`: cancelling SystemMenu returns
+                        // to RootMenu (does not `goto out;` straight to field).
                         if self.opened_via_hotkey {
                             self.opened_via_hotkey = false;
                             self.view = UiView::None;
@@ -940,7 +1101,10 @@ impl UiState {
                     UiKey::Cancel | UiKey::MenuToggle => {
                         self.view = match mode {
                             SaveSlotMode::LoadFromTitle => UiView::Title,
-                            _ => UiView::SystemSubmenu,
+                            // Authentic SDLPAL `uigame.c:582-612,1031`: returning from
+                            // `PAL_SaveSlotMenu()` inside `PAL_SystemMenu()` (even on cancel)
+                            // returns TRUE to `PAL_InGameMenu()` and closes straight to field.
+                            _ => UiView::None,
                         };
                         UiAction::None
                     }
@@ -1056,7 +1220,7 @@ impl UiState {
             }
             UiView::BattleHud(phase) => self.on_battle_key(key, phase, state, battle),
             UiView::BattleVictory => match key {
-                UiKey::Confirm | UiKey::Cancel => {
+                UiKey::Confirm | UiKey::Cancel | UiKey::MenuToggle => {
                     self.view = UiView::None;
                     UiAction::DialogAdvance
                 }
@@ -1092,13 +1256,10 @@ impl UiState {
             match self.root_cursor {
                 0 => {
                     self.status_from_battle = false;
-                    if state.party.len() > 1 {
-                        self.role_cursor = 0;
-                        self.view = UiView::RoleSelect(RoleSelectTarget::Status);
-                    } else {
-                        self.active_role_idx = 0;
-                        self.view = UiView::StatusFbp000;
-                    }
+                    // Authentic SDLPAL `uigame.c:1010` (`PAL_PlayerStatus`): open Status directly
+                    // on party leader; Left/Right cycles members.
+                    self.active_role_idx = 0;
+                    self.view = UiView::StatusFbp000;
                 }
                 1 => {
                     if state.party.len() > 1 {

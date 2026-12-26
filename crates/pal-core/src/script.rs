@@ -79,6 +79,11 @@ pub struct SayText {
     pub text: String,
     pub text_hant: String,
     pub msg_id: u32,
+    /// Per-character typewriter delay in ms derived from DOS `$NN` (`((nn * 10) / 7) * 8`,
+    /// SDLPAL `text.c:1534-1540`), parsed from YAML `typewriter_delay`.
+    pub typewriter_delay_ms: Option<u32>,
+    /// Auto-wait duration parsed from YAML `auto_wait` (DOS `~NN`).
+    pub auto_wait_ticks: Option<u32>,
 }
 
 /// One assembled script instruction.
@@ -472,12 +477,29 @@ impl Program {
                     .and_then(|arr| arr.first())
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32;
+                let typewriter_delay_ms = step
+                    .get("typewriter_delay")
+                    .and_then(Value::as_array)
+                    .and_then(|entries| {
+                        entries.iter().find_map(|entry| {
+                            let codes = entry.get("codes").and_then(Value::as_array)?;
+                            let nn = codes.first()?.get("value")?.as_u64()? as u32;
+                            if nn > 0 {
+                                Some(((nn * 10) / 7) * 8)
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                let auto_wait_ticks = step.get("auto_wait").and_then(Value::as_u64).map(|v| v as u32);
                 self.says.push(SayText {
                     speaker: s("speaker"),
                     speaker_hant: s("speaker_hant"),
                     text: s("text"),
                     text_hant: s("text_hant"),
                     msg_id,
+                    typewriter_delay_ms,
+                    auto_wait_ticks,
                 });
                 ins.text = (self.says.len() - 1) as u32;
             }
