@@ -348,3 +348,54 @@ fn issue75_camera_override_follows_party_walk_steps() {
         "camera must follow party onto the arena stage (framing Lin Yueru at y=88, not y=32)"
     );
 }
+
+/// #131: `quit_game` (`0x00A0`) at the end of the ending sequence must clear lingering ending FBP
+/// and fade state (preventing a deferred fade-in after `screen_fade_out`), emit `StopMusic` +
+/// `ReturnToTitle`, and never leave the player stuck in explore mode on the final credits card.
+#[test]
+fn issue131_quit_game_clears_fbp_and_returns_to_title() {
+    let mut h = NativeHost::new();
+    h.reset_new_game();
+    h.enter_scene(1, false);
+    h.game.prog.load_block("_t_ending_quit", &serde_json::json!([
+        {"op": "ending_animation"},
+        {"op": "fbp_scroll", "args": [40, 0, 16]},
+        {"op": "screen_backup"},
+        {"op": "screen_fade_out", "args": [4]},
+        {"op": "quit_game"}
+    ])).unwrap();
+
+    // 1. Run to completion WITHOUT pumping `ReturnToTitle` first so we verify `finish_foreground`
+    //    does NOT schedule a deferred fade-in over FBP 40.
+    assert!(h.game.run_script("_t_ending_quit", 1));
+    for _ in 0..200 {
+        h.game.tick(&pal_core::game::TickInput::IDLE);
+        if !h.game.is_busy() {
+            break;
+        }
+    }
+    assert!(!h.game.is_busy(), "ending quit script must finish without lingering deferred fade-in");
+    assert!(h.game.world.ending_triggered);
+    assert!(h.game.world.game_quit);
+    assert_eq!(h.game.world.view.active_fbp, -1, "quit_game must clear ending FBP");
+    assert_eq!(h.game.world.view.fade_alpha, 0.0, "quit_game must clear fade_alpha");
+    assert!(!h.game.world.view.screen_backed_up);
+    assert_eq!(h.game.world.view.backed_fbp, -1);
+    assert!(!h.game.vmc.need_fade_in);
+    let cmds = h.game.drain_cmds();
+    assert!(cmds.iter().any(|c| matches!(c, HostCmd::StopMusic)), "must emit StopMusic: {cmds:?}");
+    assert!(cmds.iter().any(|c| matches!(c, HostCmd::ReturnToTitle)), "must emit ReturnToTitle: {cmds:?}");
+
+    // 2. Also verify through NativeHost::pump() end-to-end.
+    h.reset_new_game();
+    h.enter_scene(1, false);
+    h.game.prog.load_block("_t_ending_quit_host", &serde_json::json!([
+        {"op": "ending_animation"},
+        {"op": "fbp_scroll", "args": [40, 0, 16]},
+        {"op": "screen_fade_out", "args": [4]},
+        {"op": "quit_game"}
+    ])).unwrap();
+    assert!(h.game.run_script("_t_ending_quit_host", 1));
+    assert!(h.settle(500));
+    assert!(h.returned_to_title, "host must receive ReturnToTitle after quit_game");
+}
