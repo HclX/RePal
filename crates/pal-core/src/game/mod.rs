@@ -92,6 +92,9 @@ pub enum BattleOutcome {
     Victory,
     Defeat,
     Flee,
+    /// Terminated by script (`0x0089` with operand `0`, SDLPAL `kBattleResultTerminated`):
+    /// exits battle immediately with no Victory rewards/recovery screen.
+    Terminated,
 }
 
 /// Answers to blocking [`HostCmd`]s.
@@ -145,6 +148,9 @@ pub struct VmContext {
     /// Deferred `(scene_id, map_id)` emitted when the foreground script finishes fading out,
     /// matching SDLPAL `script.c:1878` (`PAL_SetLoadFlags(kLoadScene)`).
     pub pending_load_scene: Option<(u16, u16)>,
+    /// Set by `0x008A` (`battle_set_auto_next`, SDLPAL `gpGlobals->fAutoBattle`) before `battle_start`,
+    /// consumed by `battle_begin()` and cleared when the battle ends or foreground aborts.
+    pub pending_auto_battle: bool,
     pub current_target_role: usize,
     pub target_item_all: bool,
     pub pending_item_triggered_event: u16,
@@ -1013,6 +1019,7 @@ impl Game {
         self.fg = None;
         self.vmc.pending_scene_enter = false;
         self.vmc.pending_load_scene = None;
+        self.vmc.pending_auto_battle = false;
         self.vmc.pending_item_triggered_event = 0;
         self.vmc.using_item = false;
         self.vmc.item_script_failed = false;

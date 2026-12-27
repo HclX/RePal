@@ -417,6 +417,10 @@ impl Game {
 
         let b = self.battle.as_mut().unwrap();
         b.collect_dead_enemy_rewards();
+        if self.check_script_battle_result() {
+            return;
+        }
+        let b = self.battle.as_mut().unwrap();
         let unhid_party = if b.party_hidden_turns > 0 {
             b.party_hidden_turns -= 1;
             b.party_hidden_turns == 0
@@ -447,8 +451,35 @@ impl Game {
         }
     }
 
+    /// Honour `0x0089` (`battle_set_result`) immediately after any battle script runs
+    /// (SDLPAL `battle.c:731, 758, 1790`).
+    fn check_script_battle_result(&mut self) -> bool {
+        let pending = self.battle.as_mut().and_then(|b| {
+            if b.script_result_pending {
+                b.script_result_pending = false;
+                b.outcome
+            } else {
+                None
+            }
+        });
+        let Some(outcome) = pending else { return false };
+        match outcome {
+            BattleOutcome::Victory => {
+                self.set_phase(Phase::Rewards);
+                self.sleep_ms(1152);
+            }
+            BattleOutcome::Terminated | BattleOutcome::Defeat | BattleOutcome::Flee => {
+                self.set_phase(Phase::Finish);
+            }
+        }
+        true
+    }
+
     /// One state-machine transition. Returns the outcome when the battle has fully finished.
     pub(super) fn battle_step(&mut self) -> Option<BattleOutcome> {
+        if self.check_script_battle_result() {
+            return None;
+        }
         let phase = self.battle.as_ref().unwrap().phase;
         match phase {
             Phase::RoundStart => {
@@ -526,7 +557,22 @@ impl Game {
                     let t = b.first_alive_enemy().unwrap_or(0);
                     b.actions.push((h, BattleCmd::Attack { target: t }));
                     self.set_phase(Phase::Command(h + 1));
-                } else if (hp <= 0 && has_puppet) || confused || b.auto_repeat || b.auto_next {
+                } else if (hp <= 0 && has_puppet) || confused {
+                    let t = b.first_alive_enemy().unwrap_or(0);
+                    b.actions.push((h, BattleCmd::Attack { target: t }));
+                    self.set_phase(Phase::Command(h + 1));
+                } else if b.scripted_auto_battle {
+                    // Authentic SDLPAL `gpGlobals->fAutoBattle` (`uibattle.c:839-875`):
+                    // pick the strongest affordable spell via `PAL_BattleUIPickAutoMagic(role, 9999)`,
+                    // falling back to Attack when none is available.
+                    let t = b.first_alive_enemy().unwrap_or(0);
+                    let cmd = match self.pick_auto_magic(role, 9999) {
+                        Some(magic) => BattleCmd::Magic { magic, target: t },
+                        None => BattleCmd::Attack { target: t },
+                    };
+                    self.battle.as_mut().unwrap().actions.push((h, cmd));
+                    self.set_phase(Phase::Command(h + 1));
+                } else if b.auto_repeat || b.auto_next {
                     let t = b.first_alive_enemy().unwrap_or(0);
                     b.actions.push((h, BattleCmd::Attack { target: t }));
                     self.set_phase(Phase::Command(h + 1));

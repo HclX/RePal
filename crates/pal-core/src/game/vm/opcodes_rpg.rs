@@ -1179,16 +1179,25 @@ impl Game {
                 Flow::Next
             }
             "battle_set_result" => {
+                // Authentic SDLPAL `0x0089` (`script.c:2559-2564`, `battle.h:31-40`):
+                // 0 = kBattleResultTerminated (end immediately, no Victory rewards/recovery),
+                // 1 = kBattleResultLost, 3 = kBattleResultWon, 0xFFFF = kBattleResultFleed.
+                // Keep legacy operand 2 mapped to Flee as well.
                 if let Some(b) = &mut self.battle {
                     b.outcome = Some(match a[0] {
                         1 => BattleOutcome::Defeat,
-                        2 => BattleOutcome::Flee,
-                        _ => BattleOutcome::Victory,
+                        2 | 0xFFFF => BattleOutcome::Flee,
+                        3 => BattleOutcome::Victory,
+                        _ => BattleOutcome::Terminated,
                     });
+                    b.script_result_pending = true;
                 }
                 Flow::Next
             }
             "battle_set_auto_next" => {
+                // Authentic SDLPAL `0x008A` (`script.c:2566-2571, 3334`): enable Auto-Battle
+                // (`gpGlobals->fAutoBattle`) for the upcoming battle (or current round if already in battle).
+                self.vmc.pending_auto_battle = true;
                 if let Some(b) = &mut self.battle {
                     b.auto_next = true;
                 }
