@@ -1363,7 +1363,23 @@ impl Game {
                 Flow::Wait(Wait::Dialogue)
             }
             "quit_game" => {
+                // Authentic SDLPAL `0x00A0` (`script.c:2990-2998`): ending credits terminate the
+                // session and never return control to explore mode. Clear any lingering ending
+                // FBP/backup/fade state so the trailing `screen_fade_out` cannot trigger a
+                // deferred fade-in over the credits card before returning to Title.
                 self.world.game_quit = true;
+                if !auto {
+                    self.world.view.active_fbp = -1;
+                    self.world.view.fade_alpha = 0.0;
+                    self.world.view.screen_backed_up = false;
+                    self.world.view.backed_fbp = -1;
+                    self.vmc.need_fade_in = false;
+                    self.vmc.ran_fade_in = false;
+                    self.vmc.pending_load_scene = None;
+                    self.vmc.pending_scene_enter = false;
+                    self.emit(HostCmd::StopMusic);
+                    self.emit(HostCmd::ReturnToTitle);
+                }
                 self.persist_auto_ip(fr);
                 Flow::End(false)
             }

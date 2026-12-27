@@ -3896,3 +3896,62 @@ fn issue78_headless_text_mode_uses_profile_paths_and_auto_archives_replays() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn text_mode_issue_131_ending_quit_returns_to_title() {
+    let assets = std::env::var("REPAL_ASSETS_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(assets_root);
+    if !assets.join("data/scenes.yaml").is_file() {
+        eprintln!("skip: assets not found at {}", assets.display());
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("repal_issue131_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let cfg = TextModeConfig {
+        assets_root: assets,
+        out_dir: tmp.join("out"),
+        saves_dir: Some(tmp.join("saves")),
+        replays_dir: Some(tmp.join("replays")),
+        new_game: true,
+        ..Default::default()
+    };
+    let mut host = HeadlessTextHost::from_config(&cfg).unwrap();
+    let mut engine = TextEngine::new(false, 0);
+    assert!(!host.runtime().is_in_title(), "new_game session starts out of title");
+    {
+        let g = host.runtime_mut().game.as_mut().unwrap();
+        g.abort_foreground();
+        g.prog
+            .load_block(
+                "_t_ending_quit_tm",
+                &serde_json::json!([
+                    {"op": "ending_animation"},
+                    {"op": "fbp_scroll", "args": [40, 0, 16]},
+                    {"op": "screen_fade_out", "args": [4]},
+                    {"op": "quit_game"}
+                ]),
+            )
+            .unwrap();
+        assert!(g.run_script("_t_ending_quit_tm", 1));
+    }
+    for _ in 0..200 {
+        host.runtime_mut().tick(pal_core::game::TickInput::IDLE);
+        host.service_host_cmds();
+        if host.runtime().is_in_title() {
+            break;
+        }
+    }
+    assert!(
+        host.runtime().is_in_title(),
+        "quit_game must transition headless text mode back to title instead of explore"
+    );
+    let look = engine.execute_sync(&mut host, "look", false);
+    assert_eq!(look.response["mode"], "title");
+    assert_eq!(host.runtime().game.as_ref().unwrap().world.view.active_fbp, -1);
+    assert_eq!(host.runtime().game.as_ref().unwrap().world.view.fade_alpha, 0.0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
