@@ -288,7 +288,12 @@ pub struct BattleCtx {
     pub active: bool,
     pub can_flee: bool,
     pub outcome: Option<BattleOutcome>,
+    /// True when `0x0089` (`battle_set_result`) requested immediate battle termination.
+    pub script_result_pending: bool,
     pub auto_next: bool,
+    /// Authentic SDLPAL `gpGlobals->fAutoBattle` set by `0x008A` before `battle_start`.
+    /// Runs the entire battle automatically (auto-magic/attack, 0 MP cost, non-cancellable).
+    pub scripted_auto_battle: bool,
     pub hidden_roles: Vec<i32>,
     /// Remaining rounds the party is hidden from enemy attacks (SDLPAL `battle_hide_role` / 隐蛊, #215).
     pub party_hidden_turns: i32,
@@ -361,7 +366,9 @@ impl Default for BattleCtx {
             active: false,
             can_flee: true,
             outcome: None,
+            script_result_pending: false,
             auto_next: false,
+            scripted_auto_battle: false,
             hidden_roles: Vec::new(),
             party_hidden_turns: 0,
             magic_cast_anim: 0,
@@ -536,7 +543,7 @@ impl BattleCtx {
 
     /// Whether auto-battle (围攻) is currently enabled.
     pub fn is_auto_repeat(&self) -> bool {
-        self.auto_repeat
+        self.auto_repeat || self.scripted_auto_battle
     }
 }
 
@@ -688,11 +695,13 @@ impl Game {
             .and_then(|b| b.get("screen_wave"))
             .and_then(|v| v.as_i64())
             .unwrap_or(0) as i32;
+        let scripted_auto_battle = std::mem::take(&mut self.vmc.pending_auto_battle);
         let mut ctx = BattleCtx {
             fbp_id: bf.as_ref().and_then(|b| b.get("fbp_id")).and_then(|v| v.as_i64()).unwrap_or(0) as i32,
             prev_screen_wave,
             active: true,
             can_flee,
+            scripted_auto_battle,
             ..Default::default()
         };
         if let Some(fe) = bf.as_ref().and_then(|b| b.get("elem_effect")).and_then(|v| v.as_array()) {
@@ -787,8 +796,12 @@ impl Game {
     }
 
     /// Cancel auto-battle (围攻) so the player regains manual control on the next prompt.
+    /// Scripted `fAutoBattle` (`0x008A`, e.g. Stone Elder) cannot be cancelled.
     pub fn battle_cancel_auto(&mut self) -> bool {
         if let Some(b) = &mut self.battle {
+            if b.scripted_auto_battle {
+                return false;
+            }
             if b.auto_repeat {
                 b.auto_repeat = false;
                 self.recorder

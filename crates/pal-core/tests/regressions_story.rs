@@ -399,3 +399,124 @@ fn issue131_quit_game_clears_fbp_and_returns_to_title() {
     assert!(h.settle(500));
     assert!(h.returned_to_title, "host must receive ReturnToTitle after quit_game");
 }
+
+/// #134: Authentic Stone Elder scripted battle (`scripts_05.yaml` `party_set_roles [5, 6, 5]` +
+/// `battle_set_auto_next` + `battle_start 37` + `s_9e00 -> s_9e29`):
+/// 1. `0x008A` enables `fAutoBattle` for the entire battle (auto-magic/attack, 0 MP cost,
+///    non-cancellable via `battle_cancel_auto`).
+/// 2. `0x0089` (`battle_set_result` with operand `0` = `kBattleResultTerminated`) ends the fight
+///    after Round 6 with NO victory screen/rewards and resumes the post-battle cutscene.
+#[test]
+fn issue134_stone_elder_auto_battle_and_script_termination() {
+    let mut h = NativeHost::new();
+    h.reset_new_game();
+    h.enter_scene(106, false);
+
+    // Record pre-battle MP for A-Nu (role 4) and Gai Luojiao (role 5).
+    let anu_mp_before = h.game.world.roles[4].mp;
+    let gai_mp_before = h.game.world.roles[5].mp;
+
+    // Panic if the scripted fAutoBattle ever prompts the player for input.
+    h.battle_chooser = Some(Box::new(|_g, hero| {
+        panic!("0x008A scripted fAutoBattle must NOT prompt player (prompted hero #{hero})");
+    }));
+
+    h.game.prog.load_block("_t_stone_elder", &serde_json::json!([
+        {"op": "party_set_roles", "args": [5, 6, 5]},
+        {"op": "battle_set_auto_next"},
+        {"op": "battlefield_set", "args": [20]},
+        {"op": "battle_start", "team_id": 37},
+        {"op": "party_set_roles", "args": [1]},
+        {"op": "battle_end_return"},
+        {"op": "end"}
+    ])).unwrap();
+
+    assert!(h.game.run_script("_t_stone_elder", 0));
+    let mut tried_cancel = false;
+    for _ in 0..20_000 {
+        h.tick(pal_core::game::TickInput::IDLE);
+        if !tried_cancel && h.game.battle.is_some() {
+            assert!(
+                !h.game.battle_cancel_auto(),
+                "0x008A scripted fAutoBattle must not be cancellable"
+            );
+            tried_cancel = true;
+        }
+        if !h.game.is_busy() {
+            break;
+        }
+    }
+    assert!(!h.game.is_busy(), "Stone Elder battle must terminate on Round 6 battle_set_result");
+    assert!(h.game.battle.is_none(), "battle context must be cleared after termination");
+    assert!(
+        h.victories.is_empty(),
+        "kBattleResultTerminated (0) must NOT show BattleVictory rewards: {:?}",
+        h.victories
+    );
+    assert_eq!(
+        h.game.world.party.iter().map(|m| m.role_id).collect::<Vec<_>>(),
+        vec![0],
+        "post-battle party_set_roles [1] must restore Li Xiaoyao"
+    );
+    assert_eq!(h.game.world.roles[4].mp, anu_mp_before, "scripted fAutoBattle must not consume A-Nu MP");
+    assert_eq!(h.game.world.roles[5].mp, gai_mp_before, "scripted fAutoBattle must not consume Gai Luojiao MP");
+    assert!(!h.game.vmc.pending_auto_battle, "pending_auto_battle must be consumed by battle_begin");
+}
+
+/// #134: Verify manual `battle_set_result(0)` skips Victory 50% recovery, and that `#1` Gai
+/// Luojiao's `Attack` / `Defend` commands execute cleanly when both `#0`/`#2` A-Nu slots are KO'd.
+#[test]
+fn issue134_gai_luojiao_attack_defend_and_terminated_no_recovery() {
+    let mut h = NativeHost::new();
+    h.reset_new_game();
+    h.enter_scene(106, false);
+
+    // KO A-Nu (role 4) after battle starts by reducing HP inside the battle chooser, and leave
+    // Gai Luojiao (role 5) hurt so we verify Terminated does NOT apply Victory 50% HP recovery.
+    let hurt_hp = 1234;
+    let prompt_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let prompt_count_cb = prompt_count.clone();
+    h.battle_chooser = Some(Box::new(move |_g, hero| {
+        assert_eq!(hero, 1, "KO'd A-Nu slots must be skipped, prompting only #1 Gai Luojiao");
+        let n = prompt_count_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if n == 1 {
+            pal_core::game::BattleCmd::Attack { target: 0 }
+        } else {
+            pal_core::game::BattleCmd::Defend
+        }
+    }));
+
+    // Custom pre-turn script: terminate on round 3 after verifying Gai Luojiao acts manually.
+    h.game.prog.load_block("_t_manual_term", &serde_json::json!([
+        {"op": "party_set_roles", "args": [5, 6, 5]},
+        {"op": "battle_start", "team_id": 37},
+        {"op": "end"}
+    ])).unwrap();
+    h.game.prog.load_block("_t_preturn_term", &serde_json::json!([
+        {"op": "pause_yield"},
+        {"op": "pause_yield"},
+        {"op": "battle_set_result"},
+        {"op": "end"}
+    ])).unwrap();
+
+    assert!(h.game.run_script("_t_manual_term", 0));
+    // Battle context exists immediately after `run_script` hits `Wait::Battle`, before Round 1 `PreTurn`.
+    let lbl = h.game.prog.label_id("_t_preturn_term").unwrap();
+    {
+        let e = &mut h.game.battle.as_mut().unwrap().enemies[0];
+        e.script_pre_turn = ScriptPos::new(lbl, 0);
+        e.magic_id = 0xFFFF;
+        e.magic_rate = 10;
+    }
+    h.game.world.roles[4].hp = 0;
+    h.game.world.roles[5].hp = hurt_hp;
+
+    assert!(h.settle(20_000), "manual battle must terminate on round 3 battle_set_result");
+    assert!(h.victories.is_empty(), "Terminated must not trigger BattleVictory");
+    assert_eq!(h.game.world.roles[5].hp, hurt_hp, "Terminated must not grant Victory 50% HP recovery");
+    assert_eq!(
+        prompt_count.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "Gai Luojiao must execute both Attack (round 1) and Defend (round 2) before round 3 terminates"
+    );
+}

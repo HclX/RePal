@@ -751,8 +751,15 @@ impl Game {
                 if silenced || self.world.roles[role].mp < m.cost_mp {
                     return None;
                 }
-                // Authentic SDLPAL (`fight.c:4187-4194`): deduct MP BEFORE running `script_use`.
-                self.world.roles[role].mp = (self.world.roles[role].mp - m.cost_mp).max(0);
+                // Authentic SDLPAL (`fight.c:4187-4194`): deduct MP BEFORE running `script_use`
+                // (skipped during scripted `fAutoBattle` from `0x008A`).
+                let free_auto = self
+                    .battle
+                    .as_ref()
+                    .is_some_and(|b| b.scripted_auto_battle);
+                if !free_auto {
+                    self.world.roles[role].mp = (self.world.roles[role].mp - m.cost_mp).max(0);
+                }
                 self.vmc.current_target_role = role;
                 self.vmc.item_script_failed = false;
                 if let Some(b) = self.battle.as_mut() {
