@@ -1084,6 +1084,30 @@ fn main() {
                 pal_headless::HeadlessApp::new(dir, opts.hd_mode)
             } else if let Some(pdir) = cli::resolve_cached_packs_dir(&assets_cache_dir) {
                 open_packs(&pdir, None)
+            } else if let Some((manifest_urls, expected_sha)) =
+                assets_bootstrap::resolve_pack_manifest_target(None)
+            {
+                let mut last_stage = String::new();
+                match assets_bootstrap::sync_packs_from_target(
+                    &assets_cache_dir,
+                    &manifest_urls,
+                    expected_sha.as_deref(),
+                    &mut |_pct, stage, detail| {
+                        if stage != last_stage || stage.starts_with("DOWNLOADING") {
+                            eprintln!("[repal] {stage} {detail}");
+                            last_stage = stage.to_string();
+                        }
+                    },
+                ) {
+                    Ok((pdir, _fetcher)) => open_packs(&pdir, None),
+                    Err(e) => {
+                        eprintln!(
+                            "[repal] failed to sync cached asset packs at {}: {e}",
+                            assets_cache_dir.join("packs").display()
+                        );
+                        std::process::exit(1);
+                    }
+                }
             } else {
                 eprintln!(
                     "[repal] no game assets found (checked local site/assets, assets, and cached packs at {}; pass --assets <DIR>, --packs-dir <DIR>, or run 'repal' once to download assets)",
@@ -1115,7 +1139,60 @@ fn main() {
                 }
             }
         }
-        LaunchMode::Text(mut tcfg) => {
+        LaunchMode::Text {
+            cfg: mut tcfg,
+            assets_cache_dir,
+            assets_url_arg,
+            can_auto_packs,
+        } => {
+            if can_auto_packs {
+                if let Some((manifest_urls, expected_sha)) =
+                    assets_bootstrap::resolve_pack_manifest_target(assets_url_arg.as_deref())
+                {
+                    let packs_dir = assets_cache_dir.join("packs");
+                    let already_matches = assets_bootstrap::cached_manifest_matches_sha(
+                        &packs_dir,
+                        expected_sha.as_deref(),
+                    );
+                    if !already_matches && packs_dir.join("pack-manifest.json").is_file() {
+                        eprintln!(
+                            "[repal] cached pack-manifest.json does not match embedded assets-lock.json; updating packs..."
+                        );
+                    }
+                    let mut last_stage = String::new();
+                    match assets_bootstrap::sync_packs_from_target(
+                        &assets_cache_dir,
+                        &manifest_urls,
+                        expected_sha.as_deref(),
+                        &mut |_pct, stage, detail| {
+                            if !already_matches
+                                && (stage != last_stage || stage.starts_with("DOWNLOADING"))
+                            {
+                                eprintln!("[repal] {stage} {detail}");
+                                last_stage = stage.to_string();
+                            }
+                        },
+                    ) {
+                        Ok((pdir, fetcher)) => {
+                            let missing = fetcher.missing_packs();
+                            if !missing.is_empty() {
+                                eprintln!(
+                                    "[repal] note: {} optional chapter pack(s) are not cached yet; run GUI mode (or Download All) to fetch them",
+                                    missing.len()
+                                );
+                            }
+                            tcfg.packs_dir = Some(pdir);
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "[repal] failed to sync asset packs at {}: {e}",
+                                packs_dir.display()
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
             install_termination_signal_handlers();
             tcfg.shutdown_check = Some(signal_exit_requested);
             let code = pal_headless::text_mode::run_text_mode(tcfg);

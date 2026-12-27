@@ -43,7 +43,12 @@ pub(crate) struct CliConfig {
 
 pub(crate) enum LaunchMode {
     Gui(CliConfig),
-    Text(TextModeConfig),
+    Text {
+        cfg: TextModeConfig,
+        assets_cache_dir: PathBuf,
+        assets_url_arg: Option<String>,
+        can_auto_packs: bool,
+    },
     ExportSrt {
         input: PathBuf,
         output: PathBuf,
@@ -84,10 +89,11 @@ fn attach_parent_console() {}
 pub(crate) use pal_runtime::profile::default_user_data_dir;
 
 /// Auto-detect desktop-cached `.rpk` packs at `<assets_cache_dir>/packs` when neither explicit
-/// `--packs-dir` nor loose assets are present.
+/// `--packs-dir` nor loose assets are present, ONLY if `pack-manifest.json` matches the
+/// compiled-in `assets-lock.json` SHA-256.
 pub(crate) fn resolve_cached_packs_dir(assets_cache_dir: &Path) -> Option<PathBuf> {
     let pdir = assets_cache_dir.join("packs");
-    pdir.join("pack-manifest.json").is_file().then_some(pdir)
+    crate::assets_bootstrap::cached_packs_match_embedded_lock(&pdir).then_some(pdir)
 }
 
 fn next_arg<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, CliExit> {
@@ -487,7 +493,9 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
     if want_text && !want_gui {
         let user_cfg = pal_runtime::profile::UserConfig::load(&config_path);
         let local_assets = try_resolve_local_assets(assets_arg.as_deref(), &assets_cache_dir);
-        let auto_packs = if packs_dir_arg.is_none() && assets_arg.is_none() && local_assets.is_none() {
+        let can_auto_packs =
+            packs_dir_arg.is_none() && assets_arg.is_none() && local_assets.is_none();
+        let auto_packs = if can_auto_packs {
             resolve_cached_packs_dir(&assets_cache_dir)
         } else {
             None
@@ -512,34 +520,39 @@ pub(crate) fn parse_cli_from(args: &[String]) -> Result<LaunchMode, CliExit> {
         let replays_dir = Some(profile.replays_dir(crate::updater::current_version()));
         let bug_reports_dir = Some(profile.bug_reports_dir());
         let lan_token_path = Some(profile.lan_token_path());
-        return Ok(LaunchMode::Text(TextModeConfig {
-            assets_root: resolved_assets,
-            packs_dir,
-            loose_overlay,
-            user_dir: Some(user_dir),
-            saves_dir: Some(saves_dir),
-            config_path: Some(config_path),
-            replays_dir,
-            bug_reports_dir,
-            lan_token_path,
-            json_mode,
-            hd_mode: hd_mode_override.unwrap_or(user_cfg.hd_mode),
-            lang: lang_override.unwrap_or(user_cfg.lang),
-            fog,
-            obs_mode,
-            minimap_mode,
-            new_game,
-            debug_mode,
-            save_path: initial_save,
-            scene_id: initial_scene,
-            listen_addr,
-            batch_cmds,
-            script_file,
-            record_file,
-            keep_going,
-            out_dir,
-            shutdown_check: None,
-        }));
+        return Ok(LaunchMode::Text {
+            cfg: TextModeConfig {
+                assets_root: resolved_assets,
+                packs_dir,
+                loose_overlay,
+                user_dir: Some(user_dir),
+                saves_dir: Some(saves_dir),
+                config_path: Some(config_path),
+                replays_dir,
+                bug_reports_dir,
+                lan_token_path,
+                json_mode,
+                hd_mode: hd_mode_override.unwrap_or(user_cfg.hd_mode),
+                lang: lang_override.unwrap_or(user_cfg.lang),
+                fog,
+                obs_mode,
+                minimap_mode,
+                new_game,
+                debug_mode,
+                save_path: initial_save,
+                scene_id: initial_scene,
+                listen_addr,
+                batch_cmds,
+                script_file,
+                record_file,
+                keep_going,
+                out_dir,
+                shutdown_check: None,
+            },
+            assets_cache_dir,
+            assets_url_arg,
+            can_auto_packs,
+        });
     }
 
     let text_stdio = want_gui
@@ -645,7 +658,7 @@ mod tests {
     fn cli_three_orthogonal_modes_and_listen_port_sync() {
         // Pure headless text
         match parse_cli_from(&argv(&["repal", "--text", "--json", "--new"])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert!(cfg.json_mode);
                 assert!(cfg.new_game);
             }
@@ -682,14 +695,14 @@ mod tests {
 
         // --obs fair / --fog / --obs debug (#224)
         match parse_cli_from(&argv(&["repal", "--text", "--obs", "fair"])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert_eq!(cfg.obs_mode, ObsMode::Fair);
                 assert!(cfg.fog);
             }
             _ => panic!("expected fair text mode"),
         }
         match parse_cli_from(&argv(&["repal", "--text", "--fog"])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert_eq!(cfg.obs_mode, ObsMode::Fair);
             }
             _ => panic!("expected --fog alias for fair mode"),
@@ -707,14 +720,14 @@ mod tests {
             _ => panic!("expected GUI mode"),
         }
         match parse_cli_from(&argv(&["repal", "--text", "--listen", "127.0.0.1:9999"])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert_ne!(cfg.out_dir, PathBuf::from("."));
                 assert!(cfg.out_dir.ends_with("agent_out"));
             }
             _ => panic!("expected headless listen mode"),
         }
         match parse_cli_from(&argv(&["repal", "--text", "--listen", "127.0.0.1:9999", "--out-dir", "/tmp/custom_out"])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert_eq!(cfg.out_dir, PathBuf::from("/tmp/custom_out"));
             }
             _ => panic!("expected explicit --out-dir override"),
@@ -792,13 +805,14 @@ mod tests {
     }
 
     #[test]
-    fn resolve_cached_packs_dir_requires_manifest() {
+    fn resolve_cached_packs_dir_requires_manifest_matching_embedded_lock() {
         let tmp = std::env::temp_dir().join(format!("repal_cli_packs_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("packs")).unwrap();
         assert_eq!(resolve_cached_packs_dir(&tmp), None);
+        // Stale / unverified manifest must NOT be auto-mounted.
         std::fs::write(tmp.join("packs/pack-manifest.json"), "{}").unwrap();
-        assert_eq!(resolve_cached_packs_dir(&tmp), Some(tmp.join("packs")));
+        assert_eq!(resolve_cached_packs_dir(&tmp), None);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -824,7 +838,7 @@ mod tests {
             "--user-dir",
             tmp.to_str().unwrap(),
         ])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert_eq!(cfg.user_dir.as_deref(), Some(tmp.as_path()));
                 assert_eq!(cfg.saves_dir.as_deref(), Some(custom_saves.as_path()));
                 assert_eq!(cfg.config_path, Some(tmp.join("config.json")));
@@ -852,7 +866,7 @@ mod tests {
             "--lang",
             "hans",
         ])) {
-            Ok(LaunchMode::Text(cfg)) => {
+            Ok(LaunchMode::Text { cfg, .. }) => {
                 assert!(cfg.hd_mode);
                 assert_eq!(cfg.lang, pal_core::Language::ZhHans);
                 assert_eq!(cfg.saves_dir, Some(tmp.join("saves")));
