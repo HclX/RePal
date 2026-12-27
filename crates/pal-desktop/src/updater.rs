@@ -652,8 +652,11 @@ fn perform_self_update(
     }
 
     // Copy updated assets-lock.json only AFTER the binary swap has succeeded (#166).
+    // Runtime reads the compiled-in embedded lock, so the sidecar file is informational only.
     if let Some(lock_src) = new_lock {
-        let _ = fs::copy(&lock_src, exe_dir.join("assets-lock.json"));
+        if let Err(e) = fs::copy(&lock_src, exe_dir.join("assets-lock.json")) {
+            eprintln!("[repal] warning: failed to update sidecar assets-lock.json: {e}");
+        }
     }
 
     let _ = fs::remove_dir_all(&tmp_dir);

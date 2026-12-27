@@ -30,16 +30,11 @@ pub struct AssetsLock {
 }
 
 impl AssetsLock {
+    /// Load the compiled-in legacy v1 `assets-lock.json`.
+    /// Intentionally ignores any sidecar file next to the executable so a stale
+    /// `assets-lock.json` left behind by an upgrade cannot downgrade the binary.
     pub fn load() -> Option<Self> {
-        let mut raw = EMBEDDED_LOCK.to_string();
-        if let Ok(exe) = env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                if let Ok(txt) = fs::read_to_string(dir.join("assets-lock.json")) {
-                    raw = txt;
-                }
-            }
-        }
-        let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let v: serde_json::Value = serde_json::from_str(EMBEDDED_LOCK).ok()?;
         Some(Self {
             version: v["version"].as_str()?.to_string(),
             repo: v["repo"].as_str()?.to_string(),
@@ -49,6 +44,103 @@ impl AssetsLock {
             size_bytes: v["size_bytes"].as_u64().unwrap_or(211_677_822),
         })
     }
+}
+
+/// Parse the compiled-in `assets-lock.json` for a v2 `repal-packs/1` manifest target.
+/// Intentionally ignores any sidecar `assets-lock.json` next to the executable so a stale
+/// file left behind by an upgrade can never pin a newer binary back to older packs.
+pub fn embedded_pack_manifest_target() -> Option<(Vec<String>, Option<String>)> {
+    pack_manifest_target_from_lock(EMBEDDED_LOCK)
+}
+
+fn pack_manifest_target_from_lock(raw: &str) -> Option<(Vec<String>, Option<String>)> {
+    match pal_runtime::rpk_manifest::AssetsLockKind::parse_json_str(raw) {
+        Ok(pal_runtime::rpk_manifest::AssetsLockKind::PackManifest {
+            manifest_urls,
+            manifest_sha256,
+            ..
+        }) if !manifest_urls.is_empty() => Some((
+            manifest_urls,
+            (!manifest_sha256.is_empty()).then_some(manifest_sha256),
+        )),
+        _ => None,
+    }
+}
+
+/// Resolve the pack manifest target from an explicit URL override (`--assets-url`,
+/// `REPAL_ASSETS_URL`, `PAL_ASSETS_URL`) or the compiled-in `EMBEDDED_LOCK`.
+pub fn resolve_pack_manifest_target(
+    assets_url_override: Option<&str>,
+) -> Option<(Vec<String>, Option<String>)> {
+    let custom_url = assets_url_override
+        .map(String::from)
+        .or_else(|| env::var("REPAL_ASSETS_URL").ok().filter(|s| !s.is_empty()))
+        .or_else(|| env::var("PAL_ASSETS_URL").ok().filter(|s| !s.is_empty()));
+    if let Some(u) = custom_url.as_deref().filter(|u| u.ends_with(".json")) {
+        Some((vec![u.to_string()], None))
+    } else {
+        embedded_pack_manifest_target()
+    }
+}
+
+/// Returns `true` when `<packs_dir>/pack-manifest.json` exists and matches `expected_sha`
+/// (or always `true` when `expected_sha` is `None`/empty).
+pub fn cached_manifest_matches_sha(packs_dir: &Path, expected_sha: Option<&str>) -> bool {
+    let man_path = packs_dir.join("pack-manifest.json");
+    if !man_path.is_file() {
+        return false;
+    }
+    let Some(expected) = expected_sha.filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    compute_sha256(&man_path)
+        .map(|actual| actual.eq_ignore_ascii_case(expected))
+        .unwrap_or(false)
+}
+
+/// Returns `true` when `<packs_dir>/pack-manifest.json` exists and matches the SHA-256
+/// pinned in the compiled-in `EMBEDDED_LOCK`.
+pub fn cached_packs_match_embedded_lock(packs_dir: &Path) -> bool {
+    let Some((_, expected_sha)) = embedded_pack_manifest_target() else {
+        return false;
+    };
+    cached_manifest_matches_sha(packs_dir, expected_sha.as_deref())
+}
+
+/// Synchronize `<cache_root>/packs` with `manifest_urls` + optional pinned `expected_sha`,
+/// run legacy/unreferenced pack GC, and ensure every `boot` pack is cached and verified.
+pub fn sync_packs_from_target(
+    cache_root: &Path,
+    manifest_urls: &[String],
+    expected_sha: Option<&str>,
+    on_progress: &mut dyn FnMut(f32, &str, String),
+) -> Result<(PathBuf, crate::pack_fetcher::PackFetcher), String> {
+    let packs_dir = cache_root.join("packs");
+    let primary_url = manifest_urls.first().cloned().unwrap_or_default();
+    on_progress(0.05, "LOADING PACK MANIFEST...", primary_url);
+    let fetcher = crate::pack_fetcher::PackFetcher::fetch_manifest_from_urls(
+        packs_dir.clone(),
+        manifest_urls,
+        expected_sha,
+    )?;
+    // Packs mode no longer needs the pre-pack extracted asset archive caches.
+    gc_legacy_loose_asset_caches(cache_root);
+    let boot_ids: Vec<String> = fetcher.manifest.boot.clone();
+    let total = boot_ids.len().max(1);
+    for (idx, pid) in boot_ids.iter().enumerate() {
+        let stage = if fetcher.is_pack_cached(pid) {
+            "VERIFYING BOOT PACK..."
+        } else {
+            "DOWNLOADING BOOT PACK..."
+        };
+        on_progress(
+            0.10 + 0.80 * (idx as f32 / total as f32),
+            stage,
+            format!("{pid}.rpk ({}/{})", idx + 1, total),
+        );
+        fetcher.ensure_pack(pid)?;
+    }
+    Ok((packs_dir, fetcher))
 }
 
 pub enum BootstrapMsg {
@@ -334,83 +426,35 @@ pub fn spawn_asset_download(
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         // Check if `--assets-url` / `REPAL_ASSETS_URL` points to a v2 `pack-manifest.json`,
-        // or if `assets-lock.json` is itself a v2 `repal-packs/1` manifest lock (#237).
-        let custom_url = assets_url_override
-            .clone()
-            .or_else(|| env::var("REPAL_ASSETS_URL").ok().filter(|s| !s.is_empty()))
-            .or_else(|| env::var("PAL_ASSETS_URL").ok().filter(|s| !s.is_empty()));
-
-        let pack_manifest_target: Option<(Vec<String>, Option<String>)> = if let Some(u) =
-            custom_url.as_deref().filter(|u| u.ends_with(".json"))
+        // or if the compiled-in `assets-lock.json` is itself a v2 `repal-packs/1` lock (#237).
+        if let Some((manifest_urls, expected_sha)) =
+            resolve_pack_manifest_target(assets_url_override.as_deref())
         {
-            Some((vec![u.to_string()], None))
-        } else {
-            let mut raw = EMBEDDED_LOCK.to_string();
-            if let Ok(exe) = env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    if let Ok(txt) = fs::read_to_string(dir.join("assets-lock.json")) {
-                        raw = txt;
-                    }
-                }
-            }
-            match pal_runtime::rpk_manifest::AssetsLockKind::parse_json_str(&raw) {
-                Ok(pal_runtime::rpk_manifest::AssetsLockKind::PackManifest {
-                    manifest_urls,
-                    manifest_sha256,
-                    ..
-                }) if !manifest_urls.is_empty() => Some((
-                    manifest_urls,
-                    (!manifest_sha256.is_empty()).then_some(manifest_sha256),
-                )),
-                _ => None,
-            }
-        };
-
-        if let Some((manifest_urls, expected_sha)) = pack_manifest_target {
-            let packs_dir = cache_root.join("packs");
-            let primary_url = manifest_urls.first().cloned().unwrap_or_default();
-            let _ = tx.send(BootstrapMsg::Progress {
-                pct: 0.05,
-                stage: "LOADING PACK MANIFEST...".to_string(),
-                detail: primary_url,
-            });
-            let fetcher = match crate::pack_fetcher::PackFetcher::fetch_manifest_from_urls(
-                packs_dir.clone(),
+            let res = sync_packs_from_target(
+                &cache_root,
                 &manifest_urls,
                 expected_sha.as_deref(),
-            ) {
-                Ok(f) => f,
+                &mut |pct, stage, detail| {
+                    let _ = tx.send(BootstrapMsg::Progress {
+                        pct,
+                        stage: stage.to_string(),
+                        detail,
+                    });
+                },
+            );
+            match res {
+                Ok((packs_dir, fetcher)) => {
+                    let _ = tx.send(BootstrapMsg::Progress {
+                        pct: 1.0,
+                        stage: "STARTING REPAL...".to_string(),
+                        detail: "MOUNTING ASSET PACKS".to_string(),
+                    });
+                    let _ = tx.send(BootstrapMsg::ReadyPacks { packs_dir, fetcher });
+                }
                 Err(e) => {
                     let _ = tx.send(BootstrapMsg::Error(e));
-                    return;
-                }
-            };
-            // Packs mode no longer needs the pre-pack extracted asset archive caches.
-            gc_legacy_loose_asset_caches(&cache_root);
-            let boot_ids: Vec<String> = fetcher.manifest.boot.clone();
-            let total = boot_ids.len().max(1);
-            for (idx, pid) in boot_ids.iter().enumerate() {
-                let stage = if fetcher.is_pack_cached(pid) {
-                    "VERIFYING BOOT PACK..."
-                } else {
-                    "DOWNLOADING BOOT PACK..."
-                };
-                let _ = tx.send(BootstrapMsg::Progress {
-                    pct: 0.10 + 0.80 * (idx as f32 / total as f32),
-                    stage: stage.to_string(),
-                    detail: format!("{pid}.rpk ({}/{})", idx + 1, total),
-                });
-                if let Err(e) = fetcher.ensure_pack(pid) {
-                    let _ = tx.send(BootstrapMsg::Error(e));
-                    return;
                 }
             }
-            let _ = tx.send(BootstrapMsg::Progress {
-                pct: 1.0,
-                stage: "STARTING REPAL...".to_string(),
-                detail: "MOUNTING ASSET PACKS".to_string(),
-            });
-            let _ = tx.send(BootstrapMsg::ReadyPacks { packs_dir, fetcher });
             return;
         }
 
@@ -544,6 +588,87 @@ mod tests {
         assert!(format_curl_auth_config("").is_none());
         assert!(format_curl_auth_config("bad\ntoken").is_none());
         assert!(format_curl_auth_config("bad\"token").is_none());
+    }
+
+    #[test]
+    fn embedded_lock_is_valid_and_rejects_stale_cached_manifest() {
+        let (urls, expected_sha) =
+            embedded_pack_manifest_target().expect("embedded assets-lock.json must parse");
+        assert!(!urls.is_empty());
+        let expected_sha = expected_sha.expect("embedded assets-lock.json must pin sha256");
+
+        let root = std::env::temp_dir().join(format!("repal_lock_chk_{}", std::process::id()));
+        let packs = root.join("packs");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&packs).unwrap();
+
+        // Missing manifest -> false.
+        assert!(!cached_packs_match_embedded_lock(&packs));
+        // Stale/mismatched manifest -> false.
+        fs::write(packs.join("pack-manifest.json"), r#"{"version":"stale"}"#).unwrap();
+        assert!(!cached_packs_match_embedded_lock(&packs));
+        // Exact SHA match -> true (case-insensitive check).
+        assert!(cached_manifest_matches_sha(
+            &packs,
+            Some(&compute_sha256(&packs.join("pack-manifest.json")).unwrap().to_uppercase())
+        ));
+        assert!(!cached_manifest_matches_sha(&packs, Some(&expected_sha)));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_packs_replaces_stale_cached_manifest_and_gcs_old_rpk() {
+        let root = std::env::temp_dir().join(format!("repal_lock_sync_{}", std::process::id()));
+        let src = root.join("src");
+        let cache = root.join("cache");
+        let packs = cache.join("packs");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&packs).unwrap();
+
+        // Seed stale packs-v10 cache.
+        fs::write(packs.join("pack-manifest.json"), r#"{"version":"packs-v10"}"#).unwrap();
+        fs::write(packs.join("old.deadbeef.rpk"), b"stale").unwrap();
+
+        // Publish new packs-v11 manifest + boot pack via file:// URL.
+        let boot_bytes = b"NEW_BOOT_V11_BYTES".to_vec();
+        let boot_sha = crate::updater::sha256_file_hex(&{
+            let p = src.join("boot.11111111.rpk");
+            fs::write(&p, &boot_bytes).unwrap();
+            p
+        })
+        .unwrap();
+        let manifest_str = serde_json::json!({
+            "format": "repal-packs/1",
+            "schema_version": 1,
+            "version": "packs-v11",
+            "boot": ["boot"],
+            "packs": {
+                "boot": {
+                    "file": "boot.11111111.rpk",
+                    "size": boot_bytes.len(),
+                    "sha256": boot_sha,
+                    "urls": ["boot.11111111.rpk"]
+                }
+            }
+        })
+        .to_string();
+        let man_path = src.join("pack-manifest.json");
+        fs::write(&man_path, &manifest_str).unwrap();
+        let man_sha = compute_sha256(&man_path).unwrap();
+
+        let url = format!("file://{}", man_path.display());
+        let (out_dir, fetcher) =
+            sync_packs_from_target(&cache, &[url], Some(&man_sha), &mut |_, _, _| {})
+                .expect("sync should replace stale manifest");
+        assert_eq!(out_dir, packs);
+        assert_eq!(fetcher.manifest.version, "packs-v11");
+        assert!(!packs.join("old.deadbeef.rpk").exists(), "stale rpk must be GC'd");
+        assert_eq!(fs::read(packs.join("boot.11111111.rpk")).unwrap(), boot_bytes);
+        assert!(cached_manifest_matches_sha(&packs, Some(&man_sha)));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 
