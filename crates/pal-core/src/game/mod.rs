@@ -443,11 +443,23 @@ impl Game {
                 grid.set_blocked(59, 127, 0, true);
             }
             // Scene #150/#161 (锁妖塔外·铁链桥一): NE snow-cliff edge leaking onto cloud void at (1184, 544..576) (#49),
-            // 2nd snow-cliff 1-tile chasm gap at (36, 66, 0) = (1152, 1056), and the 1-tile floating cloud-strip
-            // mouth between the two east chains at (40, 62, 0) = (1280, 992) leading to the cliff foot (1472, 896) (#99).
-            // Note: (21, 53, 1) = (688, 856) and both east chains remain open.
+            // 2nd snow-cliff 1-tile chasm gap at (36, 66, 0) = (1152, 1056), the 1-tile floating cloud-strip
+            // mouth between the two east chains at (40, 62, 0) = (1280, 992) leading to the cliff foot (1472, 896) (#99),
+            // and the 3-tile SW cliff-drop rim under the central short chain at (27, 73, 0), (26, 72, 1), (26, 72, 0)
+            // sealing 457 leaked central cloud-basin tiles (including (592, 1384) and (432, 1320)) while keeping
+            // the iron chain, NW snow terrace, and all 11 events (including exit ev#2792) walkable (#137).
+            // Note: (21, 53, 1) = (688, 856), (28, 73, 0) = (896, 1168), and both east chains remain open.
             137 => {
-                for (tx, ty, h) in [(37, 34, 0), (37, 35, 0), (37, 36, 0), (36, 66, 0), (40, 62, 0)] {
+                for (tx, ty, h) in [
+                    (37, 34, 0),
+                    (37, 35, 0),
+                    (37, 36, 0),
+                    (36, 66, 0),
+                    (40, 62, 0),
+                    (27, 73, 0),
+                    (26, 72, 1),
+                    (26, 72, 0),
+                ] {
                     grid.set_blocked(tx, ty, h, true);
                 }
             }

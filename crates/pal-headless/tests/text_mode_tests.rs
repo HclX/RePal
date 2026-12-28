@@ -3816,6 +3816,36 @@ fn text_mode_issue_97_nonvoid_map_wall_hole_patches() {
             reach.contains(&world_to_half_tile(1552, 896)),
             "small round platform via lower chain must remain reachable"
         );
+        // #137: seal 3-tile SW cliff-drop rim under the central short chain while keeping the chain
+        // (28,73,0)->(27,72,1)->(27,72,0)->(26,71,1) and the NW snow terrace walkable.
+        for (tx, ty, h) in [(27, 73, 0), (26, 72, 1), (26, 72, 0)] {
+            assert!(
+                grid.is_blocked(tx, ty, h),
+                "map_137 SW chain cliff-drop tile ({tx},{ty},{h}) must be blocked (#137)"
+            );
+        }
+        assert!(
+            !grid.is_blocked(28, 73, 0)
+                && !grid.is_blocked(27, 72, 1)
+                && !grid.is_blocked(27, 72, 0),
+            "short iron chain itself must remain walkable (#137)"
+        );
+        assert!(
+            reach.contains(&world_to_half_tile(896, 1168))
+                && reach.contains(&world_to_half_tile(864, 1152))
+                && reach.contains(&world_to_half_tile(672, 1184)),
+            "short iron chain and NW snow terrace must remain reachable (#137)"
+        );
+        assert!(
+            !reach.contains(&world_to_half_tile(592, 1384))
+                && !reach.contains(&world_to_half_tile(432, 1320)),
+            "central cloud-sea basin tiles (592,1384) and (432,1320) must be unreachable (#137)"
+        );
+        let reach_all = bfs_grid(grid, world_to_half_tile(1184, 992), &[]);
+        assert!(
+            reach_all.contains(&world_to_half_tile(1792, 928)),
+            "east exit ev#2792 -> #162 must remain reachable (#137)"
+        );
     }
 }
 
