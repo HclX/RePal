@@ -18,7 +18,7 @@ REPAL_VERIFY_DIR=test_data/replays cargo test --release -p pal-runtime --feature
 
 | File | Size | Segments | Ticks / Events | Story Coverage |
 | :--- | :---: | :---: | :---: | :--- |
-| `v0.6.19/01_ch1_yuhang_opening.repal.gz` | 3.5 KiB | 1 | 6,182 / 265 | Ch1: Yuhang Inn opening (`sc1`) |
+| `v0.6.19/01_ch1_yuhang_opening.repal.gz` | 2.4 KiB | 1 | 9,946 / 543 | Ch1: Yuhang Inn opening → Fairy Island Pier (`sc1 -> sc15`) |
 | `v0.6.19/02_ch1_fairy_island.repal.gz` | 14.6 KiB | 1 | 70,616 / 3,421 | Ch1: Fairy Island (`sc15`) |
 | `v0.6.19/03_ch2_suzhou_lin_manor.repal.gz` | 36.7 KiB | 2 | 342,115 / 8,124 | Ch2: Suzhou & Lin Manor (`sc22 -> sc38`) |
 | `v0.6.19/04_ch2_yinlong_cave.repal.gz` | 84.3 KiB | 3 | 1,066,291 / 14,392 | Ch2: Suzhou West & Hidden Dragon Cave (`sc39 -> sc41 -> sc47`) |
@@ -34,6 +34,6 @@ REPAL_VERIFY_DIR=test_data/replays cargo test --release -p pal-runtime --feature
 
 ## Verification Summary (`verify_repal` on `origin/main` `aa801bdc`)
 
-- **13/13** archives loaded and replayed cleanly (total **303,071** events; **1.43 MiB** compressed / **12.90 MiB** uncompressed).
+- **13/13** archives loaded and replayed cleanly (total **303,349** events; **1.43 MiB** compressed / **12.90 MiB** uncompressed).
 - **9/10** inter-segment boundaries matched bit-for-bit (`sceneId`, `(x, y)`, `cash`, `rng`).
 - **1 known drift**: `v0.6.19/05_ch3_baihe_tomb_guiyin.repal.gz` segment 01 → 02 (`got sc#73 (928,1072) cash=19961 rng=2670911811` vs `exp sc#69 (560,1848) cash=20111 rng=658066193`); segments 00 → 01 and 02 finish cleanly.
