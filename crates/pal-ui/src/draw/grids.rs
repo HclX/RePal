@@ -78,14 +78,12 @@ pub(super) fn draw_magic_grid_ex(
     let role = &state.roles[role_id];
     let role_name = ui.catalog.role_name(role.role_id).to_string();
     let classic_wor16 = s == 1 && fonts.has_wor16_bitmap();
+    let magics = UiState::ordered_role_magics(state, role_id);
+    let (cols, _rows, per_page) = UiState::magic_grid_layout(ui.lang.is_en());
 
     if classic_wor16 && !ui.lang.is_en() {
         // Authentic SDLPAL `PAL_MagicSelectionMenu` (`magicmenu.c:58,121-274,347-397`).
-        let mut magics: Vec<u16> = role.magics.iter().copied().filter(|&id| id != 0).collect();
-        magics.sort_unstable();
         draw_pal_box_with_shadow(fb, cache, 10, 42, 4, 16, 1, 0, 1, false);
-        let cols = 3usize;
-        let per_page = cols * 5;
         let page_start = (ui.grid_cursor / per_page) * per_page;
         for slot in 0..per_page {
             let idx = page_start + slot;
@@ -172,53 +170,69 @@ pub(super) fn draw_magic_grid_ex(
         return;
     }
 
-    // Top ornate brocade box (`PAL_MagicSelectionMenu`): 3 columns for CJK, 2 columns for English so long spell names never overlap
-    draw_pal_box(fb, cache, 2, 0, 6, 17, 1, s, hd);
-    let cols = if ui.lang.is_en() { 2usize } else { 3usize };
-    let per_page = cols * 6;
+    // Top ornate brocade box (`PAL_MagicSelectionMenu`): 3×5 for CJK (SDLPAL parity), 2×6 for English so long spell names never overlap
+    draw_pal_box(fb, cache, 2, 0, 5, 17, 1, s, hd);
     let col_w = if ui.lang.is_en() { 146 } else { 99 };
     let font_px = if ui.lang.is_en() { (9 * s) as u16 } else { (10 * s) as u16 };
     let num_dx = if ui.lang.is_en() { 120 } else { 74 };
+    let row_step = if ui.lang.is_en() { 17 } else { 19 };
     let page_start = (ui.grid_cursor / per_page) * per_page;
     for slot in 0..per_page {
         let idx = page_start + slot;
-        let Some(&magic_id) = role.magics.get(idx) else {
+        let Some(&magic_id) = magics.get(idx) else {
             break;
         };
         let col = (slot % cols) as i32;
         let row = (slot / cols) as i32;
         let cx = 14 + col * col_w;
-        let cy = 13 + row * 19;
+        let cy = 13 + row * row_step;
         let sel = idx == ui.grid_cursor;
         let mname = ui.catalog.magic_name(magic_id);
+        let cost = ui.catalog.magic_cost(magic_id);
+        let usable_here = if in_battle {
+            true
+        } else {
+            ui.catalog
+                .magic_usable_outside
+                .get(&magic_id)
+                .copied()
+                .unwrap_or(true)
+        };
+        let enabled = cost <= role.mp && usable_here;
+        let color = if sel {
+            Color::GOLD_HI
+        } else if enabled {
+            Color::PAPER_TEXT
+        } else {
+            Color::MUTED_TEXT
+        };
         fonts.draw_text_outlined(
             fb,
             cx * s,
             cy * s,
             &mname,
             font_px,
-            if sel { Color::GOLD_HI } else { Color::PAPER_TEXT },
+            color,
             Color::BLACK,
         );
-        let cost = ui.catalog.magic_cost(magic_id);
         draw_pal_number(fb, cache, cost as u32, 3, cx + num_dx, cy + 3, NumColor::Cyan, true, s, hd);
         ui.hit_rects.push(HitRect {
             x: cx - 2,
             y: cy - 2,
             w: col_w - 4,
-            h: 18,
+            h: row_step - 1,
             tag: HitTag::GridCell(idx),
         });
     }
 
-    let total_magic_pages = role.magics.len().max(1).div_ceil(per_page);
+    let total_magic_pages = magics.len().max(1).div_ceil(per_page);
     if total_magic_pages > 1 {
         let cur_page = (ui.grid_cursor / per_page) + 1;
         let pg_txt = format!("{cur_page}/{total_magic_pages}");
         fonts.draw_text_outlined(
             fb,
             286 * s,
-            130 * s,
+            113 * s,
             &pg_txt,
             (8 * s) as u16,
             Color::GOLD_HI,
@@ -226,8 +240,8 @@ pub(super) fn draw_magic_grid_ex(
         );
     }
 
-    // Selected spell borderless description + bottom single-line scroll box showing caster & MP / Cost
-    let selected_magic = role.magics.get(ui.grid_cursor).copied().unwrap_or(0);
+    // Selected spell borderless description + bottom single-line scroll box (field only; battle shows PLAYERINFOBOX)
+    let selected_magic = magics.get(ui.grid_cursor).copied().unwrap_or(0);
     if selected_magic > 0 {
         if let Some(desc) = ui.catalog.magic_descs.get(&selected_magic) {
             let clean = desc.replace('\r', "").replace('\n', if ui.lang.is_en() { " " } else { "" });
@@ -236,7 +250,7 @@ pub(super) fn draw_magic_grid_ex(
                 fonts.draw_text_outlined(
                     fb,
                     12 * s,
-                    143 * s,
+                    (if in_battle { 136 } else { 138 }) * s,
                     line,
                     (9 * s) as u16,
                     Color::PAPER_TEXT,
@@ -244,6 +258,9 @@ pub(super) fn draw_magic_grid_ex(
                 );
             }
         }
+    }
+    if in_battle {
+        return;
     }
     let mp_cost = if selected_magic > 0 { ui.catalog.magic_cost(selected_magic) } else { 0 };
     draw_pal_single_line_box(fb, cache, 10, 160, 17, s, hd);
@@ -333,9 +350,7 @@ pub(super) fn draw_item_grid_ex(
             Some(Color::BLACK),
         );
     } else {
-        let cols = if ui.lang.is_en() { 2usize } else { 3usize };
-        let rows_per_page = if !ui.lang.is_en() { 7usize } else { 6usize };
-        let per_page = cols * rows_per_page;
+        let (cols, _rows, per_page) = UiState::item_grid_layout(ui.lang.is_en());
         let col_w = if ui.lang.is_en() { 146 } else if classic_wor16 { 100 } else { 99 };
         let font_px = if classic_wor16 && !ui.lang.is_en() {
             16u16

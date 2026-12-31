@@ -105,11 +105,7 @@ impl UiState {
                         UiAction::None
                     }
                     1 => {
-                        let magics: Vec<u16> = state
-                            .roles
-                            .get(role_id)
-                            .map(|r| r.magics.iter().copied().filter(|&m| m > 0).collect())
-                            .unwrap_or_default();
+                        let magics = Self::ordered_role_magics(state, role_id);
                         let last_mid = self.battle_memory[role_id].last_magic_id;
                         self.grid_cursor = magics
                             .iter()
@@ -482,17 +478,8 @@ impl UiState {
                 }
             }
             BattleSubPhase::SelectMagic => {
-                let classic_3col = !self.lang.is_en();
-                let mut magics: Vec<u16> = state
-                    .roles
-                    .get(role_id)
-                    .map(|r| r.magics.iter().copied().filter(|&m| m > 0).collect())
-                    .unwrap_or_default();
-                if classic_3col {
-                    magics.sort_unstable();
-                }
-                let cols = if classic_3col { 3 } else { 2 };
-                let per_page = if classic_3col { 15 } else { 14 };
+                let magics = Self::ordered_role_magics(state, role_id);
+                let (cols, _rows, per_page) = Self::magic_grid_layout(self.lang.is_en());
                 let count = magics.len();
                 if count > 0 && self.grid_cursor >= count {
                     self.grid_cursor = count - 1;
@@ -733,8 +720,7 @@ impl UiState {
             }
             BattleSubPhase::SelectItem => {
                 let classic_grid = !self.lang.is_en();
-                let cols = if classic_grid { 3usize } else { 2usize };
-                let page_stride = if classic_grid { 21usize } else { 14usize };
+                let (cols, _rows, page_stride) = Self::item_grid_layout(self.lang.is_en());
                 let items = self.battle_usable_items(state);
                 let count = if classic_grid {
                     state.inventory.values().filter(|&&q| q > 0).count()

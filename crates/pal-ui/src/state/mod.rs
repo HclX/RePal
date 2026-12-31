@@ -871,6 +871,41 @@ impl UiState {
         }
     }
 
+    /// Authentic SDLPAL `PAL_MagicSelectionMenuInit` (`magicmenu.c:302-390`):
+    /// filter out empty (`0`) slots and sort ascending by magic object ID so draw,
+    /// keyboard navigation, pointer hit-testing, and cursor memory always agree (#141).
+    pub fn ordered_role_magics(state: &GameState, role_id: usize) -> Vec<u16> {
+        let mut magics: Vec<u16> = state
+            .roles
+            .get(role_id)
+            .map(|r| r.magics.iter().copied().filter(|&id| id != 0).collect())
+            .unwrap_or_default();
+        magics.sort_unstable();
+        magics
+    }
+
+    /// Single source of truth for magic grid dimensions `(cols, rows, per_page)` (#141).
+    /// - CJK (field & battle, HD & Classic): 3×5 = 15/page (SDLPAL `magicmenu.c`).
+    /// - English: 2×6 = 12/page (wider cells so long English spell names never clip).
+    pub(crate) fn magic_grid_layout(is_en: bool) -> (usize, usize, usize) {
+        if is_en {
+            (2, 6, 12)
+        } else {
+            (3, 5, 15)
+        }
+    }
+
+    /// Single source of truth for item grid dimensions `(cols, rows, per_page)`.
+    /// - CJK (field & battle, HD & Classic): 3×7 = 21/page (SDLPAL `itemmenu.c`).
+    /// - English: 2×6 = 12/page (wider cells so long English item names never clip).
+    pub(crate) fn item_grid_layout(is_en: bool) -> (usize, usize, usize) {
+        if is_en {
+            (2, 6, 12)
+        } else {
+            (3, 7, 21)
+        }
+    }
+
     fn restore_field_magic_cursor(&mut self, state: &GameState) {
         let role_id = state
             .party
@@ -879,8 +914,7 @@ impl UiState {
             .unwrap_or(0)
             .min(5);
         let remembered = self.field_magic_memory[role_id];
-        self.grid_cursor = state.roles[role_id]
-            .magics
+        self.grid_cursor = Self::ordered_role_magics(state, role_id)
             .iter()
             .position(|&mid| mid == remembered)
             .unwrap_or(0);

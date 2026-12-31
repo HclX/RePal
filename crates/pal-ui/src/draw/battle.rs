@@ -346,9 +346,9 @@ pub(super) fn draw_battle_hud(
             }
         }
         BattleSubPhase::SelectMagic => {
-            if s == 1 && fonts.has_wor16_bitmap() && !ui.lang.is_en() {
+            if !ui.lang.is_en() {
                 // Authentic SDLPAL battle magic picker shares `PAL_MagicSelectionMenu` (`magicmenu.c`)
-                // 3x5 brocade box, top-left MP box, and yellow WOR16 description.
+                // sorted 3×5 grid across both HD and Classic (#141).
                 super::grids::draw_magic_grid_ex(fb, cache, fonts, ui, state, s, hd, true, b.active_hero);
                 return;
             }
@@ -358,11 +358,8 @@ pub(super) fn draw_battle_hud(
                 .get(b.active_hero)
                 .map(|p| p.role_id as usize)
                 .unwrap_or(b.active_hero);
-            let magics: Vec<u16> = state
-                .roles
-                .get(role_id)
-                .map(|r| r.magics.iter().copied().filter(|&m| m > 0).collect())
-                .unwrap_or_default();
+            let magics = UiState::ordered_role_magics(state, role_id);
+            let (cols, _rows, per_page) = UiState::magic_grid_layout(true);
             if magics.is_empty() {
                 fonts.draw_text_centered(
                     fb,
@@ -374,11 +371,11 @@ pub(super) fn draw_battle_hud(
                     Some(Color::BLACK),
                 );
             } else {
-                let page_start = (ui.grid_cursor / 12) * 12;
-                for (slot, &mid) in magics.iter().skip(page_start).take(12).enumerate() {
+                let page_start = (ui.grid_cursor / per_page) * per_page;
+                for (slot, &mid) in magics.iter().skip(page_start).take(per_page).enumerate() {
                     let idx = page_start + slot;
-                    let col = (slot % 2) as i32;
-                    let row = (slot / 2) as i32;
+                    let col = (slot % cols) as i32;
+                    let row = (slot / cols) as i32;
                     let cx = 16 + col * 144;
                     let cy = 13 + row * 17;
                     let sel = ui.grid_cursor == idx;
@@ -454,11 +451,12 @@ pub(super) fn draw_battle_hud(
                     Some(Color::BLACK),
                 );
             } else {
-                let page_start = (ui.grid_cursor / 12) * 12;
-                for (slot, &(item_id, qty)) in items.iter().skip(page_start).take(12).enumerate() {
+                let (cols, _rows, per_page) = UiState::item_grid_layout(true);
+                let page_start = (ui.grid_cursor / per_page) * per_page;
+                for (slot, &(item_id, qty)) in items.iter().skip(page_start).take(per_page).enumerate() {
                     let idx = page_start + slot;
-                    let col = (slot % 2) as i32;
-                    let row = (slot / 2) as i32;
+                    let col = (slot % cols) as i32;
+                    let row = (slot / cols) as i32;
                     let cx = 16 + col * 144;
                     let cy = 13 + row * 17;
                     let sel = ui.grid_cursor == idx;

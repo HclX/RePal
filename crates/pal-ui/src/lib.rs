@@ -22,7 +22,7 @@ mod tests {
     use pal_render::cache::AssetCache;
     use pal_render::font::FontEngine;
     use pal_render::framebuffer::Framebuffer;
-    use pal_render::world::{BattleEnemyVisual, BattleVisuals};
+    use pal_render::world::{BattleEnemyVisual, BattleHeroVisual, BattleVisuals};
 
     #[test]
     fn test_cascading_menu_keyboard_and_cancel_close() {
@@ -1165,5 +1165,135 @@ mod tests {
         };
         assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
         assert_eq!(ui.view, UiView::ItemGrid);
+    }
+
+    #[test]
+    fn magic_menu_draw_and_input_share_sorted_order_and_layout_141() {
+        let mut state = GameState::new();
+        state.party = vec![pal_core::state::PartyMember {
+            role_id: 0,
+            x: 0,
+            y: 0,
+            dir: 0,
+            frame: 0,
+        }];
+        // Exact Issue #141 unsorted order plus a zero sentinel slot:
+        // raw: [296 气疗术, 0, 345 御剑术, 377 飞龙探云手, 307 冰心诀]
+        // sorted (SDLPAL magicmenu.c): [296, 307, 345, 377]
+        state.roles[0].mp = 100;
+        state.roles[0].max_mp = 100;
+        state.roles[0].magics = vec![296, 0, 345, 377, 307];
+
+        assert_eq!(UiState::ordered_role_magics(&state, 0), vec![296, 307, 345, 377]);
+
+        for lang in [pal_core::Language::ZhHans, pal_core::Language::ZhHant, pal_core::Language::En] {
+            for hd in [true, false] {
+                let mut ui = UiState::new();
+                ui.set_lang(lang);
+                ui.hd_mode = hd;
+                ui.catalog.magic_target_enemy.insert(296, false);
+                ui.catalog.magic_target_enemy.insert(307, false);
+                ui.catalog.magic_target_enemy.insert(345, true);
+                ui.catalog.magic_target_enemy.insert(377, true);
+                ui.catalog.magic_mp_cost.insert(296, 6);
+                ui.catalog.magic_mp_cost.insert(307, 7);
+                ui.catalog.magic_mp_cost.insert(345, 10);
+                ui.catalog.magic_mp_cost.insert(377, 9);
+
+                let mut battle = BattleVisuals {
+                    active: true,
+                    prompting: true,
+                    active_hero: 0,
+                    heroes: vec![BattleHeroVisual { role_id: 0, hp: 100, max_hp: 100, mp: 100, max_mp: 100, ..Default::default() }],
+                    enemies: vec![BattleEnemyVisual { slot: 0, alive: true, ..Default::default() }],
+                    ..Default::default()
+                };
+
+                // 1) Battle SelectMagic: idx=1 -> 307 (冰心诀), idx=2 -> 345 (御剑术)
+                ui.view = UiView::BattleHud(BattleSubPhase::SelectMagic);
+                ui.grid_cursor = 2;
+                let s = if hd { 4 } else { 1 };
+                let mut fb = Framebuffer::new((320 * s) as u32, (200 * s) as u32);
+                let mut cache = AssetCache::new(0);
+                let mut fonts = FontEngine::new();
+                draw_ui(&mut fb, &mut cache, &mut fonts, &mut ui, &state, Some(&battle), hd);
+                let grid_hits: Vec<HitRect> = ui
+                    .hit_rects
+                    .iter()
+                    .copied()
+                    .filter(|r| matches!(r.tag, HitTag::GridCell(_)))
+                    .collect();
+                assert_eq!(grid_hits.len(), 4, "lang={lang:?} hd={hd}");
+                // CJK uses 3 cols (slot 2 shares row with slot 0), EN uses 2 cols (slot 2 wraps to next row)
+                if lang.is_en() {
+                    assert!(grid_hits[2].y > grid_hits[0].y, "EN must wrap at 2 cols");
+                } else {
+                    assert_eq!(grid_hits[2].y, grid_hits[0].y, "CJK must use 3 cols in both HD and Classic");
+                }
+                assert_eq!(
+                    ui.on_key(UiKey::Confirm, &state, Some(&mut battle)),
+                    UiAction::BattleCastMagic { magic_id: 345, enemy_idx: 0 },
+                    "battle idx=2 must select 345 (sorted) lang={lang:?} hd={hd}"
+                );
+                // Re-opening SelectMagic must restore cursor to sorted index 2 (345)
+                ui.battle_cmd_cursor = 1;
+                ui.view = UiView::BattleHud(BattleSubPhase::CommandWheel);
+                assert_eq!(ui.on_key(UiKey::Confirm, &state, Some(&mut battle)), UiAction::None);
+                assert_eq!(ui.grid_cursor, 2, "battle last_magic_id=345 must restore to sorted idx 2");
+
+                // 2) Field MagicGrid: idx=2 -> 345 (御剑术) and remembers sorted idx 2
+                ui.active_role_idx = 0;
+                ui.view = UiView::MagicGrid;
+                ui.grid_cursor = 2;
+                draw_ui(&mut fb, &mut cache, &mut fonts, &mut ui, &state, None, hd);
+                assert_eq!(ui.on_key(UiKey::Confirm, &state, None), UiAction::None);
+                assert_eq!(
+                    ui.view,
+                    UiView::FieldMagicTarget {
+                        caster_idx: 0,
+                        magic_id: 345,
+                        target_idx: 0,
+                    },
+                    "field idx=2 must select 345 (sorted) lang={lang:?} hd={hd}"
+                );
+                ui.set_view(UiView::RoleSelect(RoleSelectTarget::Magic));
+                ui.role_cursor = 0;
+                ui.on_key(UiKey::Confirm, &state, None);
+                assert_eq!(ui.grid_cursor, 2, "field magic memory=345 must restore to sorted idx 2");
+            }
+        }
+
+        // 3) Paging consistency: CJK magic uses 3×5 = 15/page, EN uses 2×6 = 12/page; EN item uses 2×6 = 12/page
+        state.roles[0].magics = (1..=30).collect();
+        let mut ui = UiState::new();
+        ui.set_lang(pal_core::Language::ZhHans);
+        ui.view = UiView::MagicGrid;
+        ui.grid_cursor = 0;
+        ui.on_key(UiKey::PageDown, &state, None);
+        assert_eq!(ui.grid_cursor, 15);
+        ui.set_lang(pal_core::Language::En);
+        ui.grid_cursor = 0;
+        ui.on_key(UiKey::PageDown, &state, None);
+        assert_eq!(ui.grid_cursor, 12);
+        let mut battle = BattleVisuals {
+            active: true,
+            prompting: true,
+            active_hero: 0,
+            heroes: vec![BattleHeroVisual { role_id: 0, hp: 100, max_hp: 100, mp: 100, max_mp: 100, ..Default::default() }],
+            enemies: vec![BattleEnemyVisual { slot: 0, alive: true, ..Default::default() }],
+            ..Default::default()
+        };
+        ui.view = UiView::BattleHud(BattleSubPhase::SelectMagic);
+        ui.grid_cursor = 0;
+        ui.on_key(UiKey::PageDown, &state, Some(&mut battle));
+        assert_eq!(ui.grid_cursor, 12);
+        for iid in 1..=20u16 {
+            state.inventory.insert(iid, 1);
+            ui.catalog.item_usable.insert(iid, true);
+        }
+        ui.view = UiView::BattleHud(BattleSubPhase::SelectItem);
+        ui.grid_cursor = 0;
+        ui.on_key(UiKey::PageDown, &state, Some(&mut battle));
+        assert_eq!(ui.grid_cursor, 12);
     }
 }

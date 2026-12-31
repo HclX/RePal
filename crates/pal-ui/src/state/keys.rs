@@ -458,8 +458,7 @@ impl UiState {
                 } else if self.grid_cursor >= count {
                     self.grid_cursor = count - 1;
                 }
-                let cols = if self.lang.is_en() { 2 } else { 3 };
-                let page_jump = cols * 7; // Authentic SDLPAL 7-row PgUp/PgDn paging (#274)
+                let (cols, _rows, page_jump) = Self::item_grid_layout(self.lang.is_en()); // SDLPAL itemmenu.c layout
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
                         // Authentic SDLPAL `itemmenu.c:30` (`iCurInvMenuItem`): persist last hovered item.
@@ -680,14 +679,14 @@ impl UiState {
                     .map(|p| p.role_id as usize)
                     .unwrap_or(0)
                     .min(5);
-                let count = state.roles[role_id].magics.len();
+                let magics = Self::ordered_role_magics(state, role_id);
+                let count = magics.len();
                 if count == 0 {
                     self.grid_cursor = 0;
                 } else if self.grid_cursor >= count {
                     self.grid_cursor = count - 1;
                 }
-                let cols = if self.lang.is_en() { 2 } else { 3 };
-                let page_jump = cols * 7;
+                let (cols, _rows, page_jump) = Self::magic_grid_layout(self.lang.is_en());
                 match key {
                     UiKey::Cancel | UiKey::MenuToggle => {
                         if self.classic_strict || self.opened_via_hotkey {
@@ -748,7 +747,7 @@ impl UiState {
                         UiAction::None
                     }
                     UiKey::Confirm => {
-                        if let Some(&magic_id) = state.roles[role_id].magics.get(self.grid_cursor) {
+                        if let Some(&magic_id) = magics.get(self.grid_cursor) {
                             self.field_magic_memory[role_id] = magic_id;
                             let target_all = self.catalog.magic_target_all.get(&magic_id).copied().unwrap_or(false);
                             let mp_cost = self.catalog.magic_mp_cost.get(&magic_id).copied().unwrap_or(0);
