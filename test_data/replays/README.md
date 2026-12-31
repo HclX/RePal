@@ -1,46 +1,39 @@
 # RePal Autonomous Playtest Replay Corpus (`test_data/replays/`)
 
-Self-contained segmented `.repal.gz` (`.tar.gz`) replay archives recorded during autonomous AI playthroughs of RePal (Chapters 1–2), organized in versioned subdirectories (`v0.3.11/`, `v0.3.8/`) matching the engine release that produced them.
+Self-contained segmented `.repal.gz` (`.tar.gz`) replay archives recorded during an autonomous `--obs fair` full-game playthrough of RePal on `v0.6.19` (`engine_version: "0.5.0"`, `tainted_by_debug: false`), covering Yuhang Inn through the Nanzhao finale.
 
 Each `.repal.gz` contains `manifest.json` (carrying `engine_version`, `tainted_by_debug`, and `debug_mode`) + standalone per-segment `save.json`, `events.json`, and optional `annotations.json` (AI thought commentary subtitles exportable via `repal --replay-export-srt`). Archives are directly playable in `repal` (drag & drop or `F8`), Web Replay Theater, and verifiable headlessly via the unified `pal_runtime::replay_player::ReplayPlayer`:
 
 ```bash
-# Verify a specific version directory:
-REPAL_VERIFY_DIR=test_data/replays/v0.3.11 cargo test --offline -j 1 -p pal-runtime --features disk --test verify_repal -- --nocapture
+# Verify the v0.6.19 replay corpus:
+REPAL_VERIFY_DIR=test_data/replays/v0.6.19 cargo test --release -p pal-runtime --features disk --test verify_repal -- --nocapture
 
 # Or recursively verify all version directories:
-REPAL_VERIFY_DIR=test_data/replays cargo test --offline -j 1 -p pal-runtime --features disk --test verify_repal -- --nocapture
+REPAL_VERIFY_DIR=test_data/replays cargo test --release -p pal-runtime --features disk --test verify_repal -- --nocapture
 ```
 
 ## Replay Index
 
-> **Engine version note (`v0.4.0`)**: RePal `v0.4.0` (`#255`) replaced the simplified combat math with verbatim SDLPAL `PAL_CLASSIC` `fight.c` formulas, interleaved dexterity turn order, and `PAL_PlayerLevelUp` stat growth. Legacy `v0.3.11/` and `v0.3.8/` replays remain playable for archival reference, and both Desktop and Web Replay Theater display an engine-version mismatch warning (`[VER]`) when playing older-version archives on `v0.4.0+`.
+### `v0.6.19/` (`engine_version: "0.5.0"`, `--obs fair`, `tainted_by_debug: false`)
 
-### `v0.3.11/` (`engine_version: "0.3.11"`, legacy pre-`v0.4.0` battle rules)
-
-| File | Size | Segments | Ticks / Events | Story Coverage & Highlights |
+| File | Size | Segments | Ticks / Events | Story Coverage |
 | :--- | :---: | :---: | :---: | :--- |
-| `v0.3.11/01_ch1_zero_shot_fair_blind.repal.gz` | 5.1 KiB | 1 | 32,790 / 1,286 | **Continuous Zero-Screenshot `--obs fair` Ch1 Full Clear** (`tainted_by_debug: false`, 0 saves/loads, 0 deaths): New Game → Yuhang Inn → Drunken Daoist → Market & Dock → Aunt Li faints → Miao Leader (`破天锤 #279`) → Fairy Island 4 encounters (`magic 296 0`) → Lotus Pond Maze (6/6 Asura statues + glowing slab `#263`) → Spirit Pool & Water Moon Palace wedding (`紫金丹 #273`) → Return & cure Aunt Li → Nighttime Scene `#1` `(1312, 272)` |
-| `v0.3.11/02_ch2_think_fair_blind.repal.gz` | 14 KiB | 1 | 42,351 / 1,265 | **Continuous Zero-Screenshot `--obs fair` + 53 AI Thought Subtitles (`think` / `annotations.json`)** (`debug_mode: false`, `tainted_by_debug: false`, 0 shots/loads): Night escape secret passage → Ten-Mile Slope (`御剑术`) → Rescue Zhao Ling'er → Fairy Island Granny's burial → Black Miao Leader boss (`金刚咒` + `蜂巢` + `御剑术`) → Auntie Li farewell (`飞龙探云手` / `冰心诀`) → Sail to Suzhou → Defeat & rescue Lin Yueru (`还魂咒`) → Suzhou Weapon Shop & Inn (`sc#25 (896, 784)`, exact RNG `565769698`) |
+| `v0.6.19/01_ch1_yuhang_opening.repal.gz` | 3.5 KiB | 1 | 6,182 / 265 | Ch1: Yuhang Inn opening (`sc1`) |
+| `v0.6.19/02_ch1_fairy_island.repal.gz` | 14.6 KiB | 1 | 70,616 / 3,421 | Ch1: Fairy Island (`sc15`) |
+| `v0.6.19/03_ch2_suzhou_lin_manor.repal.gz` | 36.7 KiB | 2 | 342,115 / 8,124 | Ch2: Suzhou & Lin Manor (`sc22 -> sc38`) |
+| `v0.6.19/04_ch2_yinlong_cave.repal.gz` | 84.3 KiB | 3 | 1,066,291 / 14,392 | Ch2: Suzhou West & Hidden Dragon Cave (`sc39 -> sc41 -> sc47`) |
+| `v0.6.19/05_ch3_baihe_tomb_guiyin.repal.gz` | 265.0 KiB | 3 | 1,511,464 / 74,847 | Ch3: Baihe, General's Tomb & Guiyin (`sc49 -> sc53 -> sc69`) |
+| `v0.6.19/06_ch4_yangzhou_toad_cave.repal.gz` | 157.6 KiB | 3 | 403,998 / 35,986 | Ch4: Yangzhou, Well & Toad Cave (`sc80 -> sc92 -> sc109`) |
+| `v0.6.19/07_ch5_capital_manor.repal.gz` | 140.9 KiB | 2 | 139,086 / 35,734 | Ch5: Capital & Minister Manor (`sc112 -> sc118`) |
+| `v0.6.19/08_ch5_shushan_demon_tower.repal.gz` | 110.5 KiB | 2 | 505,723 / 17,931 | Ch5: Shushan & Demon Lock Tower (`sc155 -> sc152`) |
+| `v0.6.19/09_ch6_shenggu_house.repal.gz` | 41.0 KiB | 1 | 45,560 / 1,442 | Ch6: Shenggu House (`sc174`) |
+| `v0.6.19/10_ch6_past_waterway.repal.gz` | 78.1 KiB | 1 | 1,314,027 / 10,778 | Ch6: Ten Years Ago Waterway (`sc231`) |
+| `v0.6.19/11_ch7_nanzhao_undersea_1.repal.gz` | 168.4 KiB | 1 | 2,224,737 / 34,558 | Ch7: Nanzhao Undersea Passage (`sc291`) |
+| `v0.6.19/12_ch7_nanzhao_undersea_2.repal.gz` | 245.1 KiB | 1 | 4,261,785 / 54,607 | Ch7: Nanzhao Undersea Hub (`sc293`) |
+| `v0.6.19/13_ch7_nanzhao_finale.repal.gz` | 122.4 KiB | 2 | 839,813 / 10,986 | Ch7: Nanzhao Finale & Ending (`sc288 -> sc278`) |
 
-### `v0.3.8/` (`engine_version: "0.1.0"`, legacy pre-v0.3.11 corpus)
+## Verification Summary (`verify_repal` on `origin/main` `aa801bdc`)
 
-| File | Size | Segments | Ticks / Events | Story Coverage & Highlights |
-| :--- | :---: | :---: | :---: | :--- |
-| `v0.3.8/01_ch1_yuhang_opening.repal.gz` | 3.6 KiB | 4 | 3,890 / 143 | New Game → Yuhang Inn → Miao guests → Drunken Taoist (`桂花酒`) → Yuhang Town & Market (3/3 exact boundary parity) |
-| `v0.3.8/02_ch1_fairy_island_to_miao_guards.repal.gz` | 19 KiB | 22 | 27,757 / 585 | Auntie Li collapses → Fairy Island → Asura Statues Maze → Water Moon Palace wedding → Secret Passage → Ten-Mile Slope (`御剑术`) → Miao Guards Boss |
-| `v0.3.8/03_ch1_miao_guards_win_to_miao_leader.repal.gz` | 27 KiB | 10 | 11,159 / 230 | Mountain God Temple → Miao Guards Boss WIN → Fairy Island return → Water Moon Palace Massacre → Black Miao Leader Boss |
-| `v0.3.8/04_ch1_miao_leader_retry_verify.repal.gz` | 16 KiB | 3 | 4,714 / 106 | Live verification of pre-boss autosave retry prompt (`是否要回到战前重新挑战？`) |
-| `v0.3.8/05_ch1_miao_leader_win_to_suzhou_boat.repal.gz` | 31 KiB | 6 | 8,362 / 251 | Gear upgrade → Black Miao Leader Boss WIN (with `观音咒`) → Auntie Li farewell (`手卷` → `飞龙探云手`) → Boss Fang sailboat |
-| `v0.3.8/06_ch2_suzhou_full_to_hidden_dragon_cave.repal.gz` | 73 KiB | 12 | 21,917 / 561 | **Full Chapter 2 (Suzhou)**: Suzhou Docks → Lin Yueru Boss #1 → Two Thugs → Gambling Den Boss (7 HP clutch) → Martial Arts Tournament (`比武招亲`) → Lin Family Manor Snake Demon → Lin Yueru joins → Road to Hidden Dragon Cave (`隐龙窟`, Scene #42) |
-
-## Engine Bugs Uncovered & Fixed via This Corpus
-
-1. **Battle ally-targeted healing (`观音咒 #297` healed 0 HP)**: `pal-core/src/game/vm.rs` `item_or_leader_role()` now checks `self.vmc.using_item || self.battle_active()` and emits green floating `+N` heal numbers in battle.
-2. **Scripted boss defeat soft-lock & infinite death loop (`s_9c9b` / `load_last_save`)**: Captures clean pre-event snapshot before event scripts start, prompts pre-battle retry on `load_last_save`, and handles `ReturnToTitle` / `DefeatRetryChoice` cleanly in Text Mode.
-3. **Chapter 1 → Chapter 2 Suzhou Boat soft-lock (`ev#126` → `ev#127`)**: `explore.rs` now suppresses only `finished_event` on non-scene-change foreground end and immediately runs `check_proximity_triggers()`.
-4. **Fallen party members stayed at `0 HP` after battle victory**: `battle.rs` `Phase::Finish` revives `hp <= 0` heroes to `1 HP` upon `BattleOutcome::Victory` (SDLPAL `PAL_BattleWon` parity).
-5. **Desktop replay auto-paused on in-game dialogue**: `pal-desktop` now pauses playback only when the exclusive Replay Menu (`replay_menu_open()`) is open, not for in-game `Dialog` / `BattleHud`.
-6. **Mid-walk segment splits causing replay drift**: `pal-core` now splits automatic segments only when the overworld is truly at rest (`auto_walk.is_empty() && move_cd == 0 && npc_walks.is_empty() && held_dir < 0`).
-7. **Pure-text `--obs fair` zero-screenshot playability (`#234`)**: Observable-effects `use`, field `magic`, real MGO `bbox ∩ viewport`, and GOP-pixel void/occlusion staggered minimap verified end-to-end by `v0.3.11/01_ch1_zero_shot_fair_blind.repal.gz`.
-8. **Pure player-input Text Mode recording (`#235` / `4be8c685`)**: `goto` and `talk <ev_id>` now dispatch standard player `TickInput::click` events instead of calling `plan_walk_portal_aware` / mutating `lead.dir` out-of-band, keeping `.repal.gz` recordings 100% pure player inputs and zero-drift across all replay consumers.
+- **13/13** archives loaded and replayed cleanly (total **303,071** events; **1.43 MiB** compressed / **12.90 MiB** uncompressed).
+- **9/10** inter-segment boundaries matched bit-for-bit (`sceneId`, `(x, y)`, `cash`, `rng`).
+- **1 known drift**: `v0.6.19/05_ch3_baihe_tomb_guiyin.repal.gz` segment 01 → 02 (`got sc#73 (928,1072) cash=19961 rng=2670911811` vs `exp sc#69 (560,1848) cash=20111 rng=658066193`); segments 00 → 01 and 02 finish cleanly.

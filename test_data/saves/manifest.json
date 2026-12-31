@@ -12,6 +12,15 @@
     },
     {
       "index": 1,
+      "file": "ch1_yuhang_xianlingdao/sc04_village_lv1.json",
+      "scene_id": 4,
+      "level": 1,
+      "label_hans": "盛渔村 Lv.1",
+      "label_hant": "盛漁村 Lv.1",
+      "label_en": "Yuhang Village Lv.1"
+    },
+    {
+      "index": 2,
       "file": "ch1_yuhang_xianlingdao/sc05_dock_lv1.json",
       "scene_id": 5,
       "level": 1,
@@ -20,26 +29,17 @@
       "label_en": "Yuhang Dock Lv.1"
     },
     {
-      "index": 2,
-      "file": "ch1_yuhang_xianlingdao/sc15_fairy_island_lv1.json",
+      "index": 3,
+      "file": "ch1_yuhang_xianlingdao/sc15_fairy_pier_lv1.json",
       "scene_id": 15,
       "level": 1,
       "label_hans": "仙灵岛渡口 Lv.1",
       "label_hant": "仙靈島渡口 Lv.1",
-      "label_en": "Fairy Island Lv.1"
-    },
-    {
-      "index": 3,
-      "file": "ch1_yuhang_xianlingdao/sc16_fairy_path_lv1.json",
-      "scene_id": 16,
-      "level": 1,
-      "label_hans": "仙灵岛山道 Lv.1",
-      "label_hant": "仙靈島山道 Lv.1",
-      "label_en": "Fairy Path Lv.1"
+      "label_en": "Fairy Island Pier Lv.1"
     },
     {
       "index": 4,
-      "file": "ch1_yuhang_xianlingdao/sc17_fairy_lotus_maze_lv1.json",
+      "file": "ch1_yuhang_xianlingdao/sc17_fairy_lotus_lv1.json",
       "scene_id": 17,
       "level": 1,
       "label_hans": "荷花池迷阵 Lv.1",
@@ -48,52 +48,70 @@
     },
     {
       "index": 5,
-      "file": "ch1_yuhang_xianlingdao/sc18_fairy_water_path_lv1.json",
-      "scene_id": 18,
-      "level": 1,
-      "label_hans": "洞天水路 Lv.1",
-      "label_hant": "洞天水路 Lv.1",
-      "label_en": "Water Path Lv.1"
-    },
-    {
-      "index": 6,
-      "file": "ch1_yuhang_xianlingdao/sc14_fairy_spirit_pool_lv1.json",
-      "scene_id": 14,
-      "level": 1,
-      "label_hans": "仙灵岛灵池 Lv.1",
-      "label_hant": "仙靈島靈池 Lv.1",
-      "label_en": "Spirit Pool Lv.1"
-    },
-    {
-      "index": 7,
-      "file": "ch1_yuhang_xianlingdao/sc19_fairy_palace_outside_lv1.json",
-      "scene_id": 19,
-      "level": 1,
-      "label_hans": "水月宫外 Lv.1",
-      "label_hant": "水月宮外 Lv.1",
-      "label_en": "Palace Gate Lv.1"
-    },
-    {
-      "index": 8,
-      "file": "ch1_yuhang_xianlingdao/sc20_fairy_palace_hall_lv1.json",
+      "file": "ch1_yuhang_xianlingdao/sc20_shuiyue_hall_lv1.json",
       "scene_id": 20,
       "level": 1,
       "label_hans": "水月宫内殿 Lv.1",
       "label_hant": "水月宮內殿 Lv.1",
-      "label_en": "Palace Hall Lv.1"
+      "label_en": "Shuiyue Hall Lv.1"
+    },
+    {
+      "index": 6,
+      "file": "ch1_yuhang_xianlingdao/sc06_shilipo_lv1.json",
+      "scene_id": 6,
+      "level": 1,
+      "label_hans": "十里坡 Lv.1",
+      "label_hant": "十里坡 Lv.1",
+      "label_en": "Ten-Mile Slope Lv.1"
+    },
+    {
+      "index": 7,
+      "file": "ch1_yuhang_xianlingdao/sc11_temple_lv2.json",
+      "scene_id": 11,
+      "level": 2,
+      "label_hans": "山神庙 Lv.2",
+      "label_hant": "山神廟 Lv.2",
+      "label_en": "Mountain Temple Lv.2"
+    },
+    {
+      "index": 8,
+      "file": "ch2_suzhou_yinlongku/sc22_suzhou_pier_lv4.json",
+      "scene_id": 22,
+      "level": 4,
+      "label_hans": "苏州码头 Lv.4",
+      "label_hant": "蘇州碼頭 Lv.4",
+      "label_en": "Suzhou Pier Lv.4"
     },
     {
       "index": 9,
-      "file": "ch2_linjiabao_yinlongku/sc35_lin_manor_lv6.json",
-      "scene_id": 35,
-      "level": 6,
-      "label_hans": "林家堡内院 Lv.6",
-      "label_hant": "林家堡內院 Lv.6",
-      "label_en": "Lin Manor Lv.6"
+      "file": "ch2_suzhou_yinlongku/sc23_suzhou_lv5.json",
+      "scene_id": 23,
+      "level": 5,
+      "label_hans": "苏州城 Lv.5",
+      "label_hant": "蘇州城 Lv.5",
+      "label_en": "Suzhou City Lv.5"
     },
     {
       "index": 10,
-      "file": "ch2_linjiabao_yinlongku/sc34_lin_main_hall_lv6.json",
+      "file": "ch2_suzhou_yinlongku/sc25_suzhou_inn_lv5.json",
+      "scene_id": 25,
+      "level": 5,
+      "label_hans": "苏州客栈 Lv.5",
+      "label_hant": "蘇州客棧 Lv.5",
+      "label_en": "Suzhou Inn Lv.5"
+    },
+    {
+      "index": 11,
+      "file": "ch2_suzhou_yinlongku/sc32_lin_courtyard_lv5.json",
+      "scene_id": 32,
+      "level": 5,
+      "label_hans": "林家堡前院 Lv.5",
+      "label_hant": "林家堡前院 Lv.5",
+      "label_en": "Lin Courtyard Lv.5"
+    },
+    {
+      "index": 12,
+      "file": "ch2_suzhou_yinlongku/sc34_lin_main_hall_lv6.json",
       "scene_id": 34,
       "level": 6,
       "label_hans": "林家堡正厅 Lv.6",
@@ -101,229 +119,337 @@
       "label_en": "Lin Main Hall Lv.6"
     },
     {
-      "index": 11,
-      "file": "ch2_linjiabao_yinlongku/sc33_lin_side_hall_lv6.json",
-      "scene_id": 33,
-      "level": 6,
-      "label_hans": "林家堡偏厅 Lv.6",
-      "label_hant": "林家堡偏廳 Lv.6",
-      "label_en": "Lin Side Hall Lv.6"
-    },
-    {
-      "index": 12,
-      "file": "ch2_linjiabao_yinlongku/sc36_lin_west_wing_lv6.json",
-      "scene_id": 36,
-      "level": 6,
-      "label_hans": "林家堡西厢 Lv.6",
-      "label_hant": "林家堡西廂 Lv.6",
-      "label_en": "Lin West Wing Lv.6"
-    },
-    {
       "index": 13,
-      "file": "ch2_linjiabao_yinlongku/sc38_lin_east_wing_lv6.json",
-      "scene_id": 38,
+      "file": "ch2_suzhou_yinlongku/sc39_suzhou_west_lv6.json",
+      "scene_id": 39,
       "level": 6,
-      "label_hans": "林家堡东厢 Lv.6",
-      "label_hant": "林家堡東廂 Lv.6",
-      "label_en": "Lin East Wing Lv.6"
+      "label_hans": "苏州西郊 Lv.6",
+      "label_hant": "蘇州西郊 Lv.6",
+      "label_en": "Suzhou West Lv.6"
     },
     {
       "index": 14,
-      "file": "ch2_linjiabao_yinlongku/sc42_yinlong_forest_lv6.json",
+      "file": "ch2_suzhou_yinlongku/sc42_yinlong_forest_lv6.json",
       "scene_id": 42,
       "level": 6,
-      "label_hans": "隐龙窟山林 Lv.6",
-      "label_hant": "隱龍窟山林 Lv.6",
-      "label_en": "Yinlong Forest Lv.6"
+      "label_hans": "隐龙窟外林 Lv.6",
+      "label_hant": "隱龍窟外林 Lv.6",
+      "label_en": "Dragon Cave Forest Lv.6"
     },
     {
       "index": 15,
-      "file": "ch2_linjiabao_yinlongku/sc44_yinlong_gate_lv6.json",
+      "file": "ch2_suzhou_yinlongku/sc44_yinlong_entry_lv6.json",
       "scene_id": 44,
       "level": 6,
-      "label_hans": "隐龙窟洞口 Lv.6",
-      "label_hant": "隱龍窟洞口 Lv.6",
-      "label_en": "Yinlong Gate Lv.6"
+      "label_hans": "隐龙窟入口 Lv.6",
+      "label_hant": "隱龍窟入口 Lv.6",
+      "label_en": "Dragon Cave Entry Lv.6"
     },
     {
       "index": 16,
-      "file": "ch2_linjiabao_yinlongku/sc45_yinlong_west_lv8.json",
-      "scene_id": 45,
-      "level": 8,
-      "label_hans": "隐龙窟西廊 Lv.8",
-      "label_hant": "隱龍窟西廊 Lv.8",
-      "label_en": "Yinlong West Lv.8"
+      "file": "ch2_suzhou_yinlongku/sc47_yinlong_boss_lv9.json",
+      "scene_id": 47,
+      "level": 9,
+      "label_hans": "隐龙窟密室 Lv.9",
+      "label_hant": "隱龍窟密室 Lv.9",
+      "label_en": "Dragon Cave Chamber Lv.9"
     },
     {
       "index": 17,
-      "file": "ch2_linjiabao_yinlongku/sc40_yinlong_east_lv10.json",
-      "scene_id": 40,
-      "level": 10,
-      "label_hans": "隐龙窟东廊 Lv.10",
-      "label_hant": "隱龍窟東廊 Lv.10",
-      "label_en": "Yinlong East Lv.10"
+      "file": "ch3_baihe_guiyin/sc49_baihe_village_lv9.json",
+      "scene_id": 49,
+      "level": 9,
+      "label_hans": "白河村 Lv.9",
+      "label_hant": "白河村 Lv.9",
+      "label_en": "Baihe Village Lv.9"
     },
     {
       "index": 18,
-      "file": "ch2_linjiabao_yinlongku/sc46_yinlong_hall_lv12.json",
-      "scene_id": 46,
-      "level": 12,
-      "label_hans": "隐龙窟大厅 Lv.12",
-      "label_hant": "隱龍窟大廳 Lv.12",
-      "label_en": "Yinlong Hall Lv.12"
+      "file": "ch3_baihe_guiyin/sc60_tomb_f1_lv11.json",
+      "scene_id": 60,
+      "level": 11,
+      "label_hans": "将军冢一层 Lv.11",
+      "label_hant": "將軍冢一層 Lv.11",
+      "label_en": "General's Tomb 1F Lv.11"
     },
     {
       "index": 19,
-      "file": "ch2_linjiabao_yinlongku/sc47_yinlong_boss_lv14.json",
-      "scene_id": 47,
-      "level": 14,
-      "label_hans": "隐龙窟密室 Lv.14",
-      "label_hant": "隱龍窟密室 Lv.14",
-      "label_en": "Yinlong Boss Lv.14"
+      "file": "ch3_baihe_guiyin/sc59_blood_pool_lv13.json",
+      "scene_id": 59,
+      "level": 13,
+      "label_hans": "血池 Lv.13",
+      "label_hant": "血池 Lv.13",
+      "label_en": "Blood Pool Lv.13"
     },
     {
       "index": 20,
-      "file": "ch3_baihe_heishui/sc48_baihe_path_lv14.json",
-      "scene_id": 48,
-      "level": 14,
-      "label_hans": "白河村小道 Lv.14",
-      "label_hant": "白河村小道 Lv.14",
-      "label_en": "Baihe Path Lv.14"
+      "file": "ch3_baihe_guiyin/sc55_guiyin_mountain_lv15.json",
+      "scene_id": 55,
+      "level": 15,
+      "label_hans": "鬼阴山 Lv.15",
+      "label_hant": "鬼陰山 Lv.15",
+      "label_en": "Guiyin Mountain Lv.15"
     },
     {
       "index": 21,
-      "file": "ch3_baihe_heishui/sc53_han_clinic_lv14.json",
-      "scene_id": 53,
-      "level": 14,
-      "label_hans": "韩医仙内堂 Lv.14",
-      "label_hant": "韓醫仙內堂 Lv.14",
-      "label_en": "Han Clinic Lv.14"
+      "file": "ch3_baihe_guiyin/sc67_guiyin_altar_lv16.json",
+      "scene_id": 67,
+      "level": 16,
+      "label_hans": "鬼阴坛 Lv.16",
+      "label_hant": "鬼陰壇 Lv.16",
+      "label_en": "Guiyin Altar Lv.16"
     },
     {
       "index": 22,
-      "file": "ch3_baihe_heishui/sc49_baihe_village_lv14.json",
-      "scene_id": 49,
-      "level": 14,
-      "label_hans": "白河村 Lv.14",
-      "label_hant": "白河村 Lv.14",
-      "label_en": "Baihe Village Lv.14"
+      "file": "ch4_yangzhou_toad_cave/sc80_yangzhou_road_lv16.json",
+      "scene_id": 80,
+      "level": 16,
+      "label_hans": "扬州郊道 Lv.16",
+      "label_hant": "揚州郊道 Lv.16",
+      "label_en": "Yangzhou Road Lv.16"
     },
     {
       "index": 23,
-      "file": "ch3_baihe_heishui/sc54_baihe_crossroad_lv14.json",
-      "scene_id": 54,
-      "level": 14,
-      "label_hans": "白河岔路口 Lv.14",
-      "label_hant": "白河岔路口 Lv.14",
-      "label_en": "Baihe Cross Lv.14"
+      "file": "ch4_yangzhou_toad_cave/sc82_yangzhou_south_lv16.json",
+      "scene_id": 82,
+      "level": 16,
+      "label_hans": "扬州南街 Lv.16",
+      "label_hant": "揚州南街 Lv.16",
+      "label_en": "Yangzhou South Lv.16"
     },
     {
       "index": 24,
-      "file": "ch3_baihe_heishui/sc56_jade_buddha_courtyard_lv14.json",
-      "scene_id": 56,
-      "level": 14,
-      "label_hans": "玉佛寺庭院 Lv.14",
-      "label_hant": "玉佛寺庭院 Lv.14",
-      "label_en": "Jade Courtyard Lv.14"
+      "file": "ch4_yangzhou_toad_cave/sc92_well_secret_lv17.json",
+      "scene_id": 92,
+      "level": 17,
+      "label_hans": "扬州枯井 Lv.17",
+      "label_hant": "揚州枯井 Lv.17",
+      "label_en": "Yangzhou Well Lv.17"
     },
     {
       "index": 25,
-      "file": "ch3_baihe_heishui/sc58_jade_buddha_hall_lv14.json",
-      "scene_id": 58,
-      "level": 14,
-      "label_hans": "玉佛寺大殿 Lv.14",
-      "label_hant": "玉佛寺大殿 Lv.14",
-      "label_en": "Jade Hall Lv.14"
+      "file": "ch4_yangzhou_toad_cave/sc84_yangzhou_north_lv17.json",
+      "scene_id": 84,
+      "level": 17,
+      "label_hans": "扬州北街 Lv.17",
+      "label_hant": "揚州北街 Lv.17",
+      "label_en": "Yangzhou North Lv.17"
     },
     {
       "index": 26,
-      "file": "ch3_baihe_heishui/sc57_jade_buddha_cleared_lv14.json",
-      "scene_id": 57,
-      "level": 14,
-      "label_hans": "玉佛寺遗址 Lv.14",
-      "label_hant": "玉佛寺遺址 Lv.14",
-      "label_en": "Jade Cleared Lv.14"
+      "file": "ch4_yangzhou_toad_cave/sc105_north_bridge_lv17.json",
+      "scene_id": 105,
+      "level": 17,
+      "label_hans": "扬州北桥 Lv.17",
+      "label_hant": "揚州北橋 Lv.17",
+      "label_en": "North Bridge Lv.17"
     },
     {
       "index": 27,
-      "file": "ch3_baihe_heishui/sc61_heishui_town_lv14.json",
-      "scene_id": 61,
-      "level": 14,
-      "label_hans": "黑水镇 Lv.14",
-      "label_hant": "黑水鎮 Lv.14",
-      "label_en": "Heishui Town Lv.14"
+      "file": "ch4_yangzhou_toad_cave/sc103_toad_cave_lv18.json",
+      "scene_id": 103,
+      "level": 18,
+      "label_hans": "蛤蟆谷山洞 Lv.18",
+      "label_hant": "蛤蟆谷山洞 Lv.18",
+      "label_en": "Toad Cave Lv.18"
     },
     {
       "index": 28,
-      "file": "ch4_generals_tomb_blood_pool/sc60_tomb_f1_lv15.json",
-      "scene_id": 60,
-      "level": 15,
-      "label_hans": "将军冢一层 Lv.15",
-      "label_hant": "將軍冢一層 Lv.15",
-      "label_en": "Tomb F1 Lv.15"
+      "file": "ch4_yangzhou_toad_cave/sc106_wild_inn_lv19.json",
+      "scene_id": 106,
+      "level": 19,
+      "label_hans": "野店外 Lv.19",
+      "label_hant": "野店外 Lv.19",
+      "label_en": "Wild Inn Lv.19"
     },
     {
       "index": 29,
-      "file": "ch4_generals_tomb_blood_pool/sc60_tomb_f1_lv18.json",
-      "scene_id": 60,
-      "level": 18,
-      "label_hans": "将军冢一层 Lv.18",
-      "label_hant": "將軍冢一層 Lv.18",
-      "label_en": "Tomb F1 Lv.18"
+      "file": "ch5_capital_shushan_tower/sc112_capital_dock_lv19.json",
+      "scene_id": 112,
+      "level": 19,
+      "label_hans": "京城码头 Lv.19",
+      "label_hant": "京城碼頭 Lv.19",
+      "label_en": "Capital Dock Lv.19"
     },
     {
       "index": 30,
-      "file": "ch4_generals_tomb_blood_pool/sc65_tomb_f2_lv15.json",
-      "scene_id": 65,
-      "level": 15,
-      "label_hans": "将军冢二层 Lv.15",
-      "label_hant": "將軍冢二層 Lv.15",
-      "label_en": "Tomb F2 Lv.15"
+      "file": "ch5_capital_shushan_tower/sc125_minister_manor_lv19.json",
+      "scene_id": 125,
+      "level": 19,
+      "label_hans": "尚书府寝室 Lv.19",
+      "label_hant": "尚書府寢室 Lv.19",
+      "label_en": "Minister Manor Lv.19"
     },
     {
       "index": 31,
-      "file": "ch4_generals_tomb_blood_pool/sc65_tomb_f2_lv21.json",
-      "scene_id": 65,
-      "level": 21,
-      "label_hans": "将军冢二层 Lv.21",
-      "label_hant": "將軍冢二層 Lv.21",
-      "label_en": "Tomb F2 Lv.21"
+      "file": "ch5_capital_shushan_tower/sc155_shushan_gate_lv19.json",
+      "scene_id": 155,
+      "level": 19,
+      "label_hans": "蜀山山门 Lv.19",
+      "label_hant": "蜀山山門 Lv.19",
+      "label_en": "Shushan Gate Lv.19"
     },
     {
       "index": 32,
-      "file": "ch4_generals_tomb_blood_pool/sc59_blood_pool_entry_lv21.json",
-      "scene_id": 59,
-      "level": 21,
-      "label_hans": "血池入口 Lv.21",
-      "label_hant": "血池入口 Lv.21",
-      "label_en": "Blood Pool Lv.21"
+      "file": "ch5_capital_shushan_tower/sc159_shushan_hall_lv19.json",
+      "scene_id": 159,
+      "level": 19,
+      "label_hans": "蜀山大殿 Lv.19",
+      "label_hant": "蜀山大殿 Lv.19",
+      "label_en": "Shushan Hall Lv.19"
     },
     {
       "index": 33,
-      "file": "ch4_generals_tomb_blood_pool/sc59_blood_pool_boss_lv30.json",
-      "scene_id": 59,
-      "level": 30,
-      "label_hans": "血池首领前 Lv.30",
-      "label_hant": "血池首領前 Lv.30",
-      "label_en": "Blood Boss Lv.30"
+      "file": "ch5_capital_shushan_tower/sc146_tower_entry_lv19.json",
+      "scene_id": 146,
+      "level": 19,
+      "label_hans": "锁妖塔入口 Lv.19",
+      "label_hant": "鎖妖塔入口 Lv.19",
+      "label_en": "Tower Entry Lv.19"
     },
     {
       "index": 34,
-      "file": "ch4_generals_tomb_blood_pool/sc59_blood_pool_post_boss_lv30.json",
-      "scene_id": 59,
-      "level": 30,
-      "label_hans": "血池首领后 Lv.30",
-      "label_hant": "血池首領後 Lv.30",
-      "label_en": "Blood Post Lv.30"
+      "file": "ch5_capital_shushan_tower/sc147_tower_f3_lv20.json",
+      "scene_id": 147,
+      "level": 20,
+      "label_hans": "锁妖塔三层 Lv.20",
+      "label_hant": "鎖妖塔三層 Lv.20",
+      "label_en": "Tower 3F Lv.20"
     },
     {
       "index": 35,
-      "file": "ch4_generals_tomb_blood_pool/sc64_outside_tomb_lv30.json",
-      "scene_id": 64,
+      "file": "ch5_capital_shushan_tower/sc148_tower_f5_lv21.json",
+      "scene_id": 148,
+      "level": 21,
+      "label_hans": "锁妖塔五层 Lv.21",
+      "label_hant": "鎖妖塔五層 Lv.21",
+      "label_en": "Tower 5F Lv.21"
+    },
+    {
+      "index": 36,
+      "file": "ch5_capital_shushan_tower/sc154_tower_f6_lv22.json",
+      "scene_id": 154,
+      "level": 22,
+      "label_hans": "锁妖塔六层 Lv.22",
+      "label_hant": "鎖妖塔六層 Lv.22",
+      "label_en": "Tower 6F Lv.22"
+    },
+    {
+      "index": 37,
+      "file": "ch5_capital_shushan_tower/sc156_tower_f7_lv24.json",
+      "scene_id": 156,
+      "level": 24,
+      "label_hans": "锁妖塔七层 Lv.24",
+      "label_hant": "鎖妖塔七層 Lv.24",
+      "label_en": "Tower 7F Lv.24"
+    },
+    {
+      "index": 38,
+      "file": "ch5_capital_shushan_tower/sc168_tower_f8_lv25.json",
+      "scene_id": 168,
+      "level": 25,
+      "label_hans": "锁妖塔八层 Lv.25",
+      "label_hant": "鎖妖塔八層 Lv.25",
+      "label_en": "Tower 8F Lv.25"
+    },
+    {
+      "index": 39,
+      "file": "ch5_capital_shushan_tower/sc152_demon_pool_lv26.json",
+      "scene_id": 152,
+      "level": 26,
+      "label_hans": "化妖池战后 Lv.26",
+      "label_hant": "化妖池戰後 Lv.26",
+      "label_en": "Demon Pool Lv.26"
+    },
+    {
+      "index": 40,
+      "file": "ch6_miao_dali_past/sc174_shenggu_lv28.json",
+      "scene_id": 174,
+      "level": 28,
+      "label_hans": "圣姑家 Lv.28",
+      "label_hant": "聖姑家 Lv.28",
+      "label_en": "Shenggu House Lv.28"
+    },
+    {
+      "index": 41,
+      "file": "ch6_miao_dali_past/sc202_dali_lv30.json",
+      "scene_id": 202,
       "level": 30,
-      "label_hans": "乱葬岗外 Lv.30",
-      "label_hant": "亂葬崗外 Lv.30",
-      "label_en": "Outside Tomb Lv.30"
+      "label_hans": "大理城 Lv.30",
+      "label_hant": "大理城 Lv.30",
+      "label_en": "Dali City Lv.30"
+    },
+    {
+      "index": 42,
+      "file": "ch6_miao_dali_past/sc227_past_nanzhao_lv32.json",
+      "scene_id": 227,
+      "level": 32,
+      "label_hans": "十年前南诏 Lv.32",
+      "label_hant": "十年前南詔 Lv.32",
+      "label_en": "Past Nanzhao Lv.32"
+    },
+    {
+      "index": 43,
+      "file": "ch6_miao_dali_past/sc231_past_waterway_lv32.json",
+      "scene_id": 231,
+      "level": 32,
+      "label_hans": "十年前水道 Lv.32",
+      "label_hant": "十年前水道 Lv.32",
+      "label_en": "Past Waterway Lv.32"
+    },
+    {
+      "index": 44,
+      "file": "ch6_miao_dali_past/sc203_nuwa_temple_lv33.json",
+      "scene_id": 203,
+      "level": 33,
+      "label_hans": "女娲神殿 Lv.33",
+      "label_hant": "女媧神殿 Lv.33",
+      "label_en": "Nuwa Temple Lv.33"
+    },
+    {
+      "index": 45,
+      "file": "ch6_miao_dali_past/sc174_shenggu_woke_up_lv34.json",
+      "scene_id": 174,
+      "level": 34,
+      "label_hans": "圣姑家苏醒 Lv.34",
+      "label_hant": "聖姑家甦醒 Lv.34",
+      "label_en": "Shenggu Woke Up Lv.34"
+    },
+    {
+      "index": 46,
+      "file": "ch7_nanzhao_finale/sc291_undersea_1_lv35.json",
+      "scene_id": 291,
+      "level": 35,
+      "label_hans": "海底通道一 Lv.35",
+      "label_hant": "海底通道一 Lv.35",
+      "label_en": "Undersea Passage 1 Lv.35"
+    },
+    {
+      "index": 47,
+      "file": "ch7_nanzhao_finale/sc279_undersea_hub_lv37.json",
+      "scene_id": 279,
+      "level": 37,
+      "label_hans": "海底迷宫枢纽 Lv.37",
+      "label_hant": "海底迷宮樞紐 Lv.37",
+      "label_en": "Undersea Hub Lv.37"
+    },
+    {
+      "index": 48,
+      "file": "ch7_nanzhao_finale/sc278_moon_lord_lv50.json",
+      "scene_id": 278,
+      "level": 50,
+      "label_hans": "南诏正殿终章 Lv.50",
+      "label_hant": "南詔正殿終章 Lv.50",
+      "label_en": "Moon Lord Finale Lv.50"
+    },
+    {
+      "index": 49,
+      "file": "ch7_nanzhao_finale/sc281_water_demon_lv51.json",
+      "scene_id": 281,
+      "level": 51,
+      "label_hans": "水魔兽决战 Lv.51",
+      "label_hant": "水魔獸決戰 Lv.51",
+      "label_en": "Water Demon Boss Lv.51"
     }
   ]
 }
